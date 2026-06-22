@@ -6,10 +6,12 @@ import collections
 import ctypes
 import ctypes.util
 import hashlib
+import json
 import math
 import os
 import random
 import re
+import resource
 import signal
 import struct
 import subprocess
@@ -657,7 +659,8 @@ class Fuzzer:
                  dictionary=None, file_mode=False, target_args=None,
                  markov_order=1, markov_generate=False,
                  mc_bandit=False, mc_cem=False,
-                 mc_elite_frac=0.1, mc_refit_interval=1000):
+                 mc_elite_frac=0.1, mc_refit_interval=1000,
+                 stats_file=None, stats_interval=1000):
         self.target = target
         self.corpus_dir = Path(corpus_dir)
         self.crashes_dir = Path(crashes_dir)
@@ -695,8 +698,14 @@ class Fuzzer:
         self.crash_sigs: dict[str, int] = {}  # signature -> count
         self.exec_count = 0
         self.crash_count = 0
+        self.timeout_count = 0
         self.start_time = time.time()
         self.last_report: SanitizerReport | None = None
+        self.op_counts: dict[str, int] = {}
+        self.op_success: dict[str, int] = {}
+        self._peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        self.stats_file = Path(stats_file) if stats_file else None
+        self.stats_interval = stats_interval
 
         self.markov = MarkovChain(order=markov_order)
         self.markov_generate = markov_generate
@@ -1111,10 +1120,26 @@ class Fuzzer:
         returncode, stderr = self._run_target(mutated)
         self.exec_count += 1
 
+        if self.exec_count % 100 == 0:
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            if rss > self._peak_rss:
+                self._peak_rss = rss
+
+        for op in set(self._last_ops_used):
+            self.op_counts[op] = self.op_counts.get(op, 0) + 1
+
+        is_timeout = returncode == -1 and stderr == "timeout"
+        if is_timeout:
+            self.timeout_count += 1
+
         is_crash = self._is_crash(returncode, stderr)
         is_interesting = self._is_interesting(returncode, stderr)
         has_new_coverage = (self.ptrace_cov and self.ptrace_cov.is_new_coverage())
         success = is_crash or is_interesting or has_new_coverage
+
+        if success:
+            for op in set(self._last_ops_used):
+                self.op_success[op] = self.op_success.get(op, 0) + 1
 
         if self.mc and self.mc_bandit:
             seen = set()
@@ -1140,6 +1165,38 @@ class Fuzzer:
 
         return False
 
+    def _dump_stats(self):
+        if not self.stats_file:
+            return
+        elapsed = time.time() - self.start_time
+        eps = self.exec_count / elapsed if elapsed > 0 else 0
+        stats = {
+            "timestamp": time.time(),
+            "exec_count": self.exec_count,
+            "crash_count": self.crash_count,
+            "timeout_count": self.timeout_count,
+            "corpus_size": len(self.corpus),
+            "unique_crash_sigs": len(self.crash_sigs),
+            "eps": round(eps, 1),
+            "elapsed_sec": round(elapsed, 1),
+            "peak_rss_kb": self._peak_rss,
+            "op_counts": dict(self.op_counts),
+            "op_success": dict(self.op_success),
+        }
+        if self.mc and self.mc_bandit:
+            stats["bandit_stats"] = {
+                k: {"successes": v[0], "failures": v[1]}
+                for k, v in self.mc.bandit_stats().items()
+            }
+        if self.mc and self.mc_cem:
+            stats["cem_elite_size"] = len(self.mc.elite_set)
+            stats["cem_fitted"] = self.mc.cem_fitted
+        try:
+            self.stats_file.parent.mkdir(parents=True, exist_ok=True)
+            self.stats_file.write_text(json.dumps(stats, indent=2))
+        except OSError:
+            pass
+
     def print_stats(self):
         elapsed = time.time() - self.start_time
         eps = self.exec_count / elapsed if elapsed > 0 else 0
@@ -1161,10 +1218,22 @@ class Fuzzer:
                 parts.append(f"cem:{len(self.mc.elite_set)}")
             if parts:
                 mc_str = " | mc: " + "+".join(parts)
-        sig_str = f" | sigs: {len(self.crash_sigs)}" if self.crash_sigs else ""
+        sig_str = f"({len(self.crash_sigs)}sigs)" if self.crash_sigs else ""
+        timeout_str = f" | timeouts: {self.timeout_count}" if self.timeout_count else ""
+        rss_kb = self._peak_rss
+        rss_str = f" | rss: {rss_kb // 1024}MB" if rss_kb >= 1024 else f" | rss: {rss_kb}KB"
+        ops_str = ""
+        if self.op_counts:
+            rates = []
+            for op, count in sorted(self.op_counts.items(), key=lambda x: -x[1])[:3]:
+                succ = self.op_success.get(op, 0)
+                pct = succ / count * 100 if count else 0
+                rates.append(f"{op}:{pct:.0f}%")
+            ops_str = " | ops: " + " ".join(rates)
         print(f"\r[*] execs: {self.exec_count} | corpus: {len(self.corpus)} | "
-              f"crashes: {self.crash_count}{sig_str} | eps: {eps:.0f} | "
-              f"time: {elapsed:.0f}s{dict_str}{markov_str}{cov_str}{mc_str}", end="", flush=True)
+              f"crashes: {self.crash_count}{sig_str}{timeout_str} | eps: {eps:.0f} | "
+              f"time: {elapsed:.0f}s{rss_str}{ops_str}{dict_str}{markov_str}{cov_str}{mc_str}",
+              end="", flush=True)
 
     def run(self, iterations=0):
         print(f"[*] Target: {self.target}")
@@ -1185,6 +1254,8 @@ class Fuzzer:
             if self.mc_cem:
                 print(f"[*] MC CEM: elite_frac={self.mc.elite_frac}, "
                       f"refit_interval={self.mc.refit_interval}")
+        if self.stats_file:
+            print(f"[*] Stats: {self.stats_file} every {self.stats_interval} iterations")
         print(f"[*] Starting fuzzing...\n")
 
         i = 0
@@ -1197,9 +1268,12 @@ class Fuzzer:
                 i += 1
                 if i % 100 == 0:
                     self.print_stats()
+                if self.stats_file and i % self.stats_interval == 0:
+                    self._dump_stats()
         except KeyboardInterrupt:
             pass
 
+        self._dump_stats()
         self.print_stats()
         print(f"\n\n[*] Fuzzing stopped. {self.crash_count} crashes found "
               f"({len(self.crash_sigs)} unique signatures).")
@@ -1208,6 +1282,13 @@ class Fuzzer:
             for sig, count in sorted(self.crash_sigs.items(), key=lambda x: -x[1]):
                 print(f"    {sig} ({count}x)")
             print(f"\n[*] Crash files in: {self.crashes_dir}")
+        if self.mc and self.mc_bandit:
+            print("\n[*] Bandit convergence:")
+            for name, (succ, fail) in sorted(self.mc.bandit_stats().items(),
+                                              key=lambda x: -(x[1][0] / max(x[1][0] + x[1][1], 1))):
+                total = succ + fail
+                pct = succ / total * 100 if total else 0
+                print(f"    {name:20s}: {succ:.0f}/{fail:.0f} ({pct:.0f}% success)")
 
 
 def main():
@@ -1245,6 +1326,10 @@ def main():
                         help="Fraction of elite set to fit CEM (default: 0.1)")
     parser.add_argument("--mc-refit-int", type=int, default=1000,
                         help="Refit CEM every N executions (default: 1000)")
+    parser.add_argument("--stats-file", default=None,
+                        help="Save stats to JSON file periodically")
+    parser.add_argument("--stats-interval", type=int, default=1000,
+                        help="Stats dump interval in iterations (default: 1000)")
     args = parser.parse_args()
 
     if not os.path.isfile(args.target):
@@ -1289,6 +1374,8 @@ def main():
         mc_cem=args.mc_cem,
         mc_elite_frac=args.mc_elite_frac,
         mc_refit_interval=args.mc_refit_int,
+        stats_file=args.stats_file,
+        stats_interval=args.stats_interval,
     )
     fuzzer.run(iterations=args.iterations)
 
