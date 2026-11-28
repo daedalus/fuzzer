@@ -40,6 +40,8 @@ class Kind(Enum):
     QUEUE = "queue"  # deque used as a work queue: modeled as its length (<= MaxQueue)
     THREAD = "thread"  # threading.Thread(target=self.<method>), or None
     SEGMENT = "segment"  # SysV shm segment (its id or attach address), or None / -1
+    FD = "fd"  # raw fd from os.open (os.read / select / os.close), or None / -1
+    EVENT = "event"  # threading.Event: set / clear / is_set (wait is not modeled)
 
 
 class Op(Enum):
@@ -57,7 +59,9 @@ class Op(Enum):
     SHM_AT = "ShmAt"  # libc_shm.shmat(seg) -> attached address, or None
     SHM_DT = "ShmDt"  # libc_shm.shmdt(addr) -> bool
     SHM_RMID = "ShmRmid"  # libc_shm.shmctl_rmid(seg) -> bool
+    SHM_VIEW = "View"  # np.frombuffer / from_address over a segment -> a view naming it
     PTRACE = "Ptrace"  # libc.ptrace(req, pid, ...): PTRACE_CONT/DETACH resume a stopped tracee
+    BOUNDED_WAIT = "WaitBounded"  # job.wait() bounded by its own deadline: always reaps
 
 
 class Init(Enum):

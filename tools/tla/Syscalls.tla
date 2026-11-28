@@ -19,6 +19,7 @@
 (* stale[r]: a short read_exact left payload bytes in r; the next readline *)
 (* reads them as a header: w.desync.                                       *)
 (* files[f]: "free" | "open" | "closed" (TemporaryFile handles).           *)
+(* fds[f]: the same for raw os.open fds; a closed one's number is reused.  *)
 (* segs[g]: SysV shm segment. "det" exists, unmapped; "att" mapped;        *)
 (*   "rmatt" removed (IPC_RMID) but still mapped; "gone" freed.            *)
 (*   A segment's id and attach address are both the handle g.              *)
@@ -75,6 +76,12 @@ Wait(w, p, Ok(_, _), Raise(_, _)) ==
       [] w.procs[p] = "live"   -> Ok([w EXCEPT !.procs[p] = "reaped"], "rc")
                                   \/ Raise(w, "Hang")
       [] OTHER                 -> Ok([w EXCEPT !.procs[p] = "reaped"], "rc")
+
+\* job.wait() on a handle that kills itself at its own deadline (GdbJob):
+\* always returns and reaps; the deadline is checked in the job's own model.
+WaitBounded(w, p, Ok(_, _), Raise(_, _)) ==
+    IF p = NONE THEN Raise(w, "AttributeError")
+    ELSE Ok([w EXCEPT !.procs[p] = "reaped"], "rc")
 
 \* proc.wait(timeout=t)
 WaitT(w, p, Ok(_, _), Raise(_, _)) ==
@@ -259,6 +266,27 @@ PtraceCont(w, p, Ok(_, _), Raise(_, _)) ==
       [] OTHER                    -> Ok(w, "-1")
 Ptrace(w, p, Ok(_, _), Raise(_, _)) ==
     IF p = NONE THEN Raise(w, "ArgumentError") ELSE Ok(w, "rc")  \* 0 or -1: no state change
+
+\* Raw fds (os.open / os.read / os.close / select.select). fds[f]: "free" |
+\* "open" | "closed". A closed number may already name another file, so any
+\* use of it sets w.fdreuse; the continuation is the EBADF outcome. -1 is NONE.
+FdOpen(w, Ok(_, _), Raise(_, _)) ==
+    \/ Raise(w, "OSError")
+    \/ IF w.nfd = MaxProcs THEN FALSE
+       ELSE LET f == w.nfd + 1 IN Ok([w EXCEPT !.nfd = f, !.fds[f] = "open"], f)
+FdRead(w, f, Ok(_, _), Raise(_, _)) ==
+    CASE f = NONE              -> Raise(w, "OSError")
+      [] w.fds[f] = "open"     -> Ok(w, "bytes") \/ Ok(w, "") \/ Raise(w, "OSError")
+      [] OTHER                 -> Raise([w EXCEPT !.fdreuse = TRUE], "OSError")
+FdClose(w, f, Ok(_, _), Raise(_, _)) ==
+    CASE f = NONE              -> Raise(w, "OSError")
+      [] w.fds[f] = "open"     -> Ok([w EXCEPT !.fds[f] = "closed"], "None")
+      [] OTHER                 -> Raise([w EXCEPT !.fdreuse = TRUE], "OSError")
+\* select.select(fs, [], [], timeout): "ready", or "" when it timed out.
+Select(w, fs, Ok(_, _), Raise(_, _)) ==
+    CASE NONE \in fs                       -> Raise(w, "ValueError")
+      [] \E f \in fs : w.fds[f] # "open"   -> Raise([w EXCEPT !.fdreuse = TRUE], "OSError")
+      [] OTHER                             -> Ok(w, "ready") \/ Ok(w, "")
 
 MayFail(w, Ok(_, _), Raise(_, _)) == Ok(w, "None") \/ Raise(w, "RuntimeError")
 

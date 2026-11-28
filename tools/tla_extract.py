@@ -25,6 +25,7 @@ a continuation reached from more than one place is emitted once as a LET.
     calls      self methods and same-module functions inline (<= 3 nested);
                @tla.opaque ones return a choice;
                model= / stdlib (os.fork, waitpid, kill, signal.*) map to Syscalls ops;
+               weakref.finalize in a SEGMENT field: its first call runs the callback;
                ignore= drops a call; anything else is ExtractError(file:line)
     loops      while: unrolled 3x (clock-only condition -> expired, `while True` ->
                deeper paths pruned, else LoopBound);
@@ -37,6 +38,7 @@ a continuation reached from more than one place is emitted once as a LET.
 
 Invariants: NoOrphan, NoHang, NoUncaught, RecursionBound, NoDesync, SetupCleanup,
 NoStaleKill, NoFatalSignal, LoopBound, NoShmLeak (+ NoDanglingSeg with SEGMENT fields),
+NoFdUseAfterClose,
 plus each class's own (skipped while hung).
 """
 
@@ -77,6 +79,10 @@ MACHINES = {
     "frontier": "fuzzer_tool.adapters.frontier_cov:FrontierOracle",
     "ptrace": "fuzzer_tool.services.runner:TargetRunner",
     "shm": "fuzzer_tool.adapters.shm:ShmCoverage",
+    "crash_gdb": "fuzzer_tool.services.crash_gdb:CrashGdbQueue",
+    "cmp_rec_shm": "fuzzer_tool.adapters.cmplog_rec_shm:CmpRecordShm",
+    "cmp_counter_shm": "fuzzer_tool.adapters.cmp_shm:CmpCounterShm",
+    "fifo_drain": "fuzzer_tool.core.cmplog:_FifoDrain",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
@@ -104,6 +110,7 @@ _SIG_CONST = {"SIG_DFL": "default", "SIG_IGN": "ignore"}
 # os.W* status predicates over a waitpid status tag.
 _STOPPED = '{"stopped:SIGSTOP", "stopped:SIGTRAP", "stopped:SIGSEGV", "stopped:other"}'
 _SEG_LIVE = '{"det", "att", "rmatt"}'  # segment exists or is still mapped
+_FINALIZE = "weakref.finalize"
 _STOP_SIGS = ("SIGSTOP", "SIGTRAP", "SIGSEGV")
 _WSTOPSIG = (
     "(CASE "
@@ -175,6 +182,9 @@ class HType(Enum):
     THREAD = "thread"  # a THREAD field (thread id)
     WAIT = "wait"  # os.waitpid result: status tag, pid half in Val.pair
     SEG = "seg"  # SysV shm segment: id and attach address both name it
+    RAW_FD = "raw_fd"  # os.open fd (w.fds); FD is a proc's pipe (Fileno)
+    EVENT = "event"  # an EVENT field (its name); its flag is w.s.<field>
+    READY = "ready"  # select.select result: the read list, "" when it timed out
 
 
 _FIELD_HTYPE = {
@@ -188,6 +198,8 @@ _FIELD_HTYPE = {
     tla.Kind.QUEUE: HType.QUEUE,
     tla.Kind.THREAD: HType.THREAD,
     tla.Kind.SEGMENT: HType.SEG,
+    tla.Kind.FD: HType.RAW_FD,
+    tla.Kind.EVENT: HType.EVENT,
 }
 _HANDLE_KINDS = (
     tla.Kind.PROC,
@@ -197,6 +209,7 @@ _HANDLE_KINDS = (
     tla.Kind.QUEUE,
     tla.Kind.THREAD,
     tla.Kind.SEGMENT,
+    tla.Kind.FD,
 )
 # Kinds that turn a class into a thread model (tools/tla_threads.py).
 _THREAD_KINDS = (tla.Kind.LOCK, tla.Kind.COND, tla.Kind.THREAD)
@@ -253,6 +266,7 @@ class CallKind(Enum):
     PURE = "pure"
     STDLIB = "stdlib"  # os.fork/waitpid/kill, signal.* (fixed semantics)
     WSTATUS = "wstatus"  # os.W* predicates: pure over a status tag
+    FINALIZER = "finalizer"  # weakref.finalize(obj, fn, *segs) into a SEGMENT field, or calling it
 
 
 # (receiver type, attribute path) -> (operator, result kind, result htype)
@@ -285,6 +299,7 @@ _MODEL_RESULT = {
     tla.Op.SHM_AT: (VKind.HANDLE, HType.SEG),
     tla.Op.SHM_DT: (VKind.STR, None),
     tla.Op.SHM_RMID: (VKind.STR, None),
+    tla.Op.BOUNDED_WAIT: (VKind.STR, None),
 }
 _MODEL_ARGS = {
     tla.Op.SPAWN: 0,
@@ -298,7 +313,10 @@ _MODEL_ARGS = {
     tla.Op.SHM_AT: 1,
     tla.Op.SHM_DT: 1,
     tla.Op.SHM_RMID: 1,
+    tla.Op.BOUNDED_WAIT: 1,
 }
+# Ops modeling a method call: the receiver is their first argument (`job.wait()`).
+_RECEIVER_OPS = (tla.Op.BOUNDED_WAIT,)
 
 
 @dataclass
@@ -357,6 +375,10 @@ def _first_word(text: str | bytes) -> frozenset[str]:
         text = text.decode(errors="replace")
     words = text.split()
     return frozenset(words[:1])
+
+
+def _is_finalize(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and ast.unparse(node.func) == _FINALIZE
 
 
 def _tla_set(items) -> str:
@@ -517,6 +539,17 @@ class Compiler:
         )
         self.handlers: dict[str, ast.FunctionDef] = {}  # handler id -> def
         self._in_handler = False
+        self._finalizers = self._scan_finalizers(tree)
+
+    def _scan_finalizers(self, tree: ast.AST) -> dict[str, ast.Call]:
+        """``self.F = weakref.finalize(self, fn, ...)`` with F a SEGMENT field: F -> the call."""
+        out = {}
+        for node in ast.walk(tree):
+            is_fin = isinstance(node, ast.Assign) and _is_finalize(node.value)
+            fld = self._modeled_field(node.targets[0]) if is_fin else None
+            if fld is not None and self.spec.state[fld] is tla.Kind.SEGMENT:
+                out[fld] = node.value
+        return out
 
     # ── helpers ────────────────────────────────────────────────────
 
@@ -627,24 +660,40 @@ class Compiler:
         return self._let(f"[{w} EXCEPT !.s.{name} = {kept}]", lambda w2: k.nxt(w2, env))
 
     def _bind(self, target: ast.expr, v: Val, w: str, env: Env, k: Cont) -> str:
+        if v.htype is HType.READY and not isinstance(target, ast.Tuple):
+            raise self.fail(target, "unpack select.select into (r, w, x)")  # a tuple is truthy
         if isinstance(target, ast.Name):
             return k.nxt(w, {**env, target.id: v})
         fld = self._modeled_field(target)
         if fld is not None:
             return self._store(target, fld, v, w, lambda w2: k.nxt(w2, env))
         if isinstance(target, ast.Attribute | ast.Subscript):
-            if any(self._modeled_field(n) for n in ast.walk(target)):
-                raise self.fail(target, "indirect store into a modeled field")
-            return k.nxt(w, env)
-        if isinstance(target, ast.Tuple) and v.htype is HType.SEG:
+            return self._bind_into(target, w, env, k)
+        if isinstance(target, ast.Tuple):
+            return self._bind_tuple(target, v, w, env, k)
+        raise self.fail(target, "unsupported assignment target")
+
+    def _bind_tuple(self, target: ast.Tuple, v: Val, w: str, env: Env, k: Cont) -> str:
+        if v.htype is HType.SEG:
             return self._bind_seg(target, v, w, env, k)
-        if isinstance(target, ast.Tuple) and v.htype is HType.WAIT:
+        if v.htype is HType.WAIT:
             return k.nxt(w, {**env, **self._bind_wait(target, v)})
-        if isinstance(target, ast.Tuple) and not any(self._modeled_field(e) for e in target.elts):
+        if v.htype in (HType.PROC, HType.READY):
+            return k.nxt(w, {**env, **self._bind_lead(target, v)})
+        if not any(self._modeled_field(e) for e in target.elts):
             # Unpacking an unmodeled value: locals go havoc, unmodeled fields are dropped.
             names = {e.id: HAVOC for e in target.elts if isinstance(e, ast.Name)}
             return k.nxt(w, {**env, **names})
         raise self.fail(target, "unsupported assignment target")
+
+    def _bind_into(self, target: ast.Attribute | ast.Subscript, w: str, env: Env, k: Cont) -> str:
+        """``obj.x = v`` / ``obj[i] = v``: no modeled state changes."""
+        if isinstance(target, ast.Subscript) and self._seg_view(target, w, env) is not None:
+            self._assert_pure(target.slice, env)
+            return k.nxt(w, env)  # a write into the mapping: its bytes are not modeled
+        if any(self._modeled_field(n) for n in ast.walk(target)):
+            raise self.fail(target, "indirect store into a modeled field")
+        return k.nxt(w, env)
 
     def _bind_seg(self, target: ast.Tuple, v: Val, w: str, env: Env, k: Cont) -> str:
         """``shm_id, addr = _alloc_segment(...)``: both name the same segment."""
@@ -664,6 +713,13 @@ class Compiler:
             names[0].id: Val(v.pair, VKind.HANDLE, HType.PID),
             names[1].id: Val(v.tla, VKind.STR),
         }
+
+    def _bind_lead(self, target: ast.Tuple, v: Val) -> Env:
+        """``job, item = self._live``: the proc a tuple stands for is its first element."""
+        names = target.elts
+        if not all(isinstance(n, ast.Name) for n in names):
+            raise self.fail(target, "unpack a proc tuple into names")
+        return {names[0].id: v} | {n.id: HAVOC for n in names[1:]}
 
     def _store(self, node: ast.AST, fld: str, v: Val, w: str, then: WorldK) -> str:
         kind = self.spec.state[fld]
@@ -795,8 +851,8 @@ class Compiler:
 
     def _s_while(self, node: ast.While, w: str, env: Env, k: Cont) -> str:
         """Unroll _LOOP_UNROLL iterations. Past the bound, a condition over unmodeled
-        values only (a clock deadline) is taken as expired; a modeled one raises
-        the uncatchable "LoopBound"."""
+        values only (a clock deadline) is taken as expired; a modeled one that still
+        holds raises the uncatchable "LoopBound"."""
         if node.orelse:
             raise self.fail(node, "while/else is unsupported")
         timed = self._is_havoc(node.test, env)
@@ -810,7 +866,13 @@ class Compiler:
                     # `while True`: paths needing more iterations are not explored.
                     # A guard over an action, not a bare FALSE, so it stays an action.
                     return f"(FALSE /\\ {done.stub(w2, e2)})"
-                return done.stub(w2, e2) if timed else k.exc(w2, '"LoopBound"', e2)
+                if timed:
+                    return done.stub(w2, e2)
+                # Only a path that still meets the condition needs a 4th iteration.
+                return self.cond(
+                    node.test, w2, e2,
+                    lambda w3: k.exc(w3, '"LoopBound"', e2), lambda w3: done.stub(w3, e2), k,
+                )  # fmt: skip
             again = steps[i]  # entry of iteration i + 1
             inner = _replace(k, nxt=again.stub, cnt=again.stub, brk=done.stub)
             body = _Join(self, lambda w3, e3: self.stmts(node.body, w3, e3, inner))
@@ -1090,9 +1152,22 @@ class Compiler:
         if self._negative_int(node):
             return kv(w, self._const(-node.operand.value))
         self._assert_pure(node, env)
+        view = self._seg_view(node, w, env)
+        if view is not None:
+            return kv(w, view)
         if isinstance(node, ast.Tuple) and node.elts:
-            return kv(w, Val('"tuple"', VKind.STR, tags=self._tags(node, env)))  # never None
+            return self._tuple(node, w, env, kv, kx)
         return kv(w, Val(None, VKind.HAVOC, tags=self._tags(node, env)))
+
+    def _tuple(self, node: ast.Tuple, w: str, env: Env, kv: ValK, kx: RaiseK) -> str:
+        """A tuple is never None. Led by a proc it stands for that proc, like Op.WRAP:
+        ``self._live = (job, item)``."""
+        tagged = Val('"tuple"', VKind.STR, tags=self._tags(node, env))
+
+        def lead(w2: str, v: Val) -> str:
+            return kv(w2, v if v.htype is HType.PROC else tagged)
+
+        return self.expr(node.elts[0], w, env, lead, kx)
 
     @staticmethod
     def _negative_int(node: ast.expr) -> bool:
@@ -1198,8 +1273,9 @@ class Compiler:
             return Val(ref, VKind.STR, HType.HANDLER)
         if kind is tla.Kind.PROCSET:
             return Val(ref, VKind.HAVOC, HType.SET)
-        if kind in (tla.Kind.LOCK, tla.Kind.COND):
-            return Val(f'"{fld}"', VKind.STR, _FIELD_HTYPE[kind])  # named in w.lock / w.waiters
+        if kind in (tla.Kind.LOCK, tla.Kind.COND, tla.Kind.EVENT):
+            # Named in w.lock / w.waiters / w.s; the object itself is truthy.
+            return Val(f'"{fld}"', VKind.STR, _FIELD_HTYPE[kind])
         return Val(ref, VKind.HANDLE, _FIELD_HTYPE[kind])
 
     def _compare(self, node: ast.Compare, w: str, env: Env, kv: ValK, kx: RaiseK) -> str:
@@ -1323,6 +1399,8 @@ class Compiler:
             return CallKind.STDLIB
         if text in _WSTATUS:
             return CallKind.WSTATUS
+        if text == _FINALIZE:
+            return CallKind.FINALIZER
         root, attrs = self._chain(node.func)
         if isinstance(root, ast.Name) and root.id == "self":
             return self._classify_self(node, attrs)
@@ -1334,6 +1412,8 @@ class Compiler:
         if len(attrs) == 1 and attrs[0] in self._methods:
             fn = getattr(self.cls, attrs[0])
             return CallKind.OPAQUE if hasattr(fn, tla.OPAQUE_ATTR) else CallKind.INLINE
+        if attrs == [attrs[0]] and attrs[0] in self._finalizers:
+            return CallKind.FINALIZER
         if attrs[0] in self._fields and self.spec.state[attrs[0]] in _FIELD_HTYPE:
             return CallKind.TYPED
         raise self.fail(node, "call on an unmodeled field (model it or add it to ignore=)")
@@ -1375,6 +1455,7 @@ class Compiler:
             CallKind.TYPED: self._typed_call,
             CallKind.STDLIB: self._stdlib_call,
             CallKind.WSTATUS: self._wstatus_call,
+            CallKind.FINALIZER: self._finalizer,
         }[kind]
         return handler(node, w, env, kv, kx)
 
@@ -1408,10 +1489,16 @@ class Compiler:
         "signal.signal",
         "signal.getsignal",
         "signal.setitimer",
+        "os.open",
+        "os.read",
+        "os.close",
+        "select.select",
     )
 
     def _stdlib_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         text = ast.unparse(node.func)
+        if text == "select.select":
+            return self._c_select(node, w, env, kv, kx)
         build = {
             "os.fork": self._c_fork,
             "os.waitpid": self._c_waitpid,
@@ -1419,6 +1506,9 @@ class Compiler:
             "signal.signal": self._c_sigset,
             "signal.getsignal": self._c_sigget,
             "signal.setitimer": self._c_setitimer,
+            "os.open": self._c_fdopen,
+            "os.read": self._c_fdread,
+            "os.close": self._c_fdclose,
         }[text]
 
         def then(w2: str, vals: list[Val]) -> str:
@@ -1480,6 +1570,38 @@ class Compiler:
         arm = "FALSE" if vals[1].tla == '"0"' else "TRUE"
         per = "TRUE" if len(vals) > 2 and vals[2].tla != '"0"' else "FALSE"
         return self._apply("SetItimer", w, [sig, arm, per], VKind.BOOL, None, kv, kx)
+
+    def _fd_arg(self, node: ast.Call, v: Val) -> str:
+        """A raw fd argument: an FD field, an os.open result, or None / -1."""
+        if v.kind is VKind.NONE or v.tla == '"-1"':
+            return _NONE_HANDLE
+        if v.htype is not HType.RAW_FD:
+            raise self.fail(node, "needs a raw fd (an FD field or an os.open result)")
+        return v.tla
+
+    def _c_fdopen(self, node, vals, w, kv, kx) -> str:
+        return self._apply("FdOpen", w, [], VKind.HANDLE, HType.RAW_FD, kv, kx)
+
+    def _c_fdread(self, node, vals, w, kv, kx) -> str:
+        return self._apply("FdRead", w, [self._fd_arg(node, vals[0])], VKind.STR, None, kv, kx)
+
+    def _c_fdclose(self, node, vals, w, kv, kx) -> str:
+        return self._apply("FdClose", w, [self._fd_arg(node, vals[0])], VKind.STR, None, kv, kx)
+
+    def _c_select(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
+        """``select.select([fds], [], [], timeout)``: the read list only."""
+        rlist = node.args[0] if node.args else None
+        empty = all(isinstance(a, ast.List) and not a.elts for a in node.args[1:3])
+        if not isinstance(rlist, ast.List) or not empty:
+            raise self.fail(node, "select.select models a literal read list only")
+        for extra in node.args[3:]:
+            self._assert_pure(extra, env)
+
+        def then(w2: str, vals: list[Val]) -> str:
+            fds = "{" + ", ".join(self._fd_arg(node, v) for v in vals) + "}"
+            return self._apply("Select", w2, [fds], VKind.STR, HType.READY, kv, kx)
+
+        return self._args(list(rlist.elts), w, env, then, kx)
 
     def _wstatus_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         """os.WIFEXITED(status) and friends: pure over the status tag."""
@@ -1548,14 +1670,20 @@ class Compiler:
             )
         if op is tla.Op.PTRACE:
             return self._ptrace(node, w, env, kv, kx)
+        if op is tla.Op.SHM_VIEW:
+            return self._args(
+                list(node.args), w, env, lambda w2, vals: kv(w2, self._view_of(node, vals)), kx
+            )
         kind, htype = _MODEL_RESULT[op]
         n_args = _MODEL_ARGS[op]
+        recv = [node.func.value] if op in _RECEIVER_OPS else []
 
         def then(w2: str, vals: list[Val]) -> str:
             handles = [self._handle_arg(node, v) for v in vals[:n_args]]
             return self._apply(op.value, w2, handles, kind, htype, kv, kx)
 
-        return self._args(list(node.args) + [kw.value for kw in node.keywords], w, env, then, kx)
+        nodes = recv + list(node.args) + [kw.value for kw in node.keywords]
+        return self._args(nodes, w, env, then, kx)
 
     _RESUME = ("PTRACE_CONT", "PTRACE_DETACH")
 
@@ -1578,6 +1706,59 @@ class Compiler:
         if not procs:
             raise self.fail(node, "Op.WRAP needs a proc argument")
         return procs[0]
+
+    def _view_of(self, node: ast.Call, vals: list[Val]) -> Val:
+        """Op.SHM_VIEW: a view over memory names the segment it maps (its first argument)."""
+        segs = [v for v in vals if v.htype is HType.SEG]
+        if not segs:
+            raise self.fail(node, "Op.SHM_VIEW needs a segment argument")
+        return segs[0]
+
+    def _finalizer(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
+        """``weakref.finalize(self, fn, *args)``: the finalizer holds the segment its
+        arguments name (id and address are one handle). ``self.F()``: finalize's alive
+        flag; the first call clears F, then runs fn with the segment, later ones are no-ops.
+        Its GC/exit run happens after the object is dropped: outside the model."""
+        if ast.unparse(node.func) == _FINALIZE:
+            if not any(c is node for c in self._finalizers.values()):
+                raise self.fail(node, "weakref.finalize must be stored in a SEGMENT field")
+
+            def held(w2: str, vals: list[Val]) -> str:
+                if not vals or any(v.htype is not HType.SEG for v in vals):
+                    raise self.fail(node, "every weakref.finalize argument must be a segment")
+                return kv(w2, vals[0])
+
+            return self._args(node.args[2:], w, env, held, kx)
+
+        fld = self._chain(node.func)[1][0]
+        reg = self._finalizers[fld]
+        fn = self._module_func(ast.unparse(reg.args[1])) if len(reg.args) > 1 else None
+        if fn is None:
+            raise self.fail(reg, "weakref.finalize callback must be a function of this module")
+        ref = f"{w}.s.{self._fields[fld]}"
+        seg = Val(ref, VKind.HANDLE, HType.SEG)
+        params = {a.arg: seg for a in fn.args.args[1:]}
+        run = self._let(
+            f"[{w} EXCEPT !.s.{self._fields[fld]} = {_NONE_HANDLE}]",
+            lambda w2: self.body(fn, w2, params, kv, lambda w3, e, _e: kx(w3, e)),
+        )
+        return f"IF {ref} # {_NONE_HANDLE} THEN\n{run}\nELSE {kv(w, NONE_VAL)}"
+
+    def _seg_view(self, node: ast.expr, w: str, env: Env) -> Val | None:
+        """A subscript of a segment view, or its address plus an offset, maps the same
+        segment: ``seg["fired"][0]``, ``addr + 16``. None when *node* is not one."""
+        add = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+        base = node.value if isinstance(node, ast.Subscript) else node.left if add else None
+        if base is None:
+            return None
+        fld = self._modeled_field(base)
+        if fld is not None:
+            v = self._field_val(fld, w)
+        elif isinstance(base, ast.Name):
+            v = env.get(base.id)
+        else:
+            v = self._seg_view(base, w, env)
+        return v if v is not None and v.htype is HType.SEG else None
 
     def _hold(self, node: ast.Call, r: Val, w: str, env: Env, kv: ValK, kx) -> str:
         """``self.<procset>.append(proc)``: the object now owns (and will reap) proc."""
@@ -1618,6 +1799,18 @@ class Compiler:
 
         return self._args(list(node.args), w, env, then, kx)
 
+    _EVENT_SET = {"set": "TRUE", "clear": "FALSE"}
+
+    def _event_op(self, node: ast.Call, r: Val, path: str, w: str, kv: ValK) -> str:
+        """``Event.set()`` / ``clear()`` write its flag; ``is_set()`` reads it."""
+        name = self._fields[r.tla.strip('"')]
+        if path == "is_set":
+            return kv(w, Val(f"{w}.s.{name}", VKind.BOOL))
+        flag = self._EVENT_SET.get(path)
+        if flag is None:
+            raise self.fail(node, f"no model for Event.{path}() (set / clear / is_set)")
+        return self._let(f"[{w} EXCEPT !.s.{name} = {flag}]", lambda w2: kv(w2, NONE_VAL))
+
     def _typed_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         root, attrs = self._chain(node.func)
         recv = (
@@ -1630,6 +1823,8 @@ class Compiler:
                 return self._hold(node, r, w2, env, kv, kx)
             if r.htype in (HType.QUEUE, HType.COND):
                 return self._sync_op(node, r, path, w2, env, kv, kx)
+            if r.htype is HType.EVENT:
+                return self._event_op(node, r, path, w2, kv)
             entry = _TYPED_OPS.get((r.htype, path))
             if entry is None:
                 raise self.fail(node, f"no Syscalls.tla model for {r.htype} .{path}()")
@@ -1735,11 +1930,13 @@ class Compiler:
             text = self.stmts(fn.body, w, env, k)
             for j in reversed(self._pending_wraps):
                 text = j.wrap(text)
-            return ret.wrap(text)
         finally:
             self._pending_wraps = saved
             self._frames.pop()
             self._stack.pop()
+        # The caller's continuation compiles in the caller's frame: its joins keep its
+        # locals, and back-to-back calls do not count as nesting.
+        return ret.wrap(text)
 
     # ── invariants (pure) ──────────────────────────────────────────
 
@@ -1805,6 +2002,7 @@ class Emitter:
         tla.Kind.BOOL: "FALSE",
         tla.Kind.PROCSET: "{}",
         tla.Kind.HANDLER: '"unset"',
+        tla.Kind.EVENT: "FALSE",
     }  # others: 0
 
     def _initial(self) -> str:
@@ -1816,6 +2014,7 @@ class Emitter:
             "        stale |-> [p \\in 1..MaxProcs |-> FALSE],\n"
             '        files |-> [f \\in 1..MaxProcs |-> "free"], nfile |-> 0,\n'
             '        segs |-> [g \\in 1..MaxProcs |-> "free"], nseg |-> 0,\n'
+            '        fds |-> [f \\in 1..MaxProcs |-> "free"], nfd |-> 0, fdreuse |-> FALSE,\n'
             '        closed |-> {}, nproc |-> 0, ret |-> "", calls |-> 0, last |-> "",\n'
             '        hung |-> FALSE, overflow |-> FALSE, uncaught |-> "", desync |-> FALSE,\n'
             '        disp |-> [s \\in SigNames |-> "default"], timer |-> [s \\in SigNames |-> FALSE],\n'
@@ -1859,9 +2058,14 @@ class Emitter:
             [*_UNCATCHABLE, *(f'"{c}"' for c in sorted(_handlers_match(list(es.raises))))]
         )
 
+        # A QUEUE past MaxQueue raises "Bound": prune the path, like Spawn past MaxProcs.
+        queued = tla.Kind.QUEUE in self.spec.state.values()
+        prune = 'IF {e} = "Bound" THEN FALSE ELSE\n' if queued else ""
+
         def crash(w: str, e: str, _env: Env) -> str:
             return (
-                f'w\' = [{w} EXCEPT !.ret = {e}, !.calls = @ + 1, !.last = "{name}",\n'
+                prune.format(e=e)
+                + f'w\' = [{w} EXCEPT !.ret = {e}, !.calls = @ + 1, !.last = "{name}",\n'
                 f'   !.hung = @ \\/ {e} = "Hang", !.overflow = @ \\/ {e} = "Overflow",\n'
                 f'   !.killed = @ \\/ {e} = "Killed", !.loopbound = @ \\/ {e} = "LoopBound",\n'
                 f"   !.uncaught = IF {e} \\in {{{quiet}}} THEN @ ELSE {e}]"
@@ -1995,9 +2199,11 @@ class Emitter:
             # A failed setup is dropped by its caller: it must leave nothing behind.
             'SetupCleanup == w.setup # "" => '
             f"(\\A p \\in 1..MaxProcs : w.procs[p] \\notin {unreaped}) /\\ "
-            '(\\A f \\in 1..MaxProcs : w.files[f] # "open")',
+            '(\\A f \\in 1..MaxProcs : w.files[f] # "open" /\\ w.fds[f] # "open")',
             # os.kill on a reaped pid may hit whatever process now has that number.
             "NoStaleKill == ~w.stalekill",
+            # A read, select or close of a closed fd: its number may name another file now.
+            "NoFdUseAfterClose == ~w.fdreuse",
             # A timer fired while its signal still had the default (fatal) action.
             "NoFatalSignal == ~w.killed",
             "LoopBound == ~w.loopbound",

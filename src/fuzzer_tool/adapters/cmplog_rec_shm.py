@@ -31,6 +31,7 @@ from typing import NamedTuple
 import numpy as np
 
 from fuzzer_tool.adapters import libc_shm
+from fuzzer_tool.core import tla
 
 CMPLOG_REC_ENV = "_CMPLOG_RECORDS_SHM"
 
@@ -125,6 +126,24 @@ def _layout(int_sites: int, rec_slots: int, byte_slots: int) -> tuple[int, int, 
     return sites, recs, byts, byts + _BYTES.itemsize * byte_slots
 
 
+# Views over the mapping are SEGMENT fields: a view bound past the detach is
+# NoDanglingSeg. The finalizer owns the segment (tools/tla_extract.py runs its
+# callback on the first call). _int_conds/_byte_conds only read views.
+_VIEWS = ("_hdr", "_sites", "_recs", "_bytes")
+
+
+@tla.machine(
+    state={"_finalizer": tla.Kind.SEGMENT} | dict.fromkeys(_VIEWS, tla.Kind.SEGMENT),
+    model={
+        "libc_shm.shmget": tla.Op.SHM_GET,
+        "libc_shm.shmat": tla.Op.SHM_AT,
+        "libc_shm.shmdt": tla.Op.SHM_DT,
+        "libc_shm.shmctl_rmid": tla.Op.SHM_RMID,
+        "(ctypes.c_char * size).from_address": tla.Op.SHM_VIEW,
+        "np.frombuffer": tla.Op.SHM_VIEW,
+    },
+    ignore=("self._int_conds", "self._byte_conds", "RecDrops"),
+)
 class CmpRecordShm:
     """One record segment: create, drain into cond tuples, release."""
 
@@ -176,6 +195,7 @@ class CmpRecordShm:
         """True once a shim attached and writes records here."""
         return int(self._hdr["magic"][0]) == REC_MAGIC
 
+    @tla.entry()
     def drain(self) -> list[tuple]:
         """This generation's ``(op_a, op_b, width, result, pc)``, distinct, then reset.
 
@@ -228,6 +248,7 @@ class CmpRecordShm:
             out.append((abuf[o : o + k], bbuf[o : o + k], n, r, None))
         return out
 
+    @tla.entry()
     def take_dropped(self) -> RecDrops:
         """Records refused since the last call, by cause; zeroes the counters."""
         hdr = self._hdr
@@ -237,5 +258,12 @@ class CmpRecordShm:
             hdr[f] = 0
         return drops
 
+    @tla.entry()
     def close(self) -> None:
+        # Unbind the views before the detach: a read after it hit unmapped
+        # memory (SIGSEGV). Now it is a TypeError.
+        self._hdr = None
+        self._sites = None
+        self._recs = None
+        self._bytes = None
         self._finalizer()

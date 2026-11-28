@@ -145,6 +145,77 @@ def test_status_zero_false_exit(tmp_path):
     assert "NoOrphan" in false_exit.violations
 
 
+@needs_tlc
+def test_caller_locals_survive_inline(tmp_path):
+    """Joins after an inlined call see the caller's locals, not the callee's frame."""
+    kept = _check(fx.CallerLocalRunner, tmp_path / "kept")
+    assert kept.completed and not kept.violations
+
+    leak = _check(fx.CallerLeakRunner, tmp_path / "leak")
+    assert "NoOrphan" in leak.violations
+
+
+@needs_tlc
+def test_gdb_queue_publish_contained(tmp_path):
+    """CrashGdbQueue._publish catching only OSError: a failed refresh escapes tick/close."""
+    clean = _check(fx.CleanGdbQueue, tmp_path / "clean")
+    assert clean.completed and not clean.violations
+
+    buggy = _check(fx.OsErrorOnlyGdbQueue, tmp_path / "buggy")
+    assert "NoUncaught" in buggy.violations
+
+
+@needs_tlc
+def test_adversarial_gdb_queue_drop_live(tmp_path):
+    """close() without waiting drops a running gdb."""
+    res = _check(fx.NoWaitGdbQueue, tmp_path)
+    assert "NoOrphan" in res.violations
+
+
+@needs_tlc
+def test_loop_bound_only_past_unroll(tmp_path):
+    """A loop done in exactly 3 iterations is clean; one needing a 4th is LoopBound."""
+    three = _check(fx.ThreeStepLoop, tmp_path / "three")
+    assert three.completed and not three.violations
+
+    four = _check(fx.FourStepLoop, tmp_path / "four")
+    assert "LoopBound" in four.violations
+
+
+@needs_tlc
+def test_fd_closed_under_live_reader(tmp_path):
+    """join(timeout) may return with the reader alive: closing its fd then is a reuse."""
+    joined = _check(fx.JoinedDrain, tmp_path / "joined")
+    assert joined.completed and not joined.violations
+
+    timed = _check(fx.TimedJoinDrain, tmp_path / "timed")
+    assert "NoFdUseAfterClose" in timed.violations
+
+
+@needs_tlc
+def test_adversarial_partial_open_leaks(tmp_path):
+    """A failed second os.open or Thread.start leaves an open fd behind."""
+    guarded = _check(fx.GuardedOpenPair, tmp_path / "guarded")
+    assert guarded.completed and not guarded.violations
+
+    for cls in (fx.LeakyOpenPair, fx.LeakyStartDrain):
+        res = _check(cls, tmp_path / cls.__name__)
+        assert "SetupCleanup" in res.violations, cls.__name__
+
+
+def test_regression_thread_bare_raise_first_pass():
+    """The handler's exception slot is known before its statements compile."""
+    model = tla_extract.extract(fx.ReraiseThread)
+    assert '"open.__exc__"' in model.tla
+
+
+def test_bounded_wait_always_reaps():
+    """`job.wait` maps to WaitBounded (no Hang outcome), not Popen's Wait."""
+    model = tla_extract.extract(fx.CleanGdbQueue)
+    assert "WaitBounded(" in model.tla
+    assert "Wait(" not in model.tla.replace("WaitBounded(", "")
+
+
 # ── Adversarial: outside the subset fails loudly ────────────────────
 
 
@@ -238,6 +309,53 @@ def test_shm_leak_and_dangling(tmp_path):
     assert "NoShmLeak" in leaky.violations
     dangling = _check(fx.DanglingResize, tmp_path / "dangling")
     assert "NoDanglingSeg" in dangling.violations
+
+
+@needs_tlc
+def test_view_dangles_only_when_kept(tmp_path):
+    """weakref.finalize releases; a view kept past it is NoDanglingSeg."""
+    clean = _check(fx.CloseViewSeg, tmp_path / "clean")
+    assert clean.completed and not clean.violations
+    dangling = _check(fx.DanglingViewSeg, tmp_path / "dangling")
+    assert "NoDanglingSeg" in dangling.violations
+
+
+@needs_tlc
+def test_finalizer_runs_its_callback(tmp_path):
+    """The callback is inlined, not assumed to release: detach-only leaks."""
+    res = _check(fx.DetachOnlySeg, tmp_path)
+    assert set(res.violations) == {"NoShmLeak"}
+
+
+@needs_tlc
+def test_attach_failure_leak(tmp_path):
+    res = _check(fx.LeakyAttachSeg, tmp_path)
+    assert "NoShmLeak" in res.violations
+
+
+@pytest.mark.parametrize(
+    ("cls", "msg"),
+    [
+        (fx.ConstFinalizerSeg, "every weakref.finalize argument must be a segment"),
+        (fx.LocalFinalizerSeg, "weakref.finalize must be stored in a SEGMENT field"),
+        (fx.BytesViewSeg, "Op.SHM_VIEW needs a segment argument"),
+        (fx.ForeignFdRead, "needs a raw fd"),
+    ],
+    ids=lambda x: getattr(x, "__name__", ""),
+)
+def test_unsound_segment_use_rejected(cls, msg):
+    with pytest.raises(tla_extract.ExtractError, match=msg):
+        tla_extract.extract(cls)
+
+
+@needs_tlc
+def test_regression_return_keeps_caller_frame(tmp_path):
+    """The code after an inlined return compiles in the caller's frame: its locals
+    reach later joins, and sequential calls do not count as nesting."""
+    helper = _check(fx.HelperFirstSeg, tmp_path / "helper")
+    assert helper.completed and not helper.violations
+    seq = _check(fx.SequentialCallRunner, tmp_path / "seq")
+    assert seq.completed and not seq.violations
 
 
 @needs_tlc

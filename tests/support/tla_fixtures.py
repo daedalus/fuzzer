@@ -6,12 +6,17 @@ must pass before the bug's counterexample means anything (Hard Rule 46).
 
 import collections
 import contextlib
+import ctypes
 import os
+import select
 import signal
 import subprocess
 import tempfile
 import threading
 import time
+import weakref
+
+import numpy as np
 
 from fuzzer_tool.adapters import libc_shm
 from fuzzer_tool.core import tla
@@ -156,6 +161,48 @@ class LoopRunner:
             case _:
                 self._ready = True
         return True
+
+
+_COUNTDOWN = {f: tla.Kind.BOOL for f in ("_w", "_x", "_y", "_z")}
+
+
+@tla.machine(state=_COUNTDOWN, init=tla.Init.ASSUMED)
+class ThreeStepLoop:
+    """Exactly _LOOP_UNROLL iterations, then the condition fails: no LoopBound."""
+
+    @tla.entry()
+    def drain(self):
+        self._x = True
+        self._y = True
+        self._z = True
+        while self._x:
+            if self._z:
+                self._z = False
+            elif self._y:
+                self._y = False
+            else:
+                self._x = False
+
+
+@tla.machine(state=_COUNTDOWN, init=tla.Init.ASSUMED)
+class FourStepLoop:
+    """One iteration past the unroll bound: LoopBound."""
+
+    @tla.entry()
+    def drain(self):
+        self._w = True
+        self._x = True
+        self._y = True
+        self._z = True
+        while self._w:
+            if self._z:
+                self._z = False
+            elif self._y:
+                self._y = False
+            elif self._x:
+                self._x = False
+            else:
+                self._w = False
 
 
 @tla.machine(state={"_ready": tla.Kind.BOOL})
@@ -1076,6 +1123,169 @@ class DanglingResize:
         self.seg = new_seg
 
 
+def _unmap(addr, seg):
+    """CmpRecordShm's _release: the weakref.finalize callback."""
+    libc_shm.shmdt(addr)
+    libc_shm.shmctl_rmid(seg)
+
+
+def _detach(addr, seg):
+    """A release that forgets IPC_RMID."""
+    libc_shm.shmdt(addr)
+
+
+_VIEW_STATE = {"_fin": tla.Kind.SEGMENT, "_hdr": tla.Kind.SEGMENT}
+_VIEW_OPS = {
+    **_SHM_OPS,
+    "(ctypes.c_char * 8).from_address": tla.Op.SHM_VIEW,
+    "np.frombuffer": tla.Op.SHM_VIEW,
+}
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class CloseViewSeg:
+    """CmpRecordShm's shape: a finalizer owns the segment; close() drops the view first."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+        self._hdr = np.frombuffer((ctypes.c_char * 8).from_address(addr), np.uint64, 1)
+
+    @tla.entry()
+    def drain(self):
+        n = int(self._hdr[0])
+        self._hdr[0] = 0
+        return n
+
+    @tla.entry()
+    def close(self):
+        self._hdr = None
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class DanglingViewSeg:
+    """close() keeps the view: a drain after it reads unmapped memory."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+        self._hdr = np.frombuffer((ctypes.c_char * 8).from_address(addr), np.uint64, 1)
+
+    @tla.entry()
+    def drain(self):
+        n = int(self._hdr[0])
+        self._hdr[0] = 0
+        return n
+
+    @tla.entry()
+    def close(self):
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class DetachOnlySeg:
+    """The finalizer's callback detaches but never removes: the segment outlives us."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _detach, addr, seg)
+        self._hdr = np.frombuffer((ctypes.c_char * 8).from_address(addr), np.uint64, 1)
+
+    @tla.entry()
+    def close(self):
+        self._hdr = None
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class LeakyAttachSeg:
+    """A failed shmat raises without IPC_RMID: the fresh segment is never freed."""
+
+    def __init__(self):
+        seg = libc_shm.shmget(8)
+        if seg is None:
+            raise OSError("shmget")
+        addr = libc_shm.shmat(seg)
+        if addr is None:
+            raise OSError("shmat")
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+
+    @tla.entry()
+    def close(self):
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class ConstFinalizerSeg:
+    """A finalizer argument that is not the segment: rejected."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _unmap, addr, 0)
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class LocalFinalizerSeg:
+    """A finalizer kept in a local first: its later call would be lost, so rejected."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        fin = weakref.finalize(self, _unmap, addr, seg)
+        self._fin = fin
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class BytesViewSeg:
+    """A view over bytes, not the segment: rejected."""
+
+    def __init__(self):
+        self._hdr = np.frombuffer(bytes(8), np.uint64, 1)
+
+
+def _size():
+    return 8
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class HelperFirstSeg:
+    """A local bound after an inlined helper returns must survive the caller's joins."""
+
+    def __init__(self):
+        size = _size()
+        seg = libc_shm.shmget(size)
+        if seg is None:
+            raise OSError("shmget")
+        addr = libc_shm.shmat(seg)
+        if addr is None:
+            libc_shm.shmctl_rmid(seg)
+            raise OSError("shmat")
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+
+    @tla.entry()
+    def close(self):
+        self._fin()
+
+
+@tla.machine(state={"_ready": tla.Kind.BOOL})
+class SequentialCallRunner:
+    """Four calls in a row are not four nested activations."""
+
+    def __init__(self):
+        self._ready = False
+
+    def _noop(self):
+        return True
+
+    @tla.entry()
+    def tick(self):
+        self._noop()
+        self._noop()
+        self._noop()
+        self._noop()
+        return self._ready
+
+
 class _TickBase:
     """Shared start/stop for the havoc-dedup fixtures; tick() differs."""
 
@@ -1161,6 +1371,367 @@ class HavocReturnRunner(_TickBase):
             return False
         self._ready = False
         return True
+
+
+@tla.machine(state={"_proc": tla.Kind.PROC}, model=_SPAWN, init=tla.Init.ASSUMED)
+class CallerLocalRunner:
+    """A local read after an inlined call and an `if` keeps its value (not havoc)."""
+
+    @tla.entry()
+    def start(self):
+        if self._proc is not None:
+            return
+        proc = self._spawn()
+        if proc is not None:
+            self._proc = proc
+
+    @tla.entry()
+    def stop(self):
+        if self._proc is not None:
+            self._proc.kill()
+            self._proc.wait()
+        self._proc = None
+
+    def _spawn(self):
+        with contextlib.suppress(OSError):
+            return subprocess.Popen(["true"])
+        return None
+
+
+@tla.machine(state={"_proc": tla.Kind.PROC}, model=_SPAWN, init=tla.Init.ASSUMED)
+class CallerLeakRunner:
+    """CallerLocalRunner with the test inverted: the started proc is dropped."""
+
+    @tla.entry()
+    def start(self):
+        if self._proc is not None:
+            return
+        proc = self._spawn()
+        if proc is None:
+            self._proc = proc
+
+    def _spawn(self):
+        with contextlib.suppress(OSError):
+            return subprocess.Popen(["true"])
+        return None
+
+
+# CrashGdbQueue's shape: one live job (tuple of job and item), a deque behind it.
+# `job.wait` is GdbJob.wait, bounded by the job's own deadline.
+_GDBQ_SPEC = {
+    "state": {"_live": tla.Kind.PROC, "_queue": tla.Kind.QUEUE},
+    "model": {
+        "subprocess.Popen": tla.Op.SPAWN,
+        "job.wait": tla.Op.BOUNDED_WAIT,
+        "_refresh": tla.Op.MAY_FAIL,
+    },
+    "init": tla.Init.ASSUMED,
+}
+
+
+def _refresh(item):
+    """Stand-in report refresh; may raise a non-OSError (Op.MAY_FAIL)."""
+
+
+@tla.machine(**_GDBQ_SPEC)
+class CleanGdbQueue:
+    """Publish failures of any class are contained; close() drains every job."""
+
+    @tla.entry()
+    def enqueue(self, item):
+        self._queue.append(item)
+        if self._live is None:
+            self._start_next()
+
+    @tla.entry()
+    def tick(self):
+        if self._live is None:
+            return
+        job, item = self._live
+        if job.poll() is None:
+            return
+        self._publish(item)
+        self._start_next()
+
+    @tla.entry()
+    def close(self):
+        while self._live is not None:
+            job, item = self._live
+            job.wait()
+            self._publish(item)
+            self._start_next()
+
+    def _start_next(self):
+        self._live = None
+        while self._queue:
+            item = self._queue.popleft()
+            with contextlib.suppress(OSError):
+                job = subprocess.Popen(["gdb"])
+                self._live = (job, item)
+                return
+
+    def _publish(self, item):
+        with contextlib.suppress(Exception):
+            _refresh(item)
+
+
+@tla.machine(**_GDBQ_SPEC)
+class OsErrorOnlyGdbQueue:
+    """CrashGdbQueue._publish before the fix: only OSError is caught, so a failed
+    refresh escapes tick() and stops close() draining."""
+
+    @tla.entry()
+    def enqueue(self, item):
+        self._queue.append(item)
+        if self._live is None:
+            self._start_next()
+
+    @tla.entry()
+    def tick(self):
+        if self._live is None:
+            return
+        job, item = self._live
+        if job.poll() is None:
+            return
+        self._publish(item)
+        self._start_next()
+
+    @tla.entry()
+    def close(self):
+        while self._live is not None:
+            job, item = self._live
+            job.wait()
+            self._publish(item)
+            self._start_next()
+
+    def _start_next(self):
+        self._live = None
+        while self._queue:
+            item = self._queue.popleft()
+            with contextlib.suppress(OSError):
+                job = subprocess.Popen(["gdb"])
+                self._live = (job, item)
+                return
+
+    def _publish(self, item):
+        with contextlib.suppress(OSError):
+            _refresh(item)
+
+
+@tla.machine(**_GDBQ_SPEC)
+class NoWaitGdbQueue:
+    """close() publishes and moves on without waiting: the live gdb is dropped."""
+
+    @tla.entry()
+    def enqueue(self, item):
+        self._queue.append(item)
+        if self._live is None:
+            self._start_next()
+
+    @tla.entry()
+    def close(self):
+        while self._live is not None:
+            _job, item = self._live
+            self._publish(item)
+            self._start_next()
+
+    def _start_next(self):
+        self._live = None
+        while self._queue:
+            item = self._queue.popleft()
+            with contextlib.suppress(OSError):
+                job = subprocess.Popen(["gdb"])
+                self._live = (job, item)
+                return
+
+    def _publish(self, item):
+        with contextlib.suppress(Exception):
+            _refresh(item)
+
+
+_FD_STATE = {
+    "_rfd": tla.Kind.FD,
+    "_lock": tla.Kind.LOCK,
+    "_stop": tla.Kind.EVENT,
+    "_thread": tla.Kind.THREAD,
+}
+_FD_MODEL = {"self._thread.start": tla.Op.MAY_FAIL}  # "can't start new thread"
+
+
+@tla.machine(state=_FD_STATE, model=_FD_MODEL)
+class TimedJoinDrain:
+    """close() closes the fd after join(timeout): a reader still running then
+    selects or reads a number that may already name another file."""
+
+    def __init__(self):
+        self._rfd = -1
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        try:
+            self._rfd = os.open("p", os.O_RDONLY)
+            self._thread.start()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(self._rfd)
+            raise
+
+    @tla.entry()
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+        with contextlib.suppress(OSError):
+            os.close(self._rfd)
+        self._rfd = -1
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                ready, _, _ = select.select([self._rfd], [], [], 0.2)
+            except OSError:
+                return
+            if not ready:
+                continue
+            with self._lock:
+                self._read()
+
+    def _read(self):
+        with contextlib.suppress(OSError):
+            os.read(self._rfd, 4096)
+
+
+@tla.machine(state=_FD_STATE, model=_FD_MODEL)
+class JoinedDrain:
+    """TimedJoinDrain closing only after join() confirmed the reader is gone."""
+
+    def __init__(self):
+        self._rfd = -1
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        try:
+            self._rfd = os.open("p", os.O_RDONLY)
+            self._thread.start()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(self._rfd)
+            raise
+
+    @tla.entry()
+    def close(self):
+        self._stop.set()
+        self._thread.join()
+        with contextlib.suppress(OSError):
+            os.close(self._rfd)
+        self._rfd = -1
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                ready, _, _ = select.select([self._rfd], [], [], 0.2)
+            except OSError:
+                return
+            if not ready:
+                continue
+            with self._lock:
+                self._read()
+
+    def _read(self):
+        with contextlib.suppress(OSError):
+            os.read(self._rfd, 4096)
+
+
+@tla.machine(state=_FD_STATE, model=_FD_MODEL)
+class LeakyStartDrain:
+    """A failed Thread.start leaves the fd open: SetupCleanup."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._rfd = os.open("p", os.O_RDONLY)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    @tla.entry()
+    def close(self):
+        self._stop.set()
+        self._thread.join()
+        with contextlib.suppress(OSError):
+            os.close(self._rfd)
+        self._rfd = -1
+
+    def _run(self):
+        while not self._stop.is_set():
+            with self._lock:
+                self._read()
+
+    def _read(self):
+        with contextlib.suppress(OSError):
+            os.read(self._rfd, 4096)
+
+
+_PAIR_STATE = {"_rfd": tla.Kind.FD, "_wfd": tla.Kind.FD}
+
+
+@tla.machine(state=_PAIR_STATE)
+class LeakyOpenPair:
+    """The second os.open failing (EMFILE) leaks the first fd: SetupCleanup."""
+
+    def __init__(self):
+        self._rfd = os.open("p", os.O_RDONLY)
+        self._wfd = os.open("p", os.O_WRONLY)
+
+    @tla.entry(raises=("OSError",))
+    def read(self):
+        return os.read(self._rfd, 1)
+
+
+@tla.machine(state=_PAIR_STATE)
+class GuardedOpenPair:
+    """LeakyOpenPair closing what it opened before re-raising."""
+
+    def __init__(self):
+        self._rfd = -1
+        self._wfd = -1
+        try:
+            self._rfd = os.open("p", os.O_RDONLY)
+            self._wfd = os.open("p", os.O_WRONLY)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.close(self._rfd)
+            raise
+
+    @tla.entry(raises=("OSError",))
+    def read(self):
+        return os.read(self._rfd, 1)
+
+
+@tla.machine(state={"_proc": tla.Kind.PROC}, model=_SPAWN)
+class ForeignFdRead:
+    """os.read on a pipe-reader handle: not a raw fd, rejected."""
+
+    def __init__(self):
+        self._proc = subprocess.Popen(["true"])
+
+    @tla.entry()
+    def read(self):
+        return os.read(self._proc.stdout.fileno(), 1)
+
+
+@tla.machine(state={"_lock": tla.Kind.LOCK}, ignore=("time.sleep",))
+class ReraiseThread:
+    """Thread model: a handler whose statements cannot raise, then a bare raise."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    @tla.entry(raises=("OSError",))
+    def open(self):
+        try:
+            os.open("p", os.O_RDONLY)
+        except OSError:
+            time.sleep(0)
+            raise
 
 
 class _Sender:

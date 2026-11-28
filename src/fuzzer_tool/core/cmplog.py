@@ -51,6 +51,7 @@ from fuzzer_tool.adapters.track_parser import (
     conds_from_tuples,
     pairs_from_operand_records,
 )
+from fuzzer_tool.core import tla
 
 log = logging.getLogger(__name__)
 
@@ -287,6 +288,18 @@ def _lines_end(data: bytes, n: int, stop: int) -> int:
     return pos
 
 
+# TLA+ model boundary (thread model): python tools/tla_extract.py fifo_drain --check
+@tla.machine(
+    state={
+        "_rfd": tla.Kind.FD,
+        "_keepalive_wfd": tla.Kind.FD,
+        "_lock": tla.Kind.LOCK,
+        "_stop": tla.Kind.EVENT,
+        "_thread": tla.Kind.THREAD,
+    },
+    model={"self._thread.start": tla.Op.MAY_FAIL},  # "can't start new thread"
+    ignore=("os.mkfifo", "os.unlink", "self._buf."),  # the FIFO path is a name, not a handle
+)
 class _FifoDrain:
     """Background reader for a FIFO-backed cmplog sink.
 
@@ -323,16 +336,43 @@ class _FifoDrain:
         else:
             self._max_buffered = max_buffered
         os.mkfifo(path, 0o644)
-        self._rfd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        self._keepalive_wfd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        self._rfd = -1  # -1: not open; closing it is a harmless EBADF
+        self._keepalive_wfd = -1
         self._buf = bytearray()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._debug = bool(debug)
         self._thread = threading.Thread(target=self._run, name="cmplog-fifo-drain", daemon=True)
-        self._thread.start()
+        # A failed open (EMFILE) or start ("can't start new thread") leaks nothing.
+        try:
+            self._rfd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            self._keepalive_wfd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            self._thread.start()
+        except BaseException:
+            self._close_fds()
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            raise
 
     def _run(self):
+        try:
+            self._poll()
+        finally:
+            # The thread owns the fds: closing them while it may still select or
+            # read hands it a recycled fd number, i.e. another file's data.
+            with self._lock:
+                self._close_fds()
+
+    def _close_fds(self) -> None:
+        """Close both fds; -1 after makes a repeat (or a drain's read) a no-op EBADF."""
+        with contextlib.suppress(OSError):
+            os.close(self._rfd)
+        with contextlib.suppress(OSError):
+            os.close(self._keepalive_wfd)
+        self._rfd = -1
+        self._keepalive_wfd = -1
+
+    def _poll(self):
         while not self._stop.is_set():
             try:
                 ready, _, _ = select.select([self._rfd], [], [], 0.2)
@@ -367,6 +407,7 @@ class _FifoDrain:
             if overflow > 0:
                 del self._buf[:overflow]
 
+    @tla.entry()
     def drain(self) -> bytes:
         """Return and clear everything written since the last drain.
 
@@ -380,12 +421,11 @@ class _FifoDrain:
             self._buf.clear()
         return data
 
+    @tla.entry()
     def close(self):
+        """Stop the thread, which closes the fds as it exits; idempotent."""
         self._stop.set()
         self._thread.join(timeout=1.0)
-        for fd in (self._rfd, self._keepalive_wfd):
-            with contextlib.suppress(OSError):
-                os.close(fd)
         with contextlib.suppress(OSError):
             os.unlink(self.path)
 

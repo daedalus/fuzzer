@@ -23,6 +23,7 @@ import weakref
 import numpy as np
 
 from fuzzer_tool.adapters import libc_shm, native_scan
+from fuzzer_tool.core import tla
 
 CMP_SHM_ENV = "_CMPLOG_COUNTS_SHM"
 
@@ -59,6 +60,24 @@ def _release(addr: int, shm_id: int) -> None:
     libc_shm.shmctl_rmid(shm_id)
 
 
+# Views and raw addresses into the mapping are SEGMENT fields: one bound past
+# the detach is NoDanglingSeg. The finalizer owns the segment
+# (tools/tla_extract.py runs its callback on the first call).
+_VIEWS = ("header", "fired", "hit", "sites", "_fired_addr", "_hit_addr", "_sites_addr")
+
+
+@tla.machine(
+    state={"_finalizer": tla.Kind.SEGMENT} | dict.fromkeys(_VIEWS, tla.Kind.SEGMENT),
+    model={
+        "libc_shm.shmget": tla.Op.SHM_GET,
+        "libc_shm.shmat": tla.Op.SHM_AT,
+        "libc_shm.shmdt": tla.Op.SHM_DT,
+        "libc_shm.shmctl_rmid": tla.Op.SHM_RMID,
+        "(ctypes.c_char * _LAYOUT.itemsize).from_address": tla.Op.SHM_VIEW,
+        "np.frombuffer": tla.Op.SHM_VIEW,
+    },
+    ignore=("native_scan.", "self._native.", "np.flatnonzero"),
+)
 class CmpCounterShm:
     """One counters segment: create, expose views, drain, release."""
 
@@ -101,10 +120,12 @@ class CmpCounterShm:
         """True once a shim attached and took over counting."""
         return int(self.header["magic"][0]) == CMP_SHM_MAGIC
 
+    @tla.entry()
     def mark_attached(self) -> None:
         """What the shim writes on attach (tests drive the segment by hand)."""
         self.header["magic"] = CMP_SHM_MAGIC
 
+    @tla.entry()
     def drain_counts(self) -> list[tuple[str, int, int]]:
         """``(callback, fired, hit)`` for every callback that fired; zeroes them."""
         if self._native is not None:
@@ -118,6 +139,7 @@ class CmpCounterShm:
         self.hit[idx] = 0
         return [(CMP_NAMES[i], f, h) for i, f, h in zip(idx.tolist(), fired, hit, strict=True)]
 
+    @tla.entry()
     def drain_sites(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """``(slots, fired, hit)`` of sites that fired; zeroes counters, keeps keys."""
         if self._native is not None:
@@ -131,6 +153,7 @@ class CmpCounterShm:
         sites["hit"][slots] = 0
         return slots, fired, hit
 
+    @tla.entry()
     def site_key(self, slot: int) -> tuple[str, int]:
         """``(callback, pc)`` of a slot; stable once the shim inserted it."""
         e = self.sites[slot]
@@ -138,10 +161,22 @@ class CmpCounterShm:
         name = CMP_NAMES[cb] if cb < len(CMP_NAMES) else "?"
         return name, int(e["pc"])
 
+    @tla.entry()
     def take_dropped(self) -> int:
         n = int(self.header["site_dropped"][0])
         self.header["site_dropped"] = 0
         return n
 
+    @tla.entry()
     def close(self) -> None:
+        # Unbind views and addresses before the detach: a read after it hit
+        # unmapped memory (SIGSEGV). Now it is a TypeError (no native drain).
+        self._native = None
+        self.header = None
+        self.fired = None
+        self.hit = None
+        self.sites = None
+        self._fired_addr = None
+        self._hit_addr = None
+        self._sites_addr = None
         self._finalizer()
