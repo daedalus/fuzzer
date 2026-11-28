@@ -290,9 +290,34 @@ def _untrack(pid: int) -> None:
 
 
 def _child_pids() -> list[int]:
-    """Return a snapshot of tracked child PIDs."""
+    """Return a snapshot of tracked child PIDs, without taking the lock.
+
+    Called from the SIGTERM/SIGINT handler, so it must never wait: a handler
+    that blocks on a lock held by another thread (or by a lock implementation
+    that is not reentrant) hangs teardown. ``list(set)`` is one C call, atomic
+    against the single-call ``add``/``discard`` in ``_track``/``_untrack``; the
+    retry covers builds where a concurrent resize can still raise.
+    """
+    for _ in range(8):
+        try:
+            return list(_TRACKED_PIDS)
+        except RuntimeError:
+            continue
     with _TRACKED_PIDS_LOCK:
         return list(_TRACKED_PIDS)
+
+
+def _is_live_direct_child(pid: int) -> bool:
+    """True if *pid* is a running, unreaped child of this process.
+
+    ``waitid(WNOWAIT)`` reports without reaping, so it cannot steal the status
+    a ``Popen.wait`` is about to collect. It raises for a pid that is not our
+    child (e.g. a reused pid), which is what makes a single-pid kill safe.
+    """
+    try:
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None
+    except (ChildProcessError, OSError, AttributeError):
+        return False
 
 
 def _kill_process_group(pid: int) -> None:

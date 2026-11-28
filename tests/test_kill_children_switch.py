@@ -93,13 +93,27 @@ class TestSelfProcessGroupGuard:
     pgid matches ours was recorded before setsid ran, or has been reused —
     killing that group would SIGKILL the fuzzer and everything beside it."""
 
-    def test_pid_sharing_our_group_is_skipped(self, child):
+    def test_reused_pid_sharing_our_group_is_skipped(self, child):
+        """A pid in our group that is not our live child (reused) is left alone."""
+        proc = child(own_group=False)
+        assert os.getpgid(proc.pid) == os.getpgrp()
+        F.set_kill_children_enabled(True)
+        with (
+            patch.object(F, "_child_pids", lambda: [proc.pid]),
+            patch.object(F, "_is_live_direct_child", lambda pid: False),
+        ):
+            F._kill_children()  # must not take us down with it
+        assert _alive(proc)
+
+    def test_pre_setsid_child_is_killed_by_pid(self, child):
+        """A live direct child still in our group is killed alone, not leaked."""
         proc = child(own_group=False)
         assert os.getpgid(proc.pid) == os.getpgrp()
         F.set_kill_children_enabled(True)
         with patch.object(F, "_child_pids", lambda: [proc.pid]):
-            F._kill_children()  # must not take us down with it
-        assert _alive(proc)
+            F._kill_children()  # killpg here would take us down; kill(pid) must not
+        proc.wait(timeout=5)
+        assert not _alive(proc)
 
     def test_separate_group_is_still_killed(self, child):
         """The guard must not disable teardown for genuine children."""

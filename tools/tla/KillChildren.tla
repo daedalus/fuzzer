@@ -11,6 +11,12 @@
    Constants
      PlainLock  TRUE = threading.Lock (the old bug), FALSE = RLock (current)
      Guard      TRUE = the own_pgid check in _kill_children
+     LockFree   TRUE = _child_pids() takes no lock (current): the handler
+                never waits on _TRACKED_PIDS_LOCK
+     Fixed      TRUE = a guarded (pre-setsid) live direct child is killed by
+                pid alone instead of skipped (current). A reused pid is not
+                our child, so it is left alone; that case is not modeled
+                as a kill.
      N          children the main loop may spawn
 
    Abstractions: set.add / list(set) are single C calls, so each is one
@@ -19,7 +25,7 @@
    reused. Run:  java -cp tla2tools.jar tlc2.TLC -config X.cfg KillChildren *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS PlainLock, Guard, N
+CONSTANTS PlainLock, Guard, LockFree, Fixed, N
 Pids == 1..N
 
 VARIABLES alive, grp, spawned, tracked, shutdown, sig, atexitDone, fkilled,
@@ -84,13 +90,16 @@ Signal == /\ ~sig /\ hpc = "idle" /\ mpc \notin {"exit", "end"}
           /\ UNCHANGED <<alive, grp, spawned, tracked, shutdown, atexitDone, fkilled, mpc, cur, mdepth, wHolds, wpc, hsnap, hcur, hgp>>
 HShut == /\ hpc = "shut" /\ shutdown' = TRUE /\ hpc' = "acq"      \* _shutdown = True
          /\ UNCHANGED <<alive, grp, spawned, tracked, sig, atexitDone, fkilled, mpc, cur, mdepth, wHolds, wpc, hsnap, hcur, hgp>>
-HAcq  == /\ hpc = "acq" /\ ~wHolds
-         /\ IF PlainLock THEN mdepth = 0 ELSE TRUE     \* RLock: same thread re-enters
-         /\ mdepth' = mdepth + 1 /\ hpc' = "snap"
+HAcq  == /\ hpc = "acq"
+         /\ IF LockFree THEN /\ mdepth' = mdepth /\ hpc' = "snap"     \* no lock taken
+            ELSE /\ ~wHolds
+                 /\ IF PlainLock THEN mdepth = 0 ELSE TRUE   \* RLock: same thread re-enters
+                 /\ mdepth' = mdepth + 1 /\ hpc' = "snap"
          /\ UNCHANGED <<alive, grp, spawned, tracked, shutdown, sig, atexitDone, fkilled, mpc, cur, wHolds, wpc, hsnap, hcur, hgp>>
 HSnap == /\ hpc = "snap" /\ hsnap' = tracked /\ hpc' = "rel"     \* list(_TRACKED_PIDS)
          /\ UNCHANGED <<alive, grp, spawned, tracked, shutdown, sig, atexitDone, fkilled, mpc, cur, mdepth, wHolds, wpc, hcur, hgp>>
-HRel  == /\ hpc = "rel" /\ mdepth' = mdepth - 1 /\ hpc' = "pick"
+HRel  == /\ hpc = "rel" /\ hpc' = "pick"
+         /\ mdepth' = IF LockFree THEN mdepth ELSE mdepth - 1
          /\ UNCHANGED <<alive, grp, spawned, tracked, shutdown, sig, atexitDone, fkilled, mpc, cur, wHolds, wpc, hsnap, hcur, hgp>>
 HPick == /\ hpc = "pick"
          /\ \/ /\ hsnap = {} /\ hpc' = "idle" /\ UNCHANGED <<hsnap, hcur>>
@@ -102,7 +111,10 @@ HPg   == /\ hpc = "pg"                                   \* os.getpgid(pid)
          /\ UNCHANGED <<alive, grp, spawned, tracked, shutdown, sig, atexitDone, fkilled, mpc, cur, mdepth, wHolds, wpc, hsnap, hcur>>
 HKill == /\ hpc = "kill" /\ hpc' = "pick"                \* os.killpg(pgid, SIGKILL)
          /\ IF hgp = "parent"
-               THEN IF Guard THEN UNCHANGED <<alive, fkilled>>      \* continue
+               THEN IF Guard
+                       THEN IF Fixed THEN /\ alive' = [alive EXCEPT ![hcur] = FALSE]   \* os.kill(pid)
+                                          /\ UNCHANGED fkilled
+                            ELSE UNCHANGED <<alive, fkilled>>                          \* continue (leak)
                     ELSE /\ fkilled' = TRUE /\ UNCHANGED alive      \* kills the fuzzer's own group
                ELSE /\ alive' = [alive EXCEPT ![hcur] = FALSE] /\ UNCHANGED fkilled
          /\ UNCHANGED <<grp, spawned, tracked, shutdown, sig, atexitDone, mpc, cur, mdepth, wHolds, wpc, hsnap, hcur, hgp>>

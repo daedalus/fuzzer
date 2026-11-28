@@ -39,6 +39,7 @@ from fuzzer_tool.adapters.filesystem import DeltaStore, without_timeout_seeds
 from fuzzer_tool.adapters.memfd_input import ALIAS_ENV, INPUT_PATH_ENV, MemfdInput
 from fuzzer_tool.adapters.process import (
     _child_pids,
+    _is_live_direct_child,
     disable_aslr,
     reset_env_cache,
 )
@@ -455,8 +456,12 @@ def _kill_children(sig=None, frame=None):
             # Children call os.setsid(), so a child's pgid is its own. If it
             # matches ours the pid was recorded before setsid ran, or the pid
             # has been reused — killing that group would SIGKILL the fuzzer
-            # and everything sharing its group.
+            # and everything sharing its group. A live direct child that has
+            # not reached setsid yet is killed by pid alone (it would otherwise
+            # outlive us); a reused pid is not our child, so it is left alone.
             if own_pgid is not None and pgid == own_pgid:
+                if _is_live_direct_child(pid):
+                    os.kill(pid, signal.SIGKILL)
                 continue
             os.killpg(pgid, signal.SIGKILL)
 
