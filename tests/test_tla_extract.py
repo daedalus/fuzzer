@@ -241,6 +241,52 @@ def test_shm_leak_and_dangling(tmp_path):
 
 
 @needs_tlc
+def test_view_dangles_only_when_kept(tmp_path):
+    """weakref.finalize releases; a view kept past it is NoDanglingSeg."""
+    clean = _check(fx.CloseViewSeg, tmp_path / "clean")
+    assert clean.completed and not clean.violations
+    dangling = _check(fx.DanglingViewSeg, tmp_path / "dangling")
+    assert "NoDanglingSeg" in dangling.violations
+
+
+@needs_tlc
+def test_finalizer_runs_its_callback(tmp_path):
+    """The callback is inlined, not assumed to release: detach-only leaks."""
+    res = _check(fx.DetachOnlySeg, tmp_path)
+    assert set(res.violations) == {"NoShmLeak"}
+
+
+@needs_tlc
+def test_attach_failure_leak(tmp_path):
+    res = _check(fx.LeakyAttachSeg, tmp_path)
+    assert "NoShmLeak" in res.violations
+
+
+@pytest.mark.parametrize(
+    ("cls", "msg"),
+    [
+        (fx.ConstFinalizerSeg, "every weakref.finalize argument must be a segment"),
+        (fx.LocalFinalizerSeg, "weakref.finalize must be stored in a SEGMENT field"),
+        (fx.BytesViewSeg, "Op.SHM_VIEW needs a segment argument"),
+    ],
+    ids=lambda x: getattr(x, "__name__", ""),
+)
+def test_unsound_segment_use_rejected(cls, msg):
+    with pytest.raises(tla_extract.ExtractError, match=msg):
+        tla_extract.extract(cls)
+
+
+@needs_tlc
+def test_regression_return_keeps_caller_frame(tmp_path):
+    """The code after an inlined return compiles in the caller's frame: its locals
+    reach later joins, and sequential calls do not count as nesting."""
+    helper = _check(fx.HelperFirstSeg, tmp_path / "helper")
+    assert helper.completed and not helper.violations
+    seq = _check(fx.SequentialCallRunner, tmp_path / "seq")
+    assert seq.completed and not seq.violations
+
+
+@needs_tlc
 def test_join_keeps_none(tmp_path):
     """A tuple-or-None result stays exact through the return join."""
     exact = _check(fx.EarlyTupleRunner, tmp_path / "exact")
