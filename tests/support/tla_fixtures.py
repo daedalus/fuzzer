@@ -8,6 +8,7 @@ import collections
 import contextlib
 import ctypes
 import os
+import select
 import signal
 import subprocess
 import tempfile
@@ -1546,6 +1547,191 @@ class NoWaitGdbQueue:
     def _publish(self, item):
         with contextlib.suppress(Exception):
             _refresh(item)
+
+
+_FD_STATE = {
+    "_rfd": tla.Kind.FD,
+    "_lock": tla.Kind.LOCK,
+    "_stop": tla.Kind.EVENT,
+    "_thread": tla.Kind.THREAD,
+}
+_FD_MODEL = {"self._thread.start": tla.Op.MAY_FAIL}  # "can't start new thread"
+
+
+@tla.machine(state=_FD_STATE, model=_FD_MODEL)
+class TimedJoinDrain:
+    """close() closes the fd after join(timeout): a reader still running then
+    selects or reads a number that may already name another file."""
+
+    def __init__(self):
+        self._rfd = -1
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        try:
+            self._rfd = os.open("p", os.O_RDONLY)
+            self._thread.start()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(self._rfd)
+            raise
+
+    @tla.entry()
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+        with contextlib.suppress(OSError):
+            os.close(self._rfd)
+        self._rfd = -1
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                ready, _, _ = select.select([self._rfd], [], [], 0.2)
+            except OSError:
+                return
+            if not ready:
+                continue
+            with self._lock:
+                self._read()
+
+    def _read(self):
+        with contextlib.suppress(OSError):
+            os.read(self._rfd, 4096)
+
+
+@tla.machine(state=_FD_STATE, model=_FD_MODEL)
+class JoinedDrain:
+    """TimedJoinDrain closing only after join() confirmed the reader is gone."""
+
+    def __init__(self):
+        self._rfd = -1
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        try:
+            self._rfd = os.open("p", os.O_RDONLY)
+            self._thread.start()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(self._rfd)
+            raise
+
+    @tla.entry()
+    def close(self):
+        self._stop.set()
+        self._thread.join()
+        with contextlib.suppress(OSError):
+            os.close(self._rfd)
+        self._rfd = -1
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                ready, _, _ = select.select([self._rfd], [], [], 0.2)
+            except OSError:
+                return
+            if not ready:
+                continue
+            with self._lock:
+                self._read()
+
+    def _read(self):
+        with contextlib.suppress(OSError):
+            os.read(self._rfd, 4096)
+
+
+@tla.machine(state=_FD_STATE, model=_FD_MODEL)
+class LeakyStartDrain:
+    """A failed Thread.start leaves the fd open: SetupCleanup."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._rfd = os.open("p", os.O_RDONLY)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    @tla.entry()
+    def close(self):
+        self._stop.set()
+        self._thread.join()
+        with contextlib.suppress(OSError):
+            os.close(self._rfd)
+        self._rfd = -1
+
+    def _run(self):
+        while not self._stop.is_set():
+            with self._lock:
+                self._read()
+
+    def _read(self):
+        with contextlib.suppress(OSError):
+            os.read(self._rfd, 4096)
+
+
+_PAIR_STATE = {"_rfd": tla.Kind.FD, "_wfd": tla.Kind.FD}
+
+
+@tla.machine(state=_PAIR_STATE)
+class LeakyOpenPair:
+    """The second os.open failing (EMFILE) leaks the first fd: SetupCleanup."""
+
+    def __init__(self):
+        self._rfd = os.open("p", os.O_RDONLY)
+        self._wfd = os.open("p", os.O_WRONLY)
+
+    @tla.entry(raises=("OSError",))
+    def read(self):
+        return os.read(self._rfd, 1)
+
+
+@tla.machine(state=_PAIR_STATE)
+class GuardedOpenPair:
+    """LeakyOpenPair closing what it opened before re-raising."""
+
+    def __init__(self):
+        self._rfd = -1
+        self._wfd = -1
+        try:
+            self._rfd = os.open("p", os.O_RDONLY)
+            self._wfd = os.open("p", os.O_WRONLY)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.close(self._rfd)
+            raise
+
+    @tla.entry(raises=("OSError",))
+    def read(self):
+        return os.read(self._rfd, 1)
+
+
+@tla.machine(state={"_proc": tla.Kind.PROC}, model=_SPAWN)
+class ForeignFdRead:
+    """os.read on a pipe-reader handle: not a raw fd, rejected."""
+
+    def __init__(self):
+        self._proc = subprocess.Popen(["true"])
+
+    @tla.entry()
+    def read(self):
+        return os.read(self._proc.stdout.fileno(), 1)
+
+
+@tla.machine(state={"_lock": tla.Kind.LOCK}, ignore=("time.sleep",))
+class ReraiseThread:
+    """Thread model: a handler whose statements cannot raise, then a bare raise."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    @tla.entry(raises=("OSError",))
+    def open(self):
+        try:
+            os.open("p", os.O_RDONLY)
+        except OSError:
+            time.sleep(0)
+            raise
 
 
 class _Sender:

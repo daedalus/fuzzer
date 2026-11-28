@@ -182,6 +182,33 @@ def test_loop_bound_only_past_unroll(tmp_path):
     assert "LoopBound" in four.violations
 
 
+@needs_tlc
+def test_fd_closed_under_live_reader(tmp_path):
+    """join(timeout) may return with the reader alive: closing its fd then is a reuse."""
+    joined = _check(fx.JoinedDrain, tmp_path / "joined")
+    assert joined.completed and not joined.violations
+
+    timed = _check(fx.TimedJoinDrain, tmp_path / "timed")
+    assert "NoFdUseAfterClose" in timed.violations
+
+
+@needs_tlc
+def test_adversarial_partial_open_leaks(tmp_path):
+    """A failed second os.open or Thread.start leaves an open fd behind."""
+    guarded = _check(fx.GuardedOpenPair, tmp_path / "guarded")
+    assert guarded.completed and not guarded.violations
+
+    for cls in (fx.LeakyOpenPair, fx.LeakyStartDrain):
+        res = _check(cls, tmp_path / cls.__name__)
+        assert "SetupCleanup" in res.violations, cls.__name__
+
+
+def test_regression_thread_bare_raise_first_pass():
+    """The handler's exception slot is known before its statements compile."""
+    model = tla_extract.extract(fx.ReraiseThread)
+    assert '"open.__exc__"' in model.tla
+
+
 def test_bounded_wait_always_reaps():
     """`job.wait` maps to WaitBounded (no Hang outcome), not Popen's Wait."""
     model = tla_extract.extract(fx.CleanGdbQueue)
@@ -312,6 +339,7 @@ def test_attach_failure_leak(tmp_path):
         (fx.ConstFinalizerSeg, "every weakref.finalize argument must be a segment"),
         (fx.LocalFinalizerSeg, "weakref.finalize must be stored in a SEGMENT field"),
         (fx.BytesViewSeg, "Op.SHM_VIEW needs a segment argument"),
+        (fx.ForeignFdRead, "needs a raw fd"),
     ],
     ids=lambda x: getattr(x, "__name__", ""),
 )

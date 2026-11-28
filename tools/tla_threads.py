@@ -7,7 +7,8 @@ stop at a lock and resume later. Here every statement is a labeled step:
                                         │
              blocking steps are disabled until they can proceed:
              `with lock` (lock free), Condition.wait (notified, lock free),
-             Thread.join (thread done)
+             Thread.join (thread done; join(timeout) never blocks: the
+             thread may still run after it)
 
 Python switches threads between bytecodes; statement granularity coarsens that
 but keeps every lock-ordering interleaving. Expressions inside a statement are
@@ -36,6 +37,7 @@ MAIN = 1
 _LOCK_CTORS = ("threading.Lock", "threading.RLock", "threading.Condition")
 _QUEUE_CTORS = ("collections.deque", "deque")
 _THREAD_CTOR = "threading.Thread"
+_EVENT_CTOR = "threading.Event"
 _IDLE, _NEW, _DONE, _DEAD = '"idle"', '"new"', '"done"', '"dead"'
 
 # A jump: (world, env, extra EXCEPT clauses) -> TLA text ending the step.
@@ -102,6 +104,11 @@ class ThreadModel:
         }
         for key, v in self.pinned.items():
             self.lkind[key] = (v.kind, v.htype)
+        # A bare `raise` reads the handler's exception (a str) from its slot, even
+        # when no earlier statement taught the first pass that slot's kind.
+        for m, fn in self.methods.items():
+            if self.x._EXC in self.comp._locals_of(fn):
+                self.lkind[(m, self.x._EXC)] = (self.x.VKind.STR, None)
         self.rkind: dict[str, tuple | None] = {}
         self.steps: list[str] = []
         self.fins: list[str] = []
@@ -672,22 +679,28 @@ class ThreadModel:
     def _join_thread(self, fr: _Frame, call: ast.Call, label: str, nxt: Jump) -> None:
         env = self._env(fr.method, "w")
         bad = self._xfer(fr, Xfer.RAISE, "w", env, [], exc='"RuntimeError"')
+        timed = bool(call.args or call.keywords)  # join(timeout): returns either way
 
         def ready(th: str) -> str:
-            return f"IF w.pc[{th}] = {_NEW} THEN {bad} ELSE (w.pc[{th}] = {_DONE} /\\ {nxt('w', env, [])})"
+            done = "" if timed else f"w.pc[{th}] = {_DONE} /\\ "
+            return f"IF w.pc[{th}] = {_NEW} THEN {bad} ELSE ({done}{nxt('w', env, [])})"
 
         self._step(label, self._thread_cases(fr, call, env, ready))
 
     def _start(self, fr: _Frame, call: ast.Call, label: str, nxt: Jump) -> None:
         env = self._env(fr.method, "w")
         bad = self._xfer(fr, Xfer.RAISE, "w", env, [], exc='"RuntimeError"')
+        # model={"self._t.start": Op.MAY_FAIL}: "can't start new thread" (RuntimeError).
+        fails = self.spec.model.get(ast.unparse(call.func)) is tla.Op.MAY_FAIL
+        fail = f"({bad}) \\/ " if fails else ""
 
         def ready(th: str) -> str:
             arms = [
                 f"{th} = {tid} -> {nxt('w', env, [f'!.pc[{tid}] = {chr(34)}{self._entry(m)}{chr(34)}', f'!.tret[{tid}][{chr(34)}{m}{chr(34)}] = {chr(34)}thread{chr(34)}'])}"
                 for m, tid in self.targets.items()
             ]
-            return f"IF w.pc[{th}] # {_NEW} THEN {bad} ELSE (CASE " + "\n  [] ".join(arms) + ")"
+            started = "(CASE " + "\n  [] ".join(arms) + ")"
+            return f"IF w.pc[{th}] # {_NEW} THEN {bad} ELSE ({fail}{started})"
 
         self._step(label, self._thread_cases(fr, call, env, ready))
 
@@ -711,6 +724,9 @@ class ThreadModel:
             return
         if func in _LOCK_CTORS and fld:
             self._step(label, nxt("w", env, []))
+            return
+        if func == _EVENT_CTOR and fld:
+            self._step(label, nxt("w", env, [f"!.s.{self.comp._fields[fld]} = FALSE"]))
             return
         if func in _QUEUE_CTORS and fld:
             self._step(label, nxt("w", env, [f"!.s.{self.comp._fields[fld]} = 0"]))

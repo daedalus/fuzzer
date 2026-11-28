@@ -42,6 +42,7 @@ def drain(tmp_path, monkeypatch):
     yield _make
     for d in made:
         d.close()
+        d._close_fds()  # the inert thread never runs _run's finally, which closes them
 
 
 def _write(path: str, data: bytes) -> None:
