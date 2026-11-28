@@ -40,6 +40,8 @@ class Kind(Enum):
     QUEUE = "queue"  # deque used as a work queue: modeled as its length (<= MaxQueue)
     THREAD = "thread"  # threading.Thread(target=self.<method>), or None
     SEGMENT = "segment"  # SysV shm segment (its id or attach address), or None / -1
+    FD = "fd"  # raw fd from os.open (os.read / select / os.close), or None / -1
+    EVENT = "event"  # threading.Event: set / clear / is_set (wait is not modeled)
 
 
 class Op(Enum):

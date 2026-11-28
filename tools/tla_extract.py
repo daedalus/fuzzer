@@ -38,6 +38,7 @@ a continuation reached from more than one place is emitted once as a LET.
 
 Invariants: NoOrphan, NoHang, NoUncaught, RecursionBound, NoDesync, SetupCleanup,
 NoStaleKill, NoFatalSignal, LoopBound, NoShmLeak (+ NoDanglingSeg with SEGMENT fields),
+NoFdUseAfterClose,
 plus each class's own (skipped while hung).
 """
 
@@ -81,6 +82,7 @@ MACHINES = {
     "crash_gdb": "fuzzer_tool.services.crash_gdb:CrashGdbQueue",
     "cmp_rec_shm": "fuzzer_tool.adapters.cmplog_rec_shm:CmpRecordShm",
     "cmp_counter_shm": "fuzzer_tool.adapters.cmp_shm:CmpCounterShm",
+    "fifo_drain": "fuzzer_tool.core.cmplog:_FifoDrain",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
@@ -180,6 +182,9 @@ class HType(Enum):
     THREAD = "thread"  # a THREAD field (thread id)
     WAIT = "wait"  # os.waitpid result: status tag, pid half in Val.pair
     SEG = "seg"  # SysV shm segment: id and attach address both name it
+    RAW_FD = "raw_fd"  # os.open fd (w.fds); FD is a proc's pipe (Fileno)
+    EVENT = "event"  # an EVENT field (its name); its flag is w.s.<field>
+    READY = "ready"  # select.select result: the read list, "" when it timed out
 
 
 _FIELD_HTYPE = {
@@ -193,6 +198,8 @@ _FIELD_HTYPE = {
     tla.Kind.QUEUE: HType.QUEUE,
     tla.Kind.THREAD: HType.THREAD,
     tla.Kind.SEGMENT: HType.SEG,
+    tla.Kind.FD: HType.RAW_FD,
+    tla.Kind.EVENT: HType.EVENT,
 }
 _HANDLE_KINDS = (
     tla.Kind.PROC,
@@ -202,6 +209,7 @@ _HANDLE_KINDS = (
     tla.Kind.QUEUE,
     tla.Kind.THREAD,
     tla.Kind.SEGMENT,
+    tla.Kind.FD,
 )
 # Kinds that turn a class into a thread model (tools/tla_threads.py).
 _THREAD_KINDS = (tla.Kind.LOCK, tla.Kind.COND, tla.Kind.THREAD)
@@ -652,6 +660,8 @@ class Compiler:
         return self._let(f"[{w} EXCEPT !.s.{name} = {kept}]", lambda w2: k.nxt(w2, env))
 
     def _bind(self, target: ast.expr, v: Val, w: str, env: Env, k: Cont) -> str:
+        if v.htype is HType.READY and not isinstance(target, ast.Tuple):
+            raise self.fail(target, "unpack select.select into (r, w, x)")  # a tuple is truthy
         if isinstance(target, ast.Name):
             return k.nxt(w, {**env, target.id: v})
         fld = self._modeled_field(target)
@@ -668,7 +678,7 @@ class Compiler:
             return self._bind_seg(target, v, w, env, k)
         if v.htype is HType.WAIT:
             return k.nxt(w, {**env, **self._bind_wait(target, v)})
-        if v.htype is HType.PROC:
+        if v.htype in (HType.PROC, HType.READY):
             return k.nxt(w, {**env, **self._bind_lead(target, v)})
         if not any(self._modeled_field(e) for e in target.elts):
             # Unpacking an unmodeled value: locals go havoc, unmodeled fields are dropped.
@@ -1263,8 +1273,9 @@ class Compiler:
             return Val(ref, VKind.STR, HType.HANDLER)
         if kind is tla.Kind.PROCSET:
             return Val(ref, VKind.HAVOC, HType.SET)
-        if kind in (tla.Kind.LOCK, tla.Kind.COND):
-            return Val(f'"{fld}"', VKind.STR, _FIELD_HTYPE[kind])  # named in w.lock / w.waiters
+        if kind in (tla.Kind.LOCK, tla.Kind.COND, tla.Kind.EVENT):
+            # Named in w.lock / w.waiters / w.s; the object itself is truthy.
+            return Val(f'"{fld}"', VKind.STR, _FIELD_HTYPE[kind])
         return Val(ref, VKind.HANDLE, _FIELD_HTYPE[kind])
 
     def _compare(self, node: ast.Compare, w: str, env: Env, kv: ValK, kx: RaiseK) -> str:
@@ -1478,10 +1489,16 @@ class Compiler:
         "signal.signal",
         "signal.getsignal",
         "signal.setitimer",
+        "os.open",
+        "os.read",
+        "os.close",
+        "select.select",
     )
 
     def _stdlib_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         text = ast.unparse(node.func)
+        if text == "select.select":
+            return self._c_select(node, w, env, kv, kx)
         build = {
             "os.fork": self._c_fork,
             "os.waitpid": self._c_waitpid,
@@ -1489,6 +1506,9 @@ class Compiler:
             "signal.signal": self._c_sigset,
             "signal.getsignal": self._c_sigget,
             "signal.setitimer": self._c_setitimer,
+            "os.open": self._c_fdopen,
+            "os.read": self._c_fdread,
+            "os.close": self._c_fdclose,
         }[text]
 
         def then(w2: str, vals: list[Val]) -> str:
@@ -1550,6 +1570,38 @@ class Compiler:
         arm = "FALSE" if vals[1].tla == '"0"' else "TRUE"
         per = "TRUE" if len(vals) > 2 and vals[2].tla != '"0"' else "FALSE"
         return self._apply("SetItimer", w, [sig, arm, per], VKind.BOOL, None, kv, kx)
+
+    def _fd_arg(self, node: ast.Call, v: Val) -> str:
+        """A raw fd argument: an FD field, an os.open result, or None / -1."""
+        if v.kind is VKind.NONE or v.tla == '"-1"':
+            return _NONE_HANDLE
+        if v.htype is not HType.RAW_FD:
+            raise self.fail(node, "needs a raw fd (an FD field or an os.open result)")
+        return v.tla
+
+    def _c_fdopen(self, node, vals, w, kv, kx) -> str:
+        return self._apply("FdOpen", w, [], VKind.HANDLE, HType.RAW_FD, kv, kx)
+
+    def _c_fdread(self, node, vals, w, kv, kx) -> str:
+        return self._apply("FdRead", w, [self._fd_arg(node, vals[0])], VKind.STR, None, kv, kx)
+
+    def _c_fdclose(self, node, vals, w, kv, kx) -> str:
+        return self._apply("FdClose", w, [self._fd_arg(node, vals[0])], VKind.STR, None, kv, kx)
+
+    def _c_select(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
+        """``select.select([fds], [], [], timeout)``: the read list only."""
+        rlist = node.args[0] if node.args else None
+        empty = all(isinstance(a, ast.List) and not a.elts for a in node.args[1:3])
+        if not isinstance(rlist, ast.List) or not empty:
+            raise self.fail(node, "select.select models a literal read list only")
+        for extra in node.args[3:]:
+            self._assert_pure(extra, env)
+
+        def then(w2: str, vals: list[Val]) -> str:
+            fds = "{" + ", ".join(self._fd_arg(node, v) for v in vals) + "}"
+            return self._apply("Select", w2, [fds], VKind.STR, HType.READY, kv, kx)
+
+        return self._args(list(rlist.elts), w, env, then, kx)
 
     def _wstatus_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         """os.WIFEXITED(status) and friends: pure over the status tag."""
@@ -1747,6 +1799,18 @@ class Compiler:
 
         return self._args(list(node.args), w, env, then, kx)
 
+    _EVENT_SET = {"set": "TRUE", "clear": "FALSE"}
+
+    def _event_op(self, node: ast.Call, r: Val, path: str, w: str, kv: ValK) -> str:
+        """``Event.set()`` / ``clear()`` write its flag; ``is_set()`` reads it."""
+        name = self._fields[r.tla.strip('"')]
+        if path == "is_set":
+            return kv(w, Val(f"{w}.s.{name}", VKind.BOOL))
+        flag = self._EVENT_SET.get(path)
+        if flag is None:
+            raise self.fail(node, f"no model for Event.{path}() (set / clear / is_set)")
+        return self._let(f"[{w} EXCEPT !.s.{name} = {flag}]", lambda w2: kv(w2, NONE_VAL))
+
     def _typed_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         root, attrs = self._chain(node.func)
         recv = (
@@ -1759,6 +1823,8 @@ class Compiler:
                 return self._hold(node, r, w2, env, kv, kx)
             if r.htype in (HType.QUEUE, HType.COND):
                 return self._sync_op(node, r, path, w2, env, kv, kx)
+            if r.htype is HType.EVENT:
+                return self._event_op(node, r, path, w2, kv)
             entry = _TYPED_OPS.get((r.htype, path))
             if entry is None:
                 raise self.fail(node, f"no Syscalls.tla model for {r.htype} .{path}()")
@@ -1936,6 +2002,7 @@ class Emitter:
         tla.Kind.BOOL: "FALSE",
         tla.Kind.PROCSET: "{}",
         tla.Kind.HANDLER: '"unset"',
+        tla.Kind.EVENT: "FALSE",
     }  # others: 0
 
     def _initial(self) -> str:
@@ -1947,6 +2014,7 @@ class Emitter:
             "        stale |-> [p \\in 1..MaxProcs |-> FALSE],\n"
             '        files |-> [f \\in 1..MaxProcs |-> "free"], nfile |-> 0,\n'
             '        segs |-> [g \\in 1..MaxProcs |-> "free"], nseg |-> 0,\n'
+            '        fds |-> [f \\in 1..MaxProcs |-> "free"], nfd |-> 0, fdreuse |-> FALSE,\n'
             '        closed |-> {}, nproc |-> 0, ret |-> "", calls |-> 0, last |-> "",\n'
             '        hung |-> FALSE, overflow |-> FALSE, uncaught |-> "", desync |-> FALSE,\n'
             '        disp |-> [s \\in SigNames |-> "default"], timer |-> [s \\in SigNames |-> FALSE],\n'
@@ -2131,9 +2199,11 @@ class Emitter:
             # A failed setup is dropped by its caller: it must leave nothing behind.
             'SetupCleanup == w.setup # "" => '
             f"(\\A p \\in 1..MaxProcs : w.procs[p] \\notin {unreaped}) /\\ "
-            '(\\A f \\in 1..MaxProcs : w.files[f] # "open")',
+            '(\\A f \\in 1..MaxProcs : w.files[f] # "open" /\\ w.fds[f] # "open")',
             # os.kill on a reaped pid may hit whatever process now has that number.
             "NoStaleKill == ~w.stalekill",
+            # A read, select or close of a closed fd: its number may name another file now.
+            "NoFdUseAfterClose == ~w.fdreuse",
             # A timer fired while its signal still had the default (fatal) action.
             "NoFatalSignal == ~w.killed",
             "LoopBound == ~w.loopbound",
