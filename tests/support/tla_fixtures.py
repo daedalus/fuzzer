@@ -6,12 +6,16 @@ must pass before the bug's counterexample means anything (Hard Rule 46).
 
 import collections
 import contextlib
+import ctypes
 import os
 import signal
 import subprocess
 import tempfile
 import threading
 import time
+import weakref
+
+import numpy as np
 
 from fuzzer_tool.adapters import libc_shm
 from fuzzer_tool.core import tla
@@ -1074,6 +1078,169 @@ class DanglingResize:
         libc_shm.shmdt(self.addr)
         libc_shm.shmctl_rmid(self.seg)
         self.seg = new_seg
+
+
+def _unmap(addr, seg):
+    """CmpRecordShm's _release: the weakref.finalize callback."""
+    libc_shm.shmdt(addr)
+    libc_shm.shmctl_rmid(seg)
+
+
+def _detach(addr, seg):
+    """A release that forgets IPC_RMID."""
+    libc_shm.shmdt(addr)
+
+
+_VIEW_STATE = {"_fin": tla.Kind.SEGMENT, "_hdr": tla.Kind.SEGMENT}
+_VIEW_OPS = {
+    **_SHM_OPS,
+    "(ctypes.c_char * 8).from_address": tla.Op.SHM_VIEW,
+    "np.frombuffer": tla.Op.SHM_VIEW,
+}
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class CloseViewSeg:
+    """CmpRecordShm's shape: a finalizer owns the segment; close() drops the view first."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+        self._hdr = np.frombuffer((ctypes.c_char * 8).from_address(addr), np.uint64, 1)
+
+    @tla.entry()
+    def drain(self):
+        n = int(self._hdr[0])
+        self._hdr[0] = 0
+        return n
+
+    @tla.entry()
+    def close(self):
+        self._hdr = None
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class DanglingViewSeg:
+    """close() keeps the view: a drain after it reads unmapped memory."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+        self._hdr = np.frombuffer((ctypes.c_char * 8).from_address(addr), np.uint64, 1)
+
+    @tla.entry()
+    def drain(self):
+        n = int(self._hdr[0])
+        self._hdr[0] = 0
+        return n
+
+    @tla.entry()
+    def close(self):
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class DetachOnlySeg:
+    """The finalizer's callback detaches but never removes: the segment outlives us."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _detach, addr, seg)
+        self._hdr = np.frombuffer((ctypes.c_char * 8).from_address(addr), np.uint64, 1)
+
+    @tla.entry()
+    def close(self):
+        self._hdr = None
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class LeakyAttachSeg:
+    """A failed shmat raises without IPC_RMID: the fresh segment is never freed."""
+
+    def __init__(self):
+        seg = libc_shm.shmget(8)
+        if seg is None:
+            raise OSError("shmget")
+        addr = libc_shm.shmat(seg)
+        if addr is None:
+            raise OSError("shmat")
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+
+    @tla.entry()
+    def close(self):
+        self._fin()
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class ConstFinalizerSeg:
+    """A finalizer argument that is not the segment: rejected."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        self._fin = weakref.finalize(self, _unmap, addr, 0)
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class LocalFinalizerSeg:
+    """A finalizer kept in a local first: its later call would be lost, so rejected."""
+
+    def __init__(self):
+        seg, addr = _alloc(8)
+        fin = weakref.finalize(self, _unmap, addr, seg)
+        self._fin = fin
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class BytesViewSeg:
+    """A view over bytes, not the segment: rejected."""
+
+    def __init__(self):
+        self._hdr = np.frombuffer(bytes(8), np.uint64, 1)
+
+
+def _size():
+    return 8
+
+
+@tla.machine(state=_VIEW_STATE, model=_VIEW_OPS)
+class HelperFirstSeg:
+    """A local bound after an inlined helper returns must survive the caller's joins."""
+
+    def __init__(self):
+        size = _size()
+        seg = libc_shm.shmget(size)
+        if seg is None:
+            raise OSError("shmget")
+        addr = libc_shm.shmat(seg)
+        if addr is None:
+            libc_shm.shmctl_rmid(seg)
+            raise OSError("shmat")
+        self._fin = weakref.finalize(self, _unmap, addr, seg)
+
+    @tla.entry()
+    def close(self):
+        self._fin()
+
+
+@tla.machine(state={"_ready": tla.Kind.BOOL})
+class SequentialCallRunner:
+    """Four calls in a row are not four nested activations."""
+
+    def __init__(self):
+        self._ready = False
+
+    def _noop(self):
+        return True
+
+    @tla.entry()
+    def tick(self):
+        self._noop()
+        self._noop()
+        self._noop()
+        self._noop()
+        return self._ready
 
 
 class _TickBase:

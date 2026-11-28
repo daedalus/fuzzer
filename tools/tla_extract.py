@@ -25,6 +25,7 @@ a continuation reached from more than one place is emitted once as a LET.
     calls      self methods and same-module functions inline (<= 3 nested);
                @tla.opaque ones return a choice;
                model= / stdlib (os.fork, waitpid, kill, signal.*) map to Syscalls ops;
+               weakref.finalize in a SEGMENT field: its first call runs the callback;
                ignore= drops a call; anything else is ExtractError(file:line)
     loops      while: unrolled 3x (clock-only condition -> expired, `while True` ->
                deeper paths pruned, else LoopBound);
@@ -77,6 +78,8 @@ MACHINES = {
     "frontier": "fuzzer_tool.adapters.frontier_cov:FrontierOracle",
     "ptrace": "fuzzer_tool.services.runner:TargetRunner",
     "shm": "fuzzer_tool.adapters.shm:ShmCoverage",
+    "cmp_rec_shm": "fuzzer_tool.adapters.cmplog_rec_shm:CmpRecordShm",
+    "cmp_counter_shm": "fuzzer_tool.adapters.cmp_shm:CmpCounterShm",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
@@ -104,6 +107,7 @@ _SIG_CONST = {"SIG_DFL": "default", "SIG_IGN": "ignore"}
 # os.W* status predicates over a waitpid status tag.
 _STOPPED = '{"stopped:SIGSTOP", "stopped:SIGTRAP", "stopped:SIGSEGV", "stopped:other"}'
 _SEG_LIVE = '{"det", "att", "rmatt"}'  # segment exists or is still mapped
+_FINALIZE = "weakref.finalize"
 _STOP_SIGS = ("SIGSTOP", "SIGTRAP", "SIGSEGV")
 _WSTOPSIG = (
     "(CASE "
@@ -253,6 +257,7 @@ class CallKind(Enum):
     PURE = "pure"
     STDLIB = "stdlib"  # os.fork/waitpid/kill, signal.* (fixed semantics)
     WSTATUS = "wstatus"  # os.W* predicates: pure over a status tag
+    FINALIZER = "finalizer"  # weakref.finalize(obj, fn, *segs) into a SEGMENT field, or calling it
 
 
 # (receiver type, attribute path) -> (operator, result kind, result htype)
@@ -357,6 +362,10 @@ def _first_word(text: str | bytes) -> frozenset[str]:
         text = text.decode(errors="replace")
     words = text.split()
     return frozenset(words[:1])
+
+
+def _is_finalize(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and ast.unparse(node.func) == _FINALIZE
 
 
 def _tla_set(items) -> str:
@@ -517,6 +526,17 @@ class Compiler:
         )
         self.handlers: dict[str, ast.FunctionDef] = {}  # handler id -> def
         self._in_handler = False
+        self._finalizers = self._scan_finalizers(tree)
+
+    def _scan_finalizers(self, tree: ast.AST) -> dict[str, ast.Call]:
+        """``self.F = weakref.finalize(self, fn, ...)`` with F a SEGMENT field: F -> the call."""
+        out = {}
+        for node in ast.walk(tree):
+            is_fin = isinstance(node, ast.Assign) and _is_finalize(node.value)
+            fld = self._modeled_field(node.targets[0]) if is_fin else None
+            if fld is not None and self.spec.state[fld] is tla.Kind.SEGMENT:
+                out[fld] = node.value
+        return out
 
     # ── helpers ────────────────────────────────────────────────────
 
@@ -633,9 +653,7 @@ class Compiler:
         if fld is not None:
             return self._store(target, fld, v, w, lambda w2: k.nxt(w2, env))
         if isinstance(target, ast.Attribute | ast.Subscript):
-            if any(self._modeled_field(n) for n in ast.walk(target)):
-                raise self.fail(target, "indirect store into a modeled field")
-            return k.nxt(w, env)
+            return self._bind_into(target, w, env, k)
         if isinstance(target, ast.Tuple) and v.htype is HType.SEG:
             return self._bind_seg(target, v, w, env, k)
         if isinstance(target, ast.Tuple) and v.htype is HType.WAIT:
@@ -645,6 +663,15 @@ class Compiler:
             names = {e.id: HAVOC for e in target.elts if isinstance(e, ast.Name)}
             return k.nxt(w, {**env, **names})
         raise self.fail(target, "unsupported assignment target")
+
+    def _bind_into(self, target: ast.Attribute | ast.Subscript, w: str, env: Env, k: Cont) -> str:
+        """``obj.x = v`` / ``obj[i] = v``: no modeled state changes."""
+        if isinstance(target, ast.Subscript) and self._seg_view(target, w, env) is not None:
+            self._assert_pure(target.slice, env)
+            return k.nxt(w, env)  # a write into the mapping: its bytes are not modeled
+        if any(self._modeled_field(n) for n in ast.walk(target)):
+            raise self.fail(target, "indirect store into a modeled field")
+        return k.nxt(w, env)
 
     def _bind_seg(self, target: ast.Tuple, v: Val, w: str, env: Env, k: Cont) -> str:
         """``shm_id, addr = _alloc_segment(...)``: both name the same segment."""
@@ -1090,6 +1117,9 @@ class Compiler:
         if self._negative_int(node):
             return kv(w, self._const(-node.operand.value))
         self._assert_pure(node, env)
+        view = self._seg_view(node, w, env)
+        if view is not None:
+            return kv(w, view)
         if isinstance(node, ast.Tuple) and node.elts:
             return kv(w, Val('"tuple"', VKind.STR, tags=self._tags(node, env)))  # never None
         return kv(w, Val(None, VKind.HAVOC, tags=self._tags(node, env)))
@@ -1323,6 +1353,8 @@ class Compiler:
             return CallKind.STDLIB
         if text in _WSTATUS:
             return CallKind.WSTATUS
+        if text == _FINALIZE:
+            return CallKind.FINALIZER
         root, attrs = self._chain(node.func)
         if isinstance(root, ast.Name) and root.id == "self":
             return self._classify_self(node, attrs)
@@ -1334,6 +1366,8 @@ class Compiler:
         if len(attrs) == 1 and attrs[0] in self._methods:
             fn = getattr(self.cls, attrs[0])
             return CallKind.OPAQUE if hasattr(fn, tla.OPAQUE_ATTR) else CallKind.INLINE
+        if attrs == [attrs[0]] and attrs[0] in self._finalizers:
+            return CallKind.FINALIZER
         if attrs[0] in self._fields and self.spec.state[attrs[0]] in _FIELD_HTYPE:
             return CallKind.TYPED
         raise self.fail(node, "call on an unmodeled field (model it or add it to ignore=)")
@@ -1375,6 +1409,7 @@ class Compiler:
             CallKind.TYPED: self._typed_call,
             CallKind.STDLIB: self._stdlib_call,
             CallKind.WSTATUS: self._wstatus_call,
+            CallKind.FINALIZER: self._finalizer,
         }[kind]
         return handler(node, w, env, kv, kx)
 
@@ -1548,6 +1583,10 @@ class Compiler:
             )
         if op is tla.Op.PTRACE:
             return self._ptrace(node, w, env, kv, kx)
+        if op is tla.Op.SHM_VIEW:
+            return self._args(
+                list(node.args), w, env, lambda w2, vals: kv(w2, self._view_of(node, vals)), kx
+            )
         kind, htype = _MODEL_RESULT[op]
         n_args = _MODEL_ARGS[op]
 
@@ -1578,6 +1617,59 @@ class Compiler:
         if not procs:
             raise self.fail(node, "Op.WRAP needs a proc argument")
         return procs[0]
+
+    def _view_of(self, node: ast.Call, vals: list[Val]) -> Val:
+        """Op.SHM_VIEW: a view over memory names the segment it maps (its first argument)."""
+        segs = [v for v in vals if v.htype is HType.SEG]
+        if not segs:
+            raise self.fail(node, "Op.SHM_VIEW needs a segment argument")
+        return segs[0]
+
+    def _finalizer(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
+        """``weakref.finalize(self, fn, *args)``: the finalizer holds the segment its
+        arguments name (id and address are one handle). ``self.F()``: finalize's alive
+        flag; the first call clears F, then runs fn with the segment, later ones are no-ops.
+        Its GC/exit run happens after the object is dropped: outside the model."""
+        if ast.unparse(node.func) == _FINALIZE:
+            if not any(c is node for c in self._finalizers.values()):
+                raise self.fail(node, "weakref.finalize must be stored in a SEGMENT field")
+
+            def held(w2: str, vals: list[Val]) -> str:
+                if not vals or any(v.htype is not HType.SEG for v in vals):
+                    raise self.fail(node, "every weakref.finalize argument must be a segment")
+                return kv(w2, vals[0])
+
+            return self._args(node.args[2:], w, env, held, kx)
+
+        fld = self._chain(node.func)[1][0]
+        reg = self._finalizers[fld]
+        fn = self._module_func(ast.unparse(reg.args[1])) if len(reg.args) > 1 else None
+        if fn is None:
+            raise self.fail(reg, "weakref.finalize callback must be a function of this module")
+        ref = f"{w}.s.{self._fields[fld]}"
+        seg = Val(ref, VKind.HANDLE, HType.SEG)
+        params = {a.arg: seg for a in fn.args.args[1:]}
+        run = self._let(
+            f"[{w} EXCEPT !.s.{self._fields[fld]} = {_NONE_HANDLE}]",
+            lambda w2: self.body(fn, w2, params, kv, lambda w3, e, _e: kx(w3, e)),
+        )
+        return f"IF {ref} # {_NONE_HANDLE} THEN\n{run}\nELSE {kv(w, NONE_VAL)}"
+
+    def _seg_view(self, node: ast.expr, w: str, env: Env) -> Val | None:
+        """A subscript of a segment view, or its address plus an offset, maps the same
+        segment: ``seg["fired"][0]``, ``addr + 16``. None when *node* is not one."""
+        add = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+        base = node.value if isinstance(node, ast.Subscript) else node.left if add else None
+        if base is None:
+            return None
+        fld = self._modeled_field(base)
+        if fld is not None:
+            v = self._field_val(fld, w)
+        elif isinstance(base, ast.Name):
+            v = env.get(base.id)
+        else:
+            v = self._seg_view(base, w, env)
+        return v if v is not None and v.htype is HType.SEG else None
 
     def _hold(self, node: ast.Call, r: Val, w: str, env: Env, kv: ValK, kx) -> str:
         """``self.<procset>.append(proc)``: the object now owns (and will reap) proc."""
@@ -1735,11 +1827,12 @@ class Compiler:
             text = self.stmts(fn.body, w, env, k)
             for j in reversed(self._pending_wraps):
                 text = j.wrap(text)
-            return ret.wrap(text)
         finally:
             self._pending_wraps = saved
             self._frames.pop()
             self._stack.pop()
+        # What follows the return is the caller's code: its frame and nesting depth.
+        return ret.wrap(text)
 
     # ── invariants (pure) ──────────────────────────────────────────
 
