@@ -809,6 +809,11 @@ class StatsReporter:
         )
         if getattr(f, "_priming_check", False):
             print(f"  Priming check:     {f._primed_ids} primed ids rejected")
+        if getattr(f, "_cov_retry", 0):
+            print(
+                f"  Cov retry (N={f._cov_retry}): {len(f._flaky_ids)} flaky ids "
+                f"in {f._flaky_events} events"
+            )
 
     def _print_lineage_shape(self, f) -> None:
         """Print the lineage topology fingerprint (corridor-heavy = newest-like).

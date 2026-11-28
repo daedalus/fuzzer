@@ -146,6 +146,7 @@ Off arm needs a tree without the op.
 | Grimoire (`--grimoire`) | Generalised input splicing | U | text target (grep/sqlite) |
 | `op_append` (`--op-append`) | Append one record | U | needs linear-instruction target |
 | `taint_boost` / `--priming-check` | Revizor input boosting; primed-id filter | U | `--colorize` with / without |
+| `--cov-retry N` | Stable-only admission and stable-preserving trim (Jackalope) | U | N=0 / 2 / 4 on a flaky target; corpus reproducibility, execs per find; A/A control first |
 | `fsm_regen` (`--fsm`) | FSM regeneration | S | n=1 smoke; needs state-machine target |
 | Live format seeds (`--learn-format`) | 32 field variants per 5000 execs | U | queue on vs off; sweep interval |
 | `wfc_reorder_learned` (`--wfc`) | WFC reorder, now learning | U | isobmff/riff (ffmpeg) |

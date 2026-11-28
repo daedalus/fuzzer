@@ -106,7 +106,7 @@ from fuzzer_tool.core.nb_gate import (
     pos_bucket,
     size_bucket,
 )
-from fuzzer_tool.core.novelty_confirm import confirm
+from fuzzer_tool.core.novelty_confirm import COV_RETRY_MAX, confirm_runs
 from fuzzer_tool.core.novelty_hist import NoveltyHist
 from fuzzer_tool.core.one_fifth import DEFAULT_TARGET as ONE_FIFTH_TARGET
 from fuzzer_tool.core.one_fifth import OneFifthRule
@@ -634,6 +634,8 @@ def _current_rss_kb() -> int | None:
 # (linked or preloaded) and clang's sancov callbacks.
 # afl_custom_queue_get refusals in a row before a seed is fuzzed regardless.
 _QUEUE_GET_MAX_SKIPS = 64
+# Distinct flaky edge ids remembered for the --cov-retry summary; bounds memory.
+FLAKY_IDS_MAX = 65536
 
 _AFL_SYMS = ("__afl_area", "__afl_map_shm", "__sanitizer_cov")
 
@@ -2324,6 +2326,9 @@ class Fuzzer:
         pos_pca_rotation="pca",
         # --op-pair-cover: 2-way operator-sequence coverage arm. Off, Elo-only. Appended.
         op_pair_cover=False,
+        # --cov-retry: rerun each new-coverage input N times, keep ids all runs hit
+        # (Jackalope -coverage_retry; core/novelty_confirm.py). 0 off. Appended.
+        cov_retry=0,
     ):
         # Decision clock (--clock). Built first: start_time, the WFQ clock and
         # several schedulers read it during construction.
@@ -2854,7 +2859,13 @@ class Fuzzer:
         self._touched_scan = resolve_touched_scan(touched_scan, self.map_size)
         # F2: rerun an execution that reported new coverage and keep only what
         # reproduces. See _confirm_new_coverage.
-        self._confirm_novelty = bool(confirm_novelty or priming_check)
+        self._cov_retry = min(max(int(cov_retry or 0), 0), COV_RETRY_MAX)
+        self._confirm_novelty = bool(confirm_novelty or priming_check or self._cov_retry)
+        # Reruns per gate: --cov-retry N, else the single --confirm-novelty rerun.
+        self._confirm_reruns = max(self._cov_retry, 1)
+        # Ids that fired in some gate runs but not all; bounded by FLAKY_IDS_MAX.
+        self._flaky_ids: set[int] = set()
+        self._flaky_events = 0
         # Revizor priming check: rerun the parent after a novel mutant; new ids
         # it also hits are history-driven. See _primer_ids.
         self._priming_check = bool(priming_check)
@@ -8387,7 +8398,10 @@ class Fuzzer:
     def _confirm_new_coverage(
         self, data: bytes, shm, has_new: bool, edge_ids, *, skip=False, primer=None
     ):
-        """Rerun *data* once if it reported new coverage; keep what reproduces.
+        """Rerun *data* if it reported new coverage; keep what reproduces.
+
+        One rerun (``--confirm-novelty``) or N (``--cov-retry``): an id counts
+        only when the original and every rerun hit it (Jackalope's stable set).
 
         F2: an execution can report ids no later execution of the same input
         reproduces, and they were 12-18% of the "new coverage" successes on
@@ -8397,7 +8411,7 @@ class Fuzzer:
         ``record_edges``, the corpus and the reward fan-out read ``has_new``,
         means no consumer needs a purge API.
 
-        Returns ``(has_new, edge_ids)`` after confirmation. Costs one execution
+        Returns ``(has_new, edge_ids)`` after confirmation. Costs N executions
         per new-coverage event and nothing otherwise. A crash or timeout is
         never rerun (its ids are short, not phantom), a rerun that raises leaves
         the verdict alone, and the flag off is a pass-through.
@@ -8412,12 +8426,12 @@ class Fuzzer:
         new_ids = frozenset(shm.last_new_ids)
         old_bucket = bool(shm.last_old_bucket_novel)
         primer_ids = self._primer_ids(data, primer, new_ids, shm)
-        try:
-            self._run_target(data)
-        except Exception:
+        reruns = self._rerun_ids(data, shm, new_ids, old_bucket, edge_ids)
+        if not reruns:
             return has_new, edge_ids
-        result = confirm(has_new, new_ids, old_bucket, edge_ids, shm.get_edge_ids(), primer_ids)
-        self._confirm_stats["reruns"] += 1
+        result = confirm_runs(has_new, new_ids, old_bucket, edge_ids, reruns, primer_ids)
+        self._confirm_stats["reruns"] += len(reruns)
+        self._note_flaky(result.variable)
         self._primed_ids += len(new_ids & primer_ids)
         if result.phantoms:
             shm.reject_phantoms(result.phantoms)
@@ -8426,6 +8440,37 @@ class Fuzzer:
             self._confirm_stats["withdrawn"] += 1
         self._confirmed_edges = result.edge_ids
         return result.has_new, set(result.edge_ids)
+
+    def _rerun_ids(self, data: bytes, shm, new_ids, old_bucket, edge_ids) -> list:
+        """Edge ids of up to ``_confirm_reruns`` reruns of *data*.
+
+        Stops when a rerun raises (keeps the runs measured so far) or when no
+        new id can survive any more: the verdict is then fixed, so further
+        reruns would only cost execs. A bucket-only novelty has no id to lose
+        and runs them all.
+        """
+        reruns: list = []
+        alive = set(edge_ids)
+        for _ in range(self._confirm_reruns):
+            try:
+                self._run_target(data)
+            except Exception:
+                break
+            ids = shm.get_edge_ids()
+            reruns.append(ids)
+            alive &= ids
+            if new_ids and not old_bucket and new_ids.isdisjoint(alive):
+                break
+        return reruns
+
+    def _note_flaky(self, variable) -> None:
+        """Count ids that fired in some gate runs but not all (--cov-retry)."""
+        if not variable:
+            return
+        self._flaky_events += 1
+        room = FLAKY_IDS_MAX - len(self._flaky_ids)
+        if room > 0:
+            self._flaky_ids.update(list(variable)[:room])
 
     def _primer_ids(self, data: bytes, primer, new_ids, shm) -> frozenset[int]:
         """Edge ids of *primer* run right after *data* (Revizor priming check).

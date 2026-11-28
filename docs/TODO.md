@@ -482,6 +482,7 @@ Already ported: power factors (`--honggfuzz`), Magic, ASCIINumChange, SpecialStr
 ## Revizor port candidates (2026-10-08, microsoft/side-channel-fuzzer)
 Ported: input boosting (`taint_boost` op), priming check (`--priming-check`).
 - [ ] **`taint_boost` / `--priming-check`: measure** — both unmeasured. Open: (a) paired A/B on clang-built fuzzgoat (Hard Rule 52), `--colorize` with and without the op; (b) primed-id rate vs phantom rate under `--priming-check`; (c) withdrawal is conservative: an id the mutant reaches alone but whose state also steers the parent is dropped too; (d) taints only cached for colorized mutants, so the op is offered rarely.
+- [ ] **`--cov-retry`: measure** — unmeasured. Open: paired A/B on a flaky target (clang-built fuzzgoat is deterministic, so it shows cost only), N=0/2/4, A/A control first; metric: corpus entries whose coverage reproduces, execs per find. Then P2 follow-up: confirm the trimmed seed reproduces the stable set.
 - [ ] **Relational leak oracle** — `analyser.py`: fix public input, boost secret bytes, flag classes whose edge sets (branch leak) or `--hw-perf` histograms (chi² homogeneity) differ. Needs a secp256k1 signing/ECDH mode with secret input.
 - [ ] **Sample-size escalation** — `fuzzer.py` noise stage: confirm noisy verdicts (exec-time anomaly, differential KS) at 10→50→100→500 samples.
 - [ ] **Pair minimizer** — `DifferentialInputMinimizerPass`: zero power-of-two blocks, then copy bytes across, for `--differential` / uninit-probe pairs.

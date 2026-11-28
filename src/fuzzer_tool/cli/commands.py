@@ -39,6 +39,7 @@ from fuzzer_tool.core.gravity import SpliceDonor
 from fuzzer_tool.core.mutations import load_dictionary
 from fuzzer_tool.core.nb_gate import DEFAULT_EPS, DEFAULT_LIFT, GateMode
 from fuzzer_tool.core.negative_bloom import NEG_BLOOM_BATCH, NegativeBloomError
+from fuzzer_tool.core.novelty_confirm import COV_RETRY_MAX
 from fuzzer_tool.core.one_fifth import DEFAULT_TARGET as ONE_FIFTH_TARGET
 from fuzzer_tool.core.orbit_dedup import DEFAULT_PROBE_PERIOD
 from fuzzer_tool.core.run_mode import (
@@ -1337,6 +1338,7 @@ def cmd_fuzz(args):
         cluster_jaccard=getattr(args, "cluster_jaccard", CLUSTER_JACCARD),
         confirm_novelty=getattr(args, "confirm_novelty", False),
         priming_check=getattr(args, "priming_check", False),
+        cov_retry=getattr(args, "cov_retry", 0),
         antifuzz_evade=getattr(args, "antifuzz_evade", False),
         successive_elim=getattr(args, "successive_elim", False),
         successive_elim_delta=getattr(args, "successive_elim_delta", 0.1),
@@ -6967,6 +6969,21 @@ def _build_parser() -> _Parsers:
             "after a novel mutant; new edge ids the parent also hits came from leftover state, "
             "not the mutant's bytes, and are withdrawn. One extra execution per new-id event. "
             "OFF by default; not yet A/B validated -- see core/novelty_confirm.py."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--cov-retry",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "Stable-only admission (Jackalope -coverage_retry; implies --confirm-novelty): rerun "
+            f"an input N times (max {COV_RETRY_MAX}) when it reports new coverage and keep only the edge ids "
+            "every run hit. Ids that flicker are withdrawn and counted as flaky. With "
+            "--trim-new-coverage, cuts are compared on the stable ids, so a flickering edge in "
+            "the base run no longer blocks a good cut. Costs N extra executions per "
+            "new-coverage event (and N per trimmed seed). 0 = off (default); not yet A/B "
+            "validated -- see core/novelty_confirm.py."
         ),
     )
     fuzz_parser.add_argument(

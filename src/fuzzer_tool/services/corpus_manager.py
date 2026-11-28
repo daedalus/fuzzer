@@ -43,6 +43,7 @@ from fuzzer_tool.core.edge_density import edges_per_bit
 from fuzzer_tool.core.hashing import key16
 from fuzzer_tool.core.inverse_lottery import inverse_lottery_victims
 from fuzzer_tool.core.mutations.custom_mutator import AflHook
+from fuzzer_tool.core.novelty_confirm import stable_split
 from fuzzer_tool.core.operator_registry import REGISTRY
 from fuzzer_tool.core.periodicity import estimate_record_size
 from fuzzer_tool.core.pool_drift import PoolDrift
@@ -498,6 +499,9 @@ class CorpusManager:
     - auto_minimize_corpus() — hash dedup + subsumption pruning
     - deprioritize_near_duplicates() — merge near-identical seeds
     """
+
+    # Variable edge ids of the seed being trimmed (--cov-retry); empty outside a trim.
+    _trim_variable: frozenset[int] = frozenset()
 
     def __init__(self, fuzzer):
         self.f = fuzzer
@@ -1685,6 +1689,38 @@ class CorpusManager:
             return {i for i, v in enumerate(bm) if v}
         return None
 
+    def _stable_base(self, data: bytes, first: set[int]) -> tuple[set[int], frozenset[int]]:
+        """``(stable, variable)`` edge ids of *data* from its run plus N reruns.
+
+        N is ``--cov-retry``. A cut is then judged on the stable ids alone, so
+        an id that flickers in the base run neither blocks a good cut nor
+        makes a bad one look unchanged (Jackalope's stable-coverage minimizer).
+        The reruns count against the trim budget. Falls back to the single
+        run (*first*, no variable ids) when retry is off, the budget cannot
+        pay for it, or a rerun crashes, times out or has no trace.
+
+        Example: runs {1,7}, {1}, {1,7} -> ({1}, {7}).
+        """
+        f = self.f
+        retries = getattr(f, "_cov_retry", 0)
+        if retries < 1 or self._trim_budget() <= retries:
+            return first, frozenset()
+
+        runs = [first]
+        for _ in range(retries):
+            self._trim_execs += 1
+            rc, stderr = f._runner.run_target(data)
+            if rc in (-2, -1) or f._is_crash(rc, stderr):
+                return first, frozenset()
+
+            edges = self._edge_snapshot()
+            if edges is None:
+                return first, frozenset()
+            runs.append(edges)
+
+        stable, variable = stable_split(runs)
+        return set(stable), variable
+
     def trim_new_coverage(self, data: bytes, parent: bytes) -> None:
         f = self.f
         from fuzzer_tool.adapters.filesystem import hash_data
@@ -1701,7 +1737,12 @@ class CorpusManager:
         if current_edges is None:
             return
 
-        trimmed, trimmed_dist = self._trim_strategy()(data, current_edges)
+        # --cov-retry: compare cuts against the stable edges, not one run.
+        current_edges, self._trim_variable = self._stable_base(data, current_edges)
+        try:
+            trimmed, trimmed_dist = self._trim_strategy()(data, current_edges)
+        finally:
+            self._trim_variable = frozenset()
         if trimmed is data:
             return
 
@@ -1917,7 +1958,9 @@ class CorpusManager:
 
         # AFL rule: keep the cut only if the trace is unchanged. A changed
         # trace may still be new coverage: admit it beside the original.
-        if edges != base_edges:
+        # Variable ids (--cov-retry) are not part of the trace.
+        probe = edges - self._trim_variable if self._trim_variable else edges
+        if probe != base_edges:
             self._admit_trim_find(cut, seed)
             return _Cut.CHANGED, None
 

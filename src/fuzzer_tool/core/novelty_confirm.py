@@ -16,15 +16,19 @@ Pure: no I/O, no shared memory. The caller runs the rerun.
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, replace
+
+# --cov-retry upper bound: each retry is one extra exec per new-coverage event.
+COV_RETRY_MAX = 16
 
 
 @dataclass(frozen=True)
 class Confirmation:
-    edge_ids: frozenset[int]  # original & rerun
-    phantoms: frozenset[int]  # original - rerun
+    edge_ids: frozenset[int]  # original & every rerun
+    phantoms: frozenset[int]  # original - reproduced
     has_new: bool  # novelty that survives confirmation
+    variable: frozenset[int] = frozenset()  # union - intersection (Jackalope "variable")
 
 
 def confirm(
@@ -56,3 +60,37 @@ def confirm(
     # No new id at all means the cause is not an id, so there is nothing to withdraw.
     still_new = has_new and (bool(new_ids & reproduced) or old_bucket_novel or not new_ids)
     return Confirmation(reproduced, original - reproduced, still_new)
+
+
+def stable_split(runs: Sequence[Collection[int]]) -> tuple[frozenset[int], frozenset[int]]:
+    """Split runs of one input into ``(stable, variable)`` edge ids.
+
+    stable = in every run; variable = in some run but not all.
+    Example: {1,2,3}, {1,2,4} -> ({1,2}, {3,4}).
+    """
+    sets = [frozenset(r) for r in runs]
+    if not sets:
+        return frozenset(), frozenset()
+
+    stable = frozenset.intersection(*sets)
+    return stable, frozenset().union(*sets) - stable
+
+
+def confirm_runs(
+    has_new: bool,
+    new_ids: frozenset[int],
+    old_bucket_novel: bool,
+    edge_ids: Collection[int],
+    reruns: Sequence[Collection[int]],
+    primer_ids: Collection[int] = (),
+) -> Confirmation:
+    """:func:`confirm` against N reruns (Jackalope ``-coverage_retry``).
+
+    An id is confirmed only when the original and every rerun hit it. Ids a
+    rerun saw alone are reported in ``variable`` and never adopted. No reruns
+    changes nothing; one rerun equals :func:`confirm`.
+    """
+    stable, variable = stable_split([edge_ids, *reruns])
+    return replace(
+        confirm(has_new, new_ids, old_bucket_novel, edge_ids, stable, primer_ids), variable=variable
+    )
