@@ -163,6 +163,7 @@ fuzzer, not just the target.
 | `python tools/fuzz.py [elf\|state\|learner\|ops\|mutate] [--seed N] [--replay FILE]` | Self-fuzz fuzzer-tool's own parsers; crashes in `~/fuzzing/selffuzz-crashes/` |
 | `tools/vendor_tla.sh` / `python tools/tla_extract.py <forkserver\|persistent\|gdbjob\|push\|persistent_signal\|stack_sampler\|inprocess\|frontier\|ptrace\|shm\|crash_gdb\|cmp_rec_shm\|cmp_counter_shm\|fifo_drain> --check` | Fetch TLC; extract a TLA+ model from a `@tla.machine` class and check it (DEEP_DIVE §Formal model) |
 | `tools/vendor_lean.sh` / `python tools/tla_extract.py <machine> --check --backend lean\|both` | Fetch Lean 4; check the same model translated to Lean (`tools/tla_lean.py`); `both` cross-checks against TLC |
+| `python tools/tla_recover.py --machine persistent` | Recoverability (AG EF) over a TLC state graph: a state with no path back to the goal is a wedge (DEEP_DIVE §Formal model). Run `tla_extract.py <machine> --check` first |
 | `lizard --CCN 15 -w .` | Cyclomatic complexity violations |
 | `vulture --min-confidence 80 .` | Find duplicated code |
 | `tools/find_dup_tests.py [PATH ...]` | Identical-body tests (AST, docstrings ignored); cross-file hits may bind different per-file names |

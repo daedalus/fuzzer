@@ -46,6 +46,10 @@ _STDERR_SYNC_TIMEOUT = 1.0
 # Seconds the loader gets to dlopen the target and answer READY. A target whose
 # constructor (or loader lock) blocks would otherwise hang start() forever.
 _INIT_TIMEOUT = 30.0
+# run_one revives a loader a failed restart left down (start() can cost up to
+# _INIT_TIMEOUT): attempts are spaced _RETRY_BASE_S apart, doubling to _RETRY_CAP_S.
+_RETRY_BASE_S = 1.0
+_RETRY_CAP_S = 60.0
 
 
 def _close_streams(proc: subprocess.Popen) -> None:
@@ -410,6 +414,7 @@ def _drain_stderr(stream, cond: threading.Condition, buffer, marks: list[int]) -
     state={
         "_ready": tla.Kind.BOOL,
         "_restarting": tla.Kind.BOOL,
+        "_closed": tla.Kind.BOOL,
         "_proc": tla.Kind.PROC,
         "_reader": tla.Kind.READER,
     },
@@ -476,6 +481,11 @@ class PersistentLoader:
         self._ready = False
         self._last_bitmap = None
         self._restarting = False
+        # True until start() runs and again after stop(): a closed loader is not
+        # revived by run_one. A failed restart leaves it False (down, not closed).
+        self._closed = True
+        self._retry_after = 0.0
+        self._retry_gap = _RETRY_BASE_S
         self._child_pid_file: str | None = None
         self._loader_path: str | None = None
 
@@ -509,6 +519,7 @@ class PersistentLoader:
 
     @tla.entry(tla.Phase.SETUP)
     def start(self) -> bool:
+        self._closed = False
         if self._proc and self._proc.poll() is None:
             return True
 
@@ -545,7 +556,7 @@ class PersistentLoader:
         except OSError as exc:
             # EAGAIN/ENOMEM on a respawn must not escape run_one.
             log.warning("Persistent loader cannot spawn: %s", exc)
-            self.stop()
+            self._teardown()
             return False
         self._reader = PipeReader(self._proc.stdout.fileno())
         if self._perf_counters is not None:
@@ -571,7 +582,7 @@ class PersistentLoader:
         except (BrokenPipeError, OSError):
             # The loader died (or closed stdin) before INIT: do not leak it.
             log.warning("Persistent loader: failed to send INIT")
-            self.stop()
+            self._teardown()
             return False
 
         resp = self._reader.readline(time.monotonic() + _INIT_TIMEOUT)
@@ -581,7 +592,7 @@ class PersistentLoader:
             log.warning(
                 "Persistent loader did not answer INIT within %.0fs: %s", _INIT_TIMEOUT, self.target
             )
-            self.stop()
+            self._teardown()
             return False
         if resp.strip() == b"READY":
             self._ready = True
@@ -592,7 +603,7 @@ class PersistentLoader:
         # Still alive but unready: left running, the next start() would
         # see a live process and return True.
         log.warning("Persistent loader failed to start")
-        self.stop()
+        self._teardown()
         return False
 
     @property
@@ -629,7 +640,9 @@ class PersistentLoader:
         # earlier run into this iteration's metadata.
         self._last_fault_addr = None
         self._last_regs = {}
-        if not self._ready or not self._proc:
+        # A failed restart (start() False, or the rerun after a restart dying again)
+        # leaves the loader down; nothing else would bring it back.
+        if (not self._ready or not self._proc) and not self._revive():
             return -2, None
 
         t_start = time.monotonic()
@@ -678,6 +691,29 @@ class PersistentLoader:
 
         self._track_throughput(time.monotonic() - t_start)
         return rc, bitmap
+
+    def _revive(self) -> bool:
+        """Start a loader a failed restart left down; False if closed, paced out or still down.
+
+        Spaced attempts (``_RETRY_BASE_S`` doubling to ``_RETRY_CAP_S``): a target that
+        cannot start would otherwise cost up to ``_INIT_TIMEOUT`` on every exec.
+        """
+        if self._closed or self._restarting:
+            return False
+        if time.monotonic() < self._retry_after:
+            return False
+
+        self._restarting = True
+        try:
+            up = self.start()
+        finally:
+            self._restarting = False
+        if up:
+            self._retry_gap = _RETRY_BASE_S
+            return True
+        self._retry_after = time.monotonic() + self._retry_gap
+        self._retry_gap = min(self._retry_gap * 2, _RETRY_CAP_S)
+        return False
 
     def _restart_retry(self, data: bytes) -> tuple[int, bytes | None]:
         """Restart a dead loader once and rerun *data*; ``(-2, None)`` otherwise."""
@@ -759,17 +795,22 @@ class PersistentLoader:
                         current_eps,
                         100 * current_eps / self._baseline_eps,
                     )
-                    # Restart the loader. stop() first: start() early-returns
+                    # Restart the loader. _teardown() first: start() early-returns
                     # True while the old process is still alive, so calling it
                     # without stopping would leave _ready False and wedge
                     # every later run_one at -2 forever.
-                    self.stop()
+                    self._teardown()
                     self._exec_times.clear()
                     self._baseline_eps = 0.0
                     self.start()
 
     @tla.entry()
     def stop(self):
+        self._closed = True
+        self._teardown()
+
+    def _teardown(self):
+        """Kill the loader and drop its files. Does not close: run_one may revive it."""
         proc = self._proc
         self._proc = None
         self._ready = False
