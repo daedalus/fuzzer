@@ -31,6 +31,12 @@ GRAMMAR_FILES = [
     "dictionaries/der.gram",
     "dictionaries/jpeg.gram",
     "dictionaries/rar.gram",
+    "dictionaries/wav.gram",
+    "dictionaries/gif.gram",
+    "dictionaries/bmp.gram",
+    "dictionaries/flac.gram",
+    "dictionaries/ogg.gram",
+    "dictionaries/aiff.gram",
 ]
 
 
