@@ -20,6 +20,12 @@ from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
+from fuzzer_tool.adapters.coredump import (
+    CoreStatus,
+    cross_verify_with_extracted,
+    enable_core_dumps,
+    run_direct_no_guard,
+)
 from fuzzer_tool.core import z3_budget
 from fuzzer_tool.core.analyzers.analyzer_distance import DistanceMetric
 from fuzzer_tool.core.analyzers.analyzer_transfer_entropy import TECorrection
@@ -2441,9 +2447,18 @@ def cmd_verify(args):
         print(f"[-] Crashes directory not found: {args.crashes_dir}", file=sys.stderr)
         return 1
 
-    crash_files = sorted(crashes_dir.glob("*.bin")) + sorted(crashes_dir.glob("*crash*"))
-    # Deduplicate and filter to actual files
-    crash_files = [f for f in set(crash_files) if f.is_file()]
+    with contextlib.suppress(Exception):
+        enable_core_dumps()
+
+    # Only process *.bin crash inputs; exclude sidecars (.hex, .json, .txt, .sh, .trace) and .core dumps
+    crash_files = sorted(crashes_dir.glob("*.bin"))
+    # Deduplicate and filter to actual files; exclude .core dumps and our own
+    # extracted sidecars (<stem>.core_extracted.bin) to avoid recursion.
+    crash_files = [
+        f
+        for f in set(crash_files)
+        if f.is_file() and f.suffix != ".core" and not f.name.endswith(".core_extracted.bin")
+    ]
     if not crash_files:
         print(f"[-] No crash files found in {args.crashes_dir}")
         return 1
@@ -2478,8 +2493,58 @@ def cmd_verify(args):
 
             if _verify_verdict(crash_file.name, returncode, stderr):
                 confirmed += 1
+                # Coredump cross-check: after a crash is confirmed, attempt to
+                # produce an OS core dump and cross-check the extracted input
+                # against the on-disk .bin. This never changes the verdict; it
+                # only confirms (or warns) whether determinism is preserved.
+                crashed, core_path, stderr = run_direct_no_guard(
+                    target=args.asan_target,
+                    data=data,
+                    func_name="fuzz_shm_run",
+                    timeout=args.timeout,
+                )
+                # Coredump cross-check: run the crashing input unguarded so a
+                # real OS core dump is produced, then persist both the core
+                # and the extracted input as sidecars next to the .bin.
+                # For state-dependent crashes the coredump input may differ
+                # from the saved .bin — we always save the extracted input so
+                # the actual crashing input is recoverable. This never changes
+                # the verified/not-reproduced verdict.
+                status, extracted = cross_verify_with_extracted(
+                    core_path,
+                    Path(args.asan_target),
+                    data,
+                )
+
+                # Persist core and extracted input as sidecars.
+                extracted_sidecar = Path(args.crashes_dir) / (
+                    crash_file.stem + ".core_extracted.bin"
+                )
+                core_sidecar = Path(args.crashes_dir) / (crash_file.stem + ".core")
+                if core_path is not None:
+                    with contextlib.suppress(Exception):
+                        shutil.copy2(core_path, core_sidecar)
+                if extracted is not None:
+                    with contextlib.suppress(Exception):
+                        extracted_sidecar.write_bytes(extracted)
+
+                if status == CoreStatus.MATCHED:
+                    print(
+                        f"  [coredump] {crash_file.name}: core matches .bin (extracted saved as {extracted_sidecar.name})"
+                    )
+                elif status == CoreStatus.MISMATCH:
+                    print(
+                        f"  [!coredump] {crash_file.name}: core input differs from .bin (extracted saved as {extracted_sidecar.name})"
+                    )
+                elif status == CoreStatus.NO_CORE:
+                    print(
+                        f"  [-coredump] {crash_file.name}: could not core-verify (state-dependent crash or rlimit restricted)"
+                    )
+                else:
+                    print(f"  [?coredump] {crash_file.name}: core extraction error")
             else:
                 failed += 1
+
     finally:
         if stop is not None:
             stop()
