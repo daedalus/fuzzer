@@ -26,6 +26,7 @@ from fuzzer_tool.adapters.coredump import (
     cross_verify_with_extracted,
     enable_core_dumps,
     run_direct_no_guard,
+    run_exec_no_guard,
 )
 from fuzzer_tool.core import z3_budget
 from fuzzer_tool.core.analyzers.analyzer_distance import DistanceMetric
@@ -2498,10 +2499,9 @@ def cmd_verify(args):
                 # After a confirmed crash, run the input unguarded so a real
                 # OS core is produced, cross-check the input extracted from it
                 # against the on-disk .bin, and persist the core and extracted
-                # input as sidecars. Only for .so targets (the runner loads
-                # them with ctypes; an executable cannot be dlopen'd).
-                if is_so:
-                    _coredump_check(args, crash_file, data)
+                # input as sidecars. A .so runs through the ctypes child; an
+                # executable is spawned directly (stdin or file mode).
+                _coredump_check(args, crash_file, data, is_so)
             else:
                 failed += 1
 
@@ -2513,30 +2513,43 @@ def cmd_verify(args):
     return 0 if confirmed > 0 else 1
 
 
-def _coredump_check(args, crash_file: Path, data: bytes) -> None:
-    """Core-verify one confirmed crash and write the sidecars; never raises on I/O."""
-    _, core_path, note = run_direct_no_guard(
-        target=args.asan_target,
-        data=data,
-        func_name="fuzz_shm_run",
-        timeout=args.timeout,
-    )
+def _coredump_check(args, crash_file: Path, data: bytes, is_so: bool = True) -> None:
+    """Core-verify one confirmed crash and write the sidecars; never raises on I/O.
+
+    The ``<stem>.core_extracted.bin`` sidecar is always written when extraction
+    succeeds (it is input-sized). The full ``<stem>.core`` sidecar is skipped
+    with ``--no-core-sidecar`` or when the core exceeds ``--core-sidecar-max-mb``.
+    """
+    if is_so:
+        _, core_path, note = run_direct_no_guard(
+            target=args.asan_target, data=data, func_name="fuzz_shm_run", timeout=args.timeout
+        )
+        binary = Path(sys.executable)  # the core's main executable is the ctypes child
+    else:
+        _, core_path, note = run_exec_no_guard(
+            target=args.asan_target,
+            data=data,
+            file_mode=args.file_mode,
+            target_args=getattr(args, "target_args", None),
+            timeout=args.timeout,
+        )
+        binary = Path(args.asan_target)
+    name = crash_file.name
+    extracted_sidecar = Path(args.crashes_dir) / (crash_file.stem + ".core_extracted.bin")
     try:
-        status, extracted = cross_verify_with_extracted(core_path, Path(sys.executable), data)
+        status, extracted = cross_verify_with_extracted(core_path, binary, data)
         crashes = Path(args.crashes_dir)
-        extracted_sidecar = crashes / (crash_file.stem + ".core_extracted.bin")
         try:
             if core_path is not None:
-                shutil.copy2(core_path, crashes / (crash_file.stem + ".core"))
+                _copy_core_sidecar(args, core_path, crashes / (crash_file.stem + ".core"), name)
             if extracted is not None:
                 extracted_sidecar.write_bytes(extracted)
         except OSError as e:
-            print(f"  [!coredump] {crash_file.name}: could not write sidecar: {e}")
+            print(f"  [!coredump] {name}: could not write sidecar: {e}")
     finally:
         if core_path is not None:
             core_path.unlink(missing_ok=True)
 
-    name = crash_file.name
     if status == CoreStatus.MATCHED:
         print(f"  [coredump] {name}: core matches .bin (extracted saved as {extracted_sidecar.name})")
     elif status == CoreStatus.MISMATCH:
@@ -2547,6 +2560,21 @@ def _coredump_check(args, crash_file: Path, data: bytes) -> None:
         print(f"  [-coredump] {name}: could not core-verify ({why})")
     else:
         print(f"  [?coredump] {name}: core extraction error")
+
+
+def _copy_core_sidecar(args, core_path: Path, dest: Path, name: str) -> None:
+    """Copy the core next to the crash unless disabled or over the size cap."""
+    if getattr(args, "no_core_sidecar", False):
+        return
+    cap_mb = getattr(args, "core_sidecar_max_mb", 0) or 0
+    size = core_path.stat().st_size
+    if cap_mb > 0 and size > cap_mb * 1024 * 1024:
+        print(
+            f"  [coredump] {name}: core is {size / 1048576:.0f} MiB, over "
+            f"--core-sidecar-max-mb {cap_mb:g}: .core sidecar skipped"
+        )
+        return
+    shutil.copy2(core_path, dest)
 
 
 def _replay_exec(args, data, env):
@@ -9363,6 +9391,17 @@ def _build_parser() -> _Parsers:
     verify_parser.add_argument("-t", "--timeout", type=float, default=1, help="Timeout in seconds")
     verify_parser.add_argument(
         "-F", "--file-mode", action="store_true", help="Write input to temp file instead of stdin"
+    )
+    verify_parser.add_argument(
+        "--no-core-sidecar",
+        action="store_true",
+        help="Do not keep the full <stem>.core next to each crash (extracted input is still kept)",
+    )
+    verify_parser.add_argument(
+        "--core-sidecar-max-mb",
+        type=float,
+        default=256.0,
+        help="Skip the .core sidecar when the core is larger than this many MiB (0 = no cap)",
     )
     verify_parser.set_defaults(func=cmd_verify)
 

@@ -69,3 +69,60 @@ def test_verify_benign_so_does_not_core_check(tmp_path, crashes):
     assert "0 confirmed" in r.stdout
     assert "coredump" not in r.stdout
     assert not list(crashes.glob("*.core*"))
+
+
+# --- gcc-only: executable targets and sidecar controls ----------------------
+
+from tests.conftest import requires_gcc  # noqa: E402
+from tests.test_coredump_module import _EXEC_SRC, _gcc  # noqa: E402
+
+
+def _verify_args(tmp: Path, target: Path, crashes: Path, *extra: str):
+    return subprocess.run(
+        [sys.executable, "-m", "fuzzer_tool", "verify", str(target), str(crashes), *extra],
+        capture_output=True, text=True, timeout=180, cwd=tmp, env=_clean_env(),
+    )  # fmt: skip
+
+
+@requires_gcc
+@requires_cores
+@pytest.mark.parametrize("extra", [[], ["-F"]])
+def test_verify_exec_target_is_core_checked(tmp_path, crashes, extra):
+    """Regression (TODO a): executable targets got no core-check."""
+    exe = _gcc(tmp_path, "exe", _EXEC_SRC, shared=False)
+    before = set(glob.glob(f"{tempfile.gettempdir()}/fuzzer_core_*"))
+    r = _verify_args(tmp_path, exe, crashes, *extra)
+    after = set(glob.glob(f"{tempfile.gettempdir()}/fuzzer_core_*"))
+    assert "1 confirmed" in r.stdout, r.stdout + r.stderr[-1500:]
+    assert "[coredump] crash_1.bin: core matches .bin" in r.stdout, r.stdout
+    assert (crashes / "crash_1.core_extracted.bin").read_bytes() == b"C"
+    assert (crashes / "crash_1.core").stat().st_size > 0
+    assert after <= before
+
+
+@requires_gcc
+@requires_cores
+def test_verify_no_core_sidecar_flag_and_cap(tmp_path, crashes):
+    exe = _gcc(tmp_path, "exe", _EXEC_SRC, shared=False)
+    r = _verify_args(tmp_path, exe, crashes, "--no-core-sidecar")
+    assert "[coredump] crash_1.bin" in r.stdout, r.stdout
+    assert not (crashes / "crash_1.core").exists()
+    assert (crashes / "crash_1.core_extracted.bin").exists()  # input-sized, always kept
+
+    (crashes / "crash_1.core_extracted.bin").unlink()
+    r = _verify_args(tmp_path, exe, crashes, "--core-sidecar-max-mb", "0.001")
+    assert ".core sidecar skipped" in r.stdout, r.stdout
+    assert not (crashes / "crash_1.core").exists()
+
+    r = _verify_args(tmp_path, exe, crashes, "--core-sidecar-max-mb", "0")  # 0 = no cap
+    assert (crashes / "crash_1.core").stat().st_size > 0, r.stdout
+
+
+@requires_gcc
+def test_verify_benign_exec_gets_no_core_sidecar(tmp_path, crashes):
+    exe = _gcc(tmp_path, "exe", _EXEC_SRC, shared=False)
+    (crashes / "crash_1.bin").write_bytes(b"A")  # does not crash the target
+    r = _verify_args(tmp_path, exe, crashes)
+    assert "0 confirmed" in r.stdout
+    assert "coredump" not in r.stdout
+    assert not list(crashes.glob("*.core*"))

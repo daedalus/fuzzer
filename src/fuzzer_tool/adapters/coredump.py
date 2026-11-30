@@ -28,12 +28,14 @@ from __future__ import annotations
 import contextlib
 import mmap
 import os
+import re
 import resource
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from enum import Enum
 from pathlib import Path
 
@@ -302,16 +304,34 @@ def _target_needs_preload(target: str) -> bool:
     return False
 
 
-def core_pattern_warning() -> str | None:
-    """Return a reason a core will not land in the child's cwd, else None.
-
-    The capture relies on ``/proc/sys/kernel/core_pattern`` being a relative
-    pattern (``core``). A pipe (systemd-coredump, apport) or an absolute path
-    sends cores elsewhere, which would show up as a permanent ``NO_CORE``.
-    """
+def _core_pattern() -> str | None:
+    """Return ``/proc/sys/kernel/core_pattern`` (stripped), or None if unreadable."""
     try:
-        pattern = Path("/proc/sys/kernel/core_pattern").read_text().strip()
+        return Path("/proc/sys/kernel/core_pattern").read_text().strip()
     except OSError:
+        return None
+
+
+def _uses_systemd_coredump(pattern: str | None) -> bool:
+    """True when cores are piped to systemd-coredump and ``coredumpctl`` exists."""
+    return (
+        bool(pattern)
+        and pattern.startswith("|")
+        and "systemd-coredump" in pattern
+        and (shutil.which("coredumpctl") is not None)
+    )
+
+
+def core_pattern_warning() -> str | None:
+    """Return a reason a core can not be captured, else None.
+
+    A relative pattern (``core``) lands in the child's cwd. A pipe to
+    systemd-coredump is captured through ``coredumpctl`` when it is installed.
+    Any other pipe (apport) or an absolute path sends cores somewhere this
+    module does not look, which would show up as a permanent ``NO_CORE``.
+    """
+    pattern = _core_pattern()
+    if pattern is None or _uses_systemd_coredump(pattern):
         return None
     if pattern.startswith("|"):
         return f"core_pattern is piped ({pattern.split()[0]}): cores are not written to cwd"
@@ -320,12 +340,45 @@ def core_pattern_warning() -> str | None:
     return None
 
 
-def _latest_core_in(directory: Path) -> Path | None:
-    """Find the most recently modified core file in *directory*, else None."""
+def _latest_core_in(directory: Path, pid: int | None = None) -> Path | None:
+    """Pick the core of the crashed process from *directory*, else None.
+
+    With a ``%p``/``%t`` ``core_pattern`` and a target that forks, several cores
+    can sit in the directory. A file whose name carries *pid* as a whole number
+    (``core.1234``) is the child we spawned and wins; otherwise the newest.
+    """
     candidates = [p for p in directory.glob("core*") if p.is_file() and p.stat().st_size > 0]
     if not candidates:
         return None
+    if pid is not None:
+        token = re.compile(rf"(?<!\d){pid}(?!\d)")
+        own = [p for p in candidates if token.search(p.name)]
+        if own:
+            candidates = own
     return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def _coredumpctl_core(pid: int, dest: Path, wait: float = 5.0) -> bool:
+    """Fetch the core of *pid* from systemd-coredump into *dest*; True on success.
+
+    systemd-coredump stores the core asynchronously after the crash, so poll
+    briefly. Never raises: any failure means ``NO_CORE``.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            r = subprocess.run(
+                ["coredumpctl", "dump", str(pid), "--output", str(dest)],
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if r.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
 
 
 #: gdb script run after the core is loaded. It reads the first two arguments of
@@ -427,13 +480,54 @@ def cross_verify_with_extracted(
     return CoreStatus.MISMATCH, extracted
 
 
-def cross_verify(
-    core_path: Path | None,
-    binary: Path,
-    saved_data: bytes,
-) -> CoreStatus:
-    """Like ``cross_verify_with_extracted`` but returns only the status."""
-    return cross_verify_with_extracted(core_path, binary, saved_data)[0]
+def _run_child(
+    cmd: list[str],
+    env: dict[str, str],
+    cwd: str,
+    timeout: float,
+    stdin_data: bytes | None = None,
+) -> tuple[int, str, int] | None:
+    """Run *cmd*; return ``(returncode, stderr, pid)``, or None on timeout (child killed)."""
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=cwd,
+    )
+    try:
+        _, err = proc.communicate(input=stdin_data, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return None
+    return proc.returncode, err.decode(errors="replace")[:2000], proc.pid
+
+
+def _collect_core(tmpdir: Path, pid: int) -> tuple[Path | None, str]:
+    """Persist the core of *pid* outside *tmpdir*; return ``(path, note)``.
+
+    Looks in *tmpdir* (relative ``core_pattern``), then asks systemd-coredump.
+    The returned file is unique under the system temp dir and **the caller must
+    delete it**. ``note`` is non-empty only when a core existed but could not be
+    saved.
+    """
+    fd, dest_name = tempfile.mkstemp(prefix="fuzzer_core_")
+    os.close(fd)
+    dest = Path(dest_name)
+    core = _latest_core_in(tmpdir, pid)
+    try:
+        if core is not None:
+            shutil.copyfile(core, dest)
+            return dest, ""
+        if _uses_systemd_coredump(_core_pattern()) and _coredumpctl_core(pid, dest):
+            return dest, ""
+    except OSError as e:
+        dest.unlink(missing_ok=True)
+        return None, f"core copy failed: {e}"
+    dest.unlink(missing_ok=True)
+    return None, ""
 
 
 def run_direct_no_guard(
@@ -466,29 +560,61 @@ def run_direct_no_guard(
         if libasan:
             prev = os.environ.get("LD_PRELOAD", "")
             env["LD_PRELOAD"] = f"{libasan}:{prev}" if prev else libasan
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-c", _CHILD_SCRIPT, str(target), func_name, str(input_path)],
-                capture_output=True,
-                text=True,
-                timeout=timeout + 3,
-                env=env,
-                cwd=td,
-            )
-        except subprocess.TimeoutExpired:
+        res = _run_child(
+            [sys.executable, "-c", _CHILD_SCRIPT, str(target), func_name, str(input_path)],
+            env,
+            td,
+            timeout + 3,
+        )
+        if res is None:
             return False, None, f"timeout after {timeout + 3:g}s (target hung)"
+        rc, stderr, pid = res
+        core_path, note = _collect_core(tmpdir, pid)
+        if note:
+            stderr = f"{stderr}\n{note}"
+        return rc < 0, core_path, stderr
 
-        crashed = proc.returncode < 0
-        stderr = proc.stderr[:2000]
-        core_path = _latest_core_in(tmpdir)
-        if core_path is None:
-            return crashed, None, stderr
-        # Persist before tmpdir vanishes; unique name, caller unlinks.
-        fd, dest_name = tempfile.mkstemp(prefix="fuzzer_core_")
-        os.close(fd)
+
+def run_exec_no_guard(
+    target: str,
+    data: bytes,
+    file_mode: bool = False,
+    target_args: list[str] | None = None,
+    timeout: float = 5,
+) -> tuple[bool, Path | None, str]:
+    """Run the executable *target* on *data* so a crash leaves an OS core.
+
+    The executable counterpart of ``run_direct_no_guard`` (a PIE cannot be
+    ``dlopen``'d). The input goes to stdin, or to a temp file (``{file}`` in
+    *target_args* is replaced; default ``<target> <file>``) when *file_mode*.
+    Same return contract: ``crashed`` only for a signal death, ``core_path`` a
+    unique temp file the caller must delete.
+    """
+    with tempfile.TemporaryDirectory(prefix="fuzzer_coredump_") as td:
+        tmpdir = Path(td)
+        env = {
+            **os.environ,
+            "ASAN_OPTIONS": _merge_asan_options(os.environ.get("ASAN_OPTIONS", "")),
+        }
+        exe = os.path.abspath(target)
+        if file_mode:
+            input_path = tmpdir / "input.bin"
+            input_path.write_bytes(data)
+            args = target_args or []
+            cmd = [exe] + (
+                [a.replace("{file}", str(input_path)) for a in args] if args else [str(input_path)]
+            )
+            stdin_data = None
+        else:
+            cmd, stdin_data = [exe], data
         try:
-            shutil.copyfile(core_path, dest_name)
+            res = _run_child(cmd, env, td, timeout + 3, stdin_data)
         except OSError as e:
-            Path(dest_name).unlink(missing_ok=True)
-            return crashed, None, f"{stderr}\ncore copy failed: {e}"
-        return crashed, Path(dest_name), stderr
+            return False, None, f"exec failed: {e}"
+        if res is None:
+            return False, None, f"timeout after {timeout + 3:g}s (target hung)"
+        rc, stderr, pid = res
+        core_path, note = _collect_core(tmpdir, pid)
+        if note:
+            stderr = f"{stderr}\n{note}"
+        return rc < 0, core_path, stderr

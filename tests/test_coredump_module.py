@@ -18,12 +18,12 @@ import fuzzer_tool.adapters.coredump as cd
 from fuzzer_tool.adapters.coredump import (
     CoreStatus,
     core_pattern_warning,
-    cross_verify,
     cross_verify_with_extracted,
     enable_core_dumps,
     run_direct_no_guard,
+    run_exec_no_guard,
 )
-from tests.conftest import requires_clang
+from tests.conftest import requires_clang, requires_gcc
 from tests.test_regression_shim_audit import _build
 
 _GDB = shutil.which("gdb")
@@ -101,21 +101,32 @@ def test_merge_asan_options_disables_leaks_by_default():
 
 
 def test_cross_verify_none_core_is_no_core():
-    assert cross_verify(None, Path("/dev/null"), b"anything") == CoreStatus.NO_CORE
+    assert (
+        cross_verify_with_extracted(None, Path("/dev/null"), b"anything")[0] == CoreStatus.NO_CORE
+    )
 
 
 def test_cross_verify_empty_saved_is_matched(tmp_path):
-    assert cross_verify(_fake(tmp_path), Path("/dev/null"), b"") == CoreStatus.MATCHED
+    assert (
+        cross_verify_with_extracted(_fake(tmp_path), Path("/dev/null"), b"")[0]
+        == CoreStatus.MATCHED
+    )
 
 
 def test_cross_verify_match(monkeypatch, tmp_path):
     monkeypatch.setattr(cd, "_extract_from_core_gdb", lambda *a, **k: b"C")
-    assert cross_verify(_fake(tmp_path), Path("/dev/null"), b"C") == CoreStatus.MATCHED
+    assert (
+        cross_verify_with_extracted(_fake(tmp_path), Path("/dev/null"), b"C")[0]
+        == CoreStatus.MATCHED
+    )
 
 
 def test_cross_verify_mismatch(monkeypatch, tmp_path):
     monkeypatch.setattr(cd, "_extract_from_core_gdb", lambda *a, **k: b"X")
-    assert cross_verify(_fake(tmp_path), Path("/dev/null"), b"C") == CoreStatus.MISMATCH
+    assert (
+        cross_verify_with_extracted(_fake(tmp_path), Path("/dev/null"), b"C")[0]
+        == CoreStatus.MISMATCH
+    )
 
 
 def test_cross_verify_gdb_failure_falls_back_to_scan(monkeypatch, tmp_path):
@@ -125,7 +136,7 @@ def test_cross_verify_gdb_failure_falls_back_to_scan(monkeypatch, tmp_path):
         CoreStatus.MATCHED,
         b"NEEDLE",
     )
-    assert cross_verify(core, Path("/dev/null"), b"absent") == CoreStatus.ERROR
+    assert cross_verify_with_extracted(core, Path("/dev/null"), b"absent")[0] == CoreStatus.ERROR
 
 
 # --- fallback scan ----------------------------------------------------------
@@ -247,3 +258,231 @@ def test_gdb_extracts_exact_input_and_detects_mismatch(crash_so, cores):
     assert cross_verify_with_extracted(core, exe, data) == (CoreStatus.MATCHED, data)
     # Falsification: saved .bin differs from what actually crashed.
     assert cross_verify_with_extracted(core, exe, b"CXX") == (CoreStatus.MISMATCH, data)
+
+
+# --- plain-gcc real-process tests (no clang, no sanitizer) ------------------
+
+
+def _gcc(tmp_path: Path, name: str, src: str, *flags: str, shared: bool = True) -> Path:
+    sub = tmp_path / name
+    sub.mkdir()
+    c = sub / "t.c"
+    c.write_text(src)
+    out = sub / ("t.so" if shared else "t")
+    cmd = [
+        "gcc",
+        "-g",
+        "-O0",
+        *flags,
+        *(["-shared", "-fPIC"] if shared else []),
+        str(c),
+        "-o",
+        str(out),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return out
+
+
+@requires_gcc
+@requires_cores
+def test_gcc_so_crash_core_and_benign(tmp_path, cores):
+    so = _gcc(tmp_path, "so", _CRASH_SRC)
+    enable_core_dumps()
+    crashed, core, _ = run_direct_no_guard(str(so), b"C")
+    if core:
+        cores.append(core)
+    assert crashed is True and core is not None
+    crashed, core2, stderr = run_direct_no_guard(str(so), b"A")
+    if core2:
+        cores.append(core2)
+    assert (crashed, core2) == (False, None), stderr
+
+
+@requires_gcc
+@requires_gdb
+@requires_cores
+def test_gcc_so_gdb_extracts_and_detects_mismatch(tmp_path, cores):
+    so = _gcc(tmp_path, "so", _CRASH_SRC)
+    enable_core_dumps()
+    data = b"CAB\x00\xff"
+    _, core, _ = run_direct_no_guard(str(so), data)
+    assert core is not None
+    cores.append(core)
+    exe = Path(sys.executable)
+    assert cd._extract_from_core_gdb(core, exe) == data
+    assert cross_verify_with_extracted(core, exe, b"CXX") == (CoreStatus.MISMATCH, data)
+
+
+_EXEC_SRC = """
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    char b[64]; size_t n = 0;
+    FILE *f = argc > 1 ? fopen(argv[1], "rb") : stdin;
+    if (!f) return 3;
+    n = fread(b, 1, sizeof b, f);
+    if (n && b[0] == 'C') { volatile int *p = 0; *p = 1; }
+    return 0;
+}
+"""
+
+
+@requires_gcc
+@requires_cores
+@pytest.mark.parametrize("file_mode", [False, True])
+def test_exec_target_crash_makes_core_and_scan_matches(tmp_path, cores, file_mode):
+    """Regression (TODO a): executable targets had no core-check at all."""
+    exe = _gcc(tmp_path, "exe", _EXEC_SRC, shared=False)
+    enable_core_dumps()
+    crashed, core, stderr = run_exec_no_guard(str(exe), b"CAB", file_mode=file_mode)
+    if core:
+        cores.append(core)
+    assert crashed is True, stderr
+    assert core is not None and core.stat().st_size > 0
+    status, got = cross_verify_with_extracted(core, exe, b"CAB")
+    assert (status, got) == (CoreStatus.MATCHED, b"CAB")
+    # Falsification: bytes that were never input are not found in the core.
+    assert cross_verify_with_extracted(core, exe, b"\xde\xad\xbe\xef" * 8)[0] == CoreStatus.ERROR
+
+
+@requires_gcc
+def test_exec_target_benign_and_hang_and_missing(tmp_path, cores):
+    exe = _gcc(tmp_path, "exe", _EXEC_SRC, shared=False)
+    enable_core_dumps()
+    crashed, core, _ = run_exec_no_guard(str(exe), b"A")
+    assert (crashed, core) == (False, None)
+    hang = _gcc(tmp_path, "hang", "int main(void){for(;;){}}\n", shared=False)
+    assert run_exec_no_guard(str(hang), b"x", timeout=0.5)[:2] == (False, None)
+    crashed, core, stderr = run_exec_no_guard("/nonexistent/none", b"x")
+    assert (crashed, core) == (False, None) and "exec failed" in stderr
+
+
+# --- core selection by pid (TODO c) ------------------------------------------
+
+
+def test_latest_core_prefers_own_pid_over_newer_foreign_core(tmp_path):
+    import os
+
+    own, other = tmp_path / "core.1234", tmp_path / "core.99999"
+    own.write_bytes(b"own")
+    other.write_bytes(b"other")
+    os.utime(own, (1000, 1000))
+    os.utime(other, (2000, 2000))  # newer, but a different process
+    assert cd._latest_core_in(tmp_path, pid=1234) == own
+    assert cd._latest_core_in(tmp_path, pid=None) == other
+    # 1234 must not match inside 91234 / 12345 (whole-number match only).
+    (tmp_path / "core.91234").write_bytes(b"x")
+    (tmp_path / "core.12345").write_bytes(b"x")
+    assert cd._latest_core_in(tmp_path, pid=1234) == own
+    # No file carries the pid -> newest wins.
+    assert cd._latest_core_in(tmp_path, pid=777) is not None
+
+
+def test_latest_core_empty_dir_and_zero_byte_cores(tmp_path):
+    assert cd._latest_core_in(tmp_path, pid=1) is None
+    (tmp_path / "core.1").write_bytes(b"")
+    assert cd._latest_core_in(tmp_path, pid=1) is None
+
+
+# --- systemd-coredump capture (TODO e; fake coredumpctl, not a real host) ----
+
+
+def _fake_coredumpctl(tmp_path: Path, monkeypatch, body: str) -> None:
+    d = tmp_path / "bin"
+    d.mkdir()
+    exe = d / "coredumpctl"
+    exe.write_text("#!/bin/sh\n" + body)
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{d}:" + __import__("os").environ["PATH"])
+
+
+def test_coredumpctl_core_success(tmp_path, monkeypatch):
+    # argv: dump PID --output DEST
+    _fake_coredumpctl(tmp_path, monkeypatch, 'printf CORE > "$4"\n')
+    dest = tmp_path / "out.core"
+    assert cd._coredumpctl_core(4242, dest, wait=0) is True
+    assert dest.read_bytes() == b"CORE"
+
+
+def test_coredumpctl_core_failure_and_empty_output(tmp_path, monkeypatch):
+    _fake_coredumpctl(tmp_path, monkeypatch, "exit 1\n")
+    assert cd._coredumpctl_core(1, tmp_path / "a", wait=0) is False
+
+
+def test_collect_core_falls_back_to_coredumpctl(tmp_path, monkeypatch):
+    _fake_coredumpctl(tmp_path, monkeypatch, 'printf CORE > "$4"\n')
+    monkeypatch.setattr(cd, "_core_pattern", lambda: "|/usr/lib/systemd/systemd-coredump %P")
+    empty = tmp_path / "cwd"
+    empty.mkdir()
+    core, note = cd._collect_core(empty, 4242)
+    assert core is not None and note == ""
+    try:
+        assert core.read_bytes() == b"CORE"
+    finally:
+        core.unlink()
+
+
+def test_collect_core_without_systemd_pattern_returns_none_and_no_temp_leak(tmp_path, monkeypatch):
+    import glob
+    import tempfile
+
+    monkeypatch.setattr(cd, "_core_pattern", lambda: "core")
+    before = set(glob.glob(f"{tempfile.gettempdir()}/fuzzer_core_*"))
+    assert cd._collect_core(tmp_path, 1) == (None, "")
+    assert set(glob.glob(f"{tempfile.gettempdir()}/fuzzer_core_*")) <= before
+
+
+def test_core_pattern_warning_cases(monkeypatch):
+    monkeypatch.setattr(cd, "_core_pattern", lambda: "core")
+    assert core_pattern_warning() is None
+    monkeypatch.setattr(cd, "_core_pattern", lambda: "|/usr/share/apport/apport %p")
+    assert "piped" in core_pattern_warning()
+    monkeypatch.setattr(cd, "_core_pattern", lambda: "/var/cores/core.%p")
+    assert "absolute" in core_pattern_warning()
+    monkeypatch.setattr(cd, "_core_pattern", lambda: "|/usr/lib/systemd/systemd-coredump %P")
+    monkeypatch.setattr(cd.shutil, "which", lambda _n: None)
+    assert "piped" in core_pattern_warning()  # no coredumpctl -> not capturable
+    monkeypatch.setattr(cd.shutil, "which", lambda _n: "/usr/bin/coredumpctl")
+    assert core_pattern_warning() is None
+
+
+# --- ASAN preload decision (TODO f) ------------------------------------------
+
+
+@requires_gcc
+def test_preload_only_when_asan_symbol_is_undefined(tmp_path):
+    """Undefined ``__asan_init`` -> preload; defined (runtime linked in) or absent -> none.
+
+    gcc's ``-static-libasan -shared`` still leaves the symbol undefined (and
+    drops NEEDED libasan), so it *does* need the preload; a library that
+    defines the symbol itself (clang's static runtime) does not.
+    """
+    src = "int f(int x){return x;}\n"
+    plain = _gcc(tmp_path, "plain", src)
+    defined = _gcc(tmp_path, "defined", src + "void __asan_init(void){}\n")
+    assert cd._target_needs_preload(str(plain)) is False
+    assert cd._target_needs_preload(str(defined)) is False
+    probe = subprocess.run(
+        ["gcc", "-fsanitize=address", "-x", "c", "-", "-o", "/dev/null"],
+        input="int main(void){return 0;}", capture_output=True, text=True,
+    )  # fmt: skip
+    if probe.returncode == 0:
+        assert (
+            cd._target_needs_preload(str(_gcc(tmp_path, "dyn", src, "-fsanitize=address"))) is True
+        )
+        stat = _gcc(tmp_path, "stat", src, "-fsanitize=address", "-static-libasan")
+        assert cd._target_needs_preload(str(stat)) is True
+
+
+def test_target_needs_preload_missing_or_non_elf(tmp_path):
+    assert cd._target_needs_preload(str(tmp_path / "nope.so")) is False
+    junk = tmp_path / "junk.so"
+    junk.write_bytes(b"not an elf")
+    assert cd._target_needs_preload(str(junk)) is False
+
+
+def test_coredumpctl_empty_output_is_failure(tmp_path, monkeypatch):
+    """Falsification: exit 0 with an empty file is not a core."""
+    _fake_coredumpctl(tmp_path, monkeypatch, ': > "$4"\n')
+    assert cd._coredumpctl_core(1, tmp_path / "a", wait=0) is False
