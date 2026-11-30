@@ -79,6 +79,7 @@ MACHINES = {
     "frontier": "fuzzer_tool.adapters.frontier_cov:FrontierOracle",
     "ptrace": "fuzzer_tool.services.runner:TargetRunner",
     "shm": "fuzzer_tool.adapters.shm:ShmCoverage",
+    "coredump": "fuzzer_tool.adapters.coredump:CoredumpCrosscheck",
     "crash_gdb": "fuzzer_tool.services.crash_gdb:CrashGdbQueue",
     "cmp_rec_shm": "fuzzer_tool.adapters.cmplog_rec_shm:CmpRecordShm",
     "cmp_counter_shm": "fuzzer_tool.adapters.cmp_shm:CmpCounterShm",

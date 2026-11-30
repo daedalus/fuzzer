@@ -37,6 +37,8 @@ import textwrap
 from enum import Enum
 from pathlib import Path
 
+from fuzzer_tool.core import tla
+
 #: Exit codes for signal-terminated children (128 + signal number).
 _SIGABRT_EXIT = 128 + 6  # 134  (abort / assert failure)
 _SIGSEGV_EXIT = 128 + 11  # 139  (segfault)
@@ -49,6 +51,110 @@ class CoreStatus(Enum):
     MISMATCH = "mismatch"  # core-extracted bytes != saved .bin (non-deterministic crash)
     NO_CORE = "no_core"  # no OS core available (rlimit restricted or state-dependent)
     ERROR = "error"  # GDB/dwarf unavailable or extraction failed
+
+
+# TLA+ model boundary: python tools/tla_extract.py coredump --check
+@tla.machine(
+    state={
+        "core_enabled": tla.Kind.BOOL,
+        "crashed": tla.Kind.BOOL,
+        "core_produced": tla.Kind.BOOL,
+        "extraction_ok": tla.Kind.BOOL,
+        "match": tla.Kind.BOOL,
+        "error": tla.Kind.BOOL,
+    },
+    invariants={
+        "NoPrematureMatch": "not (self.match and (not self.core_produced or not self.extraction_ok))",
+    },
+    model={},
+    ignore=("os.", "resource.", "subprocess.", "Path.", "ctypes.", "textwrap.", "tempfile."),
+    init=tla.Init.ASSUMED,
+    assume={
+        "core_enabled": False,
+        "crashed": False,
+        "core_produced": False,
+        "extraction_ok": False,
+        "match": False,
+        "error": False,
+    },
+)
+class CoredumpCrosscheck:
+    """Coredump cross-check pipeline model.
+
+    State: each step toggles a BOOL field; extract/verify transitions are
+    modeled via nondeterministic choices for outcomes (GDB success/failure,
+    byte match/mismatch).
+
+    The invariants below ensure MATCHED can only occur when a core was produced
+    and extraction succeeded.
+    """
+
+    def enable_core_dumps(self) -> None:
+        """Enable OS core dumps (set RLIMIT_CORE to unlimited)."""
+        self.core_enabled = True
+
+    @tla.entry()
+    def run_unguarded(self) -> None:
+        """Run the target's fuzz_shm_run unguarded: a crash sets ``crashed``,
+        and if core was produced then ``core_produced`` becomes True."""
+        self.crashed = self._crashed()
+        self.core_produced = False
+        self.extraction_ok = False
+        self.match = False
+        self.error = False
+        if self.crashed:
+            self.core_produced = self._core_produced()
+
+    @tla.entry()
+    def extract_from_core(self) -> None:
+        """Attempt to extract the input from the core.
+
+        If no core was produced, the step is an error. Otherwise extraction
+        either succeeds (``extraction_ok``) or fails."""
+        self.extraction_ok = False
+        self.match = False
+        self.error = False
+        if self.core_produced:
+            self.extraction_ok = self._extraction_ok()
+            if self.extraction_ok:
+                self.match = self._match()
+            else:
+                self.error = True
+        else:
+            self.error = True
+
+    @tla.opaque(True, False)
+    def _crashed(self) -> bool:
+        """Nondeterministic: whether the child crashed."""
+        return True
+
+    @tla.opaque(True, False)
+    def _core_produced(self) -> bool:
+        """Nondeterministic: whether the OS core dump was produced."""
+        return True
+
+    @tla.opaque(True, False)
+    def _extraction_ok(self) -> bool:
+        """Nondeterministic: whether GDB extraction succeeded."""
+        return True
+
+    @tla.opaque(True, False)
+    def _match(self) -> bool:
+        """Nondeterministic: whether extracted bytes matched the saved .bin."""
+        return True
+
+    def cross_verify(self) -> str:
+        """Return the pipeline verdict based on the current state.
+
+        Returns one of: NO_CORE, ERROR, MATCHED, MISMATCH.
+        """
+        if not self.core_produced:
+            return "NO_CORE"
+        if self.error:
+            return "ERROR"
+        if self.match:
+            return "MATCHED"
+        return "MISMATCH"
 
 
 def enable_core_dumps():
