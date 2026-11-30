@@ -65,6 +65,7 @@ class CoreStatus(Enum):
     },
     invariants={
         "NoPrematureMatch": "not (self.match and (not self.core_produced or not self.extraction_ok))",
+        "CoreOrError": "not (self.error and not self.core_produced)",
     },
     model={},
     ignore=("os.", "resource.", "subprocess.", "Path.", "ctypes.", "textwrap.", "tempfile."),
@@ -89,6 +90,7 @@ class CoredumpCrosscheck:
     and extraction succeeded.
     """
 
+    @tla.entry()
     def enable_core_dumps(self) -> None:
         """Enable OS core dumps (set RLIMIT_CORE to unlimited)."""
         self.core_enabled = True
@@ -120,8 +122,7 @@ class CoredumpCrosscheck:
                 self.match = self._match()
             else:
                 self.error = True
-        else:
-            self.error = True
+        # else: no core produced -> status NO_CORE (no error)
 
     @tla.opaque(True, False)
     def _crashed(self) -> bool:
