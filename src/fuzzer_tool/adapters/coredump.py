@@ -62,35 +62,69 @@ class CoreStatus(Enum):
         "core_enabled": tla.Kind.BOOL,
         "crashed": tla.Kind.BOOL,
         "core_produced": tla.Kind.BOOL,
+        "empty_input": tla.Kind.BOOL,
         "extraction_ok": tla.Kind.BOOL,
+        "scan_found": tla.Kind.BOOL,
         "match": tla.Kind.BOOL,
         "error": tla.Kind.BOOL,
+        "done": tla.Kind.BOOL,  # extract_from_core has run: a verdict exists
     },
     invariants={
-        "NoPrematureMatch": "not (self.match and (not self.core_produced or not self.extraction_ok))",
+        # MATCHED needs a core and some evidence: gdb extraction, a raw-core
+        # scan hit, or the empty-input shortcut.
+        "NoPrematureMatch": (
+            "not (self.match and (not self.core_produced or not (self.extraction_ok"
+            " or self.scan_found or self.empty_input)))"
+        ),
         "CoreOrError": "not (self.error and not self.core_produced)",
+        # A core exists only for a signal death (a hang/load failure/clean exit has none).
+        "CoreNeedsCrash": "not (self.core_produced and not self.crashed)",
+        # MISMATCH is only reachable through gdb extraction: when gdb fails the
+        # scan can only confirm (MATCHED) or fail (ERROR).
+        "MismatchNeedsGdb": (
+            "not (self.done and self.core_produced and not self.error and not self.match"
+            " and not self.extraction_ok)"
+        ),
+        "ErrorExcludesMatch": "not (self.error and self.match)",
     },
     model={},
-    ignore=("os.", "resource.", "subprocess.", "Path.", "ctypes.", "textwrap.", "tempfile."),
+    ignore=(
+        "os.",
+        "resource.",
+        "subprocess.",
+        "Path.",
+        "ctypes.",
+        "textwrap.",
+        "tempfile.",
+        "mmap.",
+    ),
     init=tla.Init.ASSUMED,
     assume={
         "core_enabled": False,
         "crashed": False,
         "core_produced": False,
+        "empty_input": False,
         "extraction_ok": False,
+        "scan_found": False,
         "match": False,
         "error": False,
+        "done": False,
     },
 )
 class CoredumpCrosscheck:
-    """Coredump cross-check pipeline model.
+    """Coredump cross-check pipeline model (mirrors ``cross_verify_with_extracted``).
 
-    State: each step toggles a BOOL field; extract/verify transitions are
-    modeled via nondeterministic choices for outcomes (GDB success/failure,
-    byte match/mismatch).
+    Each step toggles a BOOL field; outcomes (child signal death, core written,
+    empty saved input, gdb success, byte match, raw-core scan hit) are
+    nondeterministic. Routing, in implementation order:
 
-    The invariants below ensure MATCHED can only occur when a core was produced
-    and extraction succeeded.
+    1. no core -> NO_CORE;
+    2. empty saved input -> MATCHED (nothing to compare);
+    3. gdb extraction ok -> MATCHED or MISMATCH by byte comparison;
+    4. gdb failed -> raw-core scan: hit -> MATCHED, miss -> ERROR.
+
+    The invariants ensure MATCHED has evidence, MISMATCH needs gdb, and a core
+    implies a crash.
     """
 
     @tla.entry()
@@ -100,41 +134,57 @@ class CoredumpCrosscheck:
 
     @tla.entry()
     def run_unguarded(self) -> None:
-        """Run the target's fuzz_shm_run unguarded: a crash sets ``crashed``,
-        and if core was produced then ``core_produced`` becomes True."""
+        """Run the target's fuzz_shm_run unguarded: a signal death sets
+        ``crashed``, and only then may a core be produced."""
         self.crashed = self._crashed()
         self.core_produced = False
+        self.empty_input = False
         self.extraction_ok = False
+        self.scan_found = False
         self.match = False
         self.error = False
+        self.done = False
         if self.crashed:
             self.core_produced = self._core_produced()
 
     @tla.entry()
     def extract_from_core(self) -> None:
-        """Attempt to extract the input from the core.
-
-        If no core was produced, the step is an error. Otherwise extraction
-        either succeeds (``extraction_ok``) or fails."""
+        """Extract the input from the core (see the class docstring for routing)."""
+        self.empty_input = False
         self.extraction_ok = False
+        self.scan_found = False
         self.match = False
         self.error = False
+        self.done = True
         if self.core_produced:
-            self.extraction_ok = self._extraction_ok()
-            if self.extraction_ok:
-                self.match = self._match()
+            self.empty_input = self._empty_input()
+            if self.empty_input:
+                self.match = True
             else:
-                self.error = True
+                self.extraction_ok = self._extraction_ok()
+                if self.extraction_ok:
+                    self.match = self._match()
+                else:
+                    self.scan_found = self._scan_found()
+                    if self.scan_found:
+                        self.match = True
+                    else:
+                        self.error = True
         # else: no core produced -> status NO_CORE (no error)
 
     @tla.opaque(True, False)
     def _crashed(self) -> bool:
-        """Nondeterministic: whether the child crashed."""
+        """Nondeterministic: whether the child died of a signal."""
         return True
 
     @tla.opaque(True, False)
     def _core_produced(self) -> bool:
         """Nondeterministic: whether the OS core dump was produced."""
+        return True
+
+    @tla.opaque(True, False)
+    def _empty_input(self) -> bool:
+        """Nondeterministic: whether the saved ``.bin`` is empty."""
         return True
 
     @tla.opaque(True, False)
@@ -144,7 +194,12 @@ class CoredumpCrosscheck:
 
     @tla.opaque(True, False)
     def _match(self) -> bool:
-        """Nondeterministic: whether extracted bytes matched the saved .bin."""
+        """Nondeterministic: whether gdb-extracted bytes matched the saved .bin."""
+        return True
+
+    @tla.opaque(True, False)
+    def _scan_found(self) -> bool:
+        """Nondeterministic: whether the raw-core scan found the saved bytes."""
         return True
 
     def cross_verify(self) -> str:
