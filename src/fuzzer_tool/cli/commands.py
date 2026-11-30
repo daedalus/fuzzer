@@ -22,6 +22,7 @@ from typing import NamedTuple
 
 from fuzzer_tool.adapters.coredump import (
     CoreStatus,
+    core_pattern_warning,
     cross_verify_with_extracted,
     enable_core_dumps,
     run_direct_no_guard,
@@ -2447,8 +2448,7 @@ def cmd_verify(args):
         print(f"[-] Crashes directory not found: {args.crashes_dir}", file=sys.stderr)
         return 1
 
-    with contextlib.suppress(Exception):
-        enable_core_dumps()
+    enable_core_dumps()  # best-effort; never raises
 
     # Only process *.bin crash inputs; exclude sidecars (.hex, .json, .txt, .sh, .trace) and .core dumps
     crash_files = sorted(crashes_dir.glob("*.bin"))
@@ -2471,7 +2471,8 @@ def cmd_verify(args):
 
     # Decided once: a .so runs in the loader child, anything else is exec'd.
     run, stop = (lambda data: _verify_exec(args, data)), None
-    if _is_shared_object(args.asan_target):
+    is_so = _is_shared_object(args.asan_target)
+    if is_so:
         try:
             run, stop = _so_exec(args.asan_target, args.timeout)
         except (AttributeError, OSError) as e:
@@ -2493,55 +2494,14 @@ def cmd_verify(args):
 
             if _verify_verdict(crash_file.name, returncode, stderr):
                 confirmed += 1
-                # Coredump cross-check: after a crash is confirmed, attempt to
-                # produce an OS core dump and cross-check the extracted input
-                # against the on-disk .bin. This never changes the verdict; it
-                # only confirms (or warns) whether determinism is preserved.
-                crashed, core_path, stderr = run_direct_no_guard(
-                    target=args.asan_target,
-                    data=data,
-                    func_name="fuzz_shm_run",
-                    timeout=args.timeout,
-                )
-                # Coredump cross-check: run the crashing input unguarded so a
-                # real OS core dump is produced, then persist both the core
-                # and the extracted input as sidecars next to the .bin.
-                # For state-dependent crashes the coredump input may differ
-                # from the saved .bin — we always save the extracted input so
-                # the actual crashing input is recoverable. This never changes
-                # the verified/not-reproduced verdict.
-                status, extracted = cross_verify_with_extracted(
-                    core_path,
-                    Path(args.asan_target),
-                    data,
-                )
-
-                # Persist core and extracted input as sidecars.
-                extracted_sidecar = Path(args.crashes_dir) / (
-                    crash_file.stem + ".core_extracted.bin"
-                )
-                core_sidecar = Path(args.crashes_dir) / (crash_file.stem + ".core")
-                if core_path is not None:
-                    with contextlib.suppress(Exception):
-                        shutil.copy2(core_path, core_sidecar)
-                if extracted is not None:
-                    with contextlib.suppress(Exception):
-                        extracted_sidecar.write_bytes(extracted)
-
-                if status == CoreStatus.MATCHED:
-                    print(
-                        f"  [coredump] {crash_file.name}: core matches .bin (extracted saved as {extracted_sidecar.name})"
-                    )
-                elif status == CoreStatus.MISMATCH:
-                    print(
-                        f"  [!coredump] {crash_file.name}: core input differs from .bin (extracted saved as {extracted_sidecar.name})"
-                    )
-                elif status == CoreStatus.NO_CORE:
-                    print(
-                        f"  [-coredump] {crash_file.name}: could not core-verify (state-dependent crash or rlimit restricted)"
-                    )
-                else:
-                    print(f"  [?coredump] {crash_file.name}: core extraction error")
+                # Coredump cross-check (add-only: never changes the verdict).
+                # After a confirmed crash, run the input unguarded so a real
+                # OS core is produced, cross-check the input extracted from it
+                # against the on-disk .bin, and persist the core and extracted
+                # input as sidecars. Only for .so targets (the runner loads
+                # them with ctypes; an executable cannot be dlopen'd).
+                if is_so:
+                    _coredump_check(args, crash_file, data)
             else:
                 failed += 1
 
@@ -2551,6 +2511,42 @@ def cmd_verify(args):
 
     print(f"\n[*] Results: {confirmed} confirmed, {failed} not reproduced, {errors} errors")
     return 0 if confirmed > 0 else 1
+
+
+def _coredump_check(args, crash_file: Path, data: bytes) -> None:
+    """Core-verify one confirmed crash and write the sidecars; never raises on I/O."""
+    _, core_path, note = run_direct_no_guard(
+        target=args.asan_target,
+        data=data,
+        func_name="fuzz_shm_run",
+        timeout=args.timeout,
+    )
+    try:
+        status, extracted = cross_verify_with_extracted(core_path, Path(sys.executable), data)
+        crashes = Path(args.crashes_dir)
+        extracted_sidecar = crashes / (crash_file.stem + ".core_extracted.bin")
+        try:
+            if core_path is not None:
+                shutil.copy2(core_path, crashes / (crash_file.stem + ".core"))
+            if extracted is not None:
+                extracted_sidecar.write_bytes(extracted)
+        except OSError as e:
+            print(f"  [!coredump] {crash_file.name}: could not write sidecar: {e}")
+    finally:
+        if core_path is not None:
+            core_path.unlink(missing_ok=True)
+
+    name = crash_file.name
+    if status == CoreStatus.MATCHED:
+        print(f"  [coredump] {name}: core matches .bin (extracted saved as {extracted_sidecar.name})")
+    elif status == CoreStatus.MISMATCH:
+        print(f"  [!coredump] {name}: core input differs from .bin (extracted saved as {extracted_sidecar.name})")
+    elif status == CoreStatus.NO_CORE:
+        last = note.strip().splitlines()[-1] if note.strip() else ""
+        why = core_pattern_warning() or last or "state-dependent crash or rlimit restricted"
+        print(f"  [-coredump] {name}: could not core-verify ({why})")
+    else:
+        print(f"  [?coredump] {name}: core extraction error")
 
 
 def _replay_exec(args, data, env):

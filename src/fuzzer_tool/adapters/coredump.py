@@ -26,8 +26,8 @@ verdict.
 from __future__ import annotations
 
 import contextlib
+import mmap
 import os
-import re
 import resource
 import shutil
 import subprocess
@@ -39,9 +39,12 @@ from pathlib import Path
 
 from fuzzer_tool.core import tla
 
-#: Exit codes for signal-terminated children (128 + signal number).
-_SIGABRT_EXIT = 128 + 6  # 134  (abort / assert failure)
-_SIGSEGV_EXIT = 128 + 11  # 139  (segfault)
+#: Exit code the child uses when it could not load/resolve the target at all
+#: (distinct from a crash, which is a signal and shows as a negative returncode).
+_CHILD_SETUP_ERROR = 97
+
+#: Default libasan location; ``_libasan_path`` falls back to ``find_library``.
+_DEFAULT_LIBASAN = "/usr/lib/x86_64-linux-gnu/libasan.so.8"
 
 
 class CoreStatus(Enum):
@@ -169,71 +172,97 @@ def enable_core_dumps():
         resource.setrlimit(resource.RLIMIT_CORE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
 
 
-def _merge_asan_options(
-    existing: str,
-    abort_on_error: bool = True,
-    disable_coredump: bool = False,
-) -> str:
+def _merge_asan_options(existing: str) -> str:
     """Build an ``ASAN_OPTIONS`` string, preserving user-specified keys.
 
-    ASAN defaults to ``abort_on_error=1`` and ``disable_coredump=1``, which
-    means an erroring process exits cleanly instead of aborting (and dumping a
-    core). We force ``abort_on_error=1`` and ``disable_coredump=0`` so a crash
-    produces an OS core dump.
+    ASAN defaults to ``abort_on_error=0`` and ``disable_coredump=1``, so an
+    erroring process exits instead of aborting (and dumping a core). We force
+    ``abort_on_error=1`` and ``disable_coredump=0``. ``detect_leaks`` defaults
+    to 0 (a user-supplied value is kept): LeakSanitizer reports CPython/ctypes
+    allocations at clean exit and would abort a non-crashing run, producing a
+    bogus crash + core.
     """
     opts: dict[str, str] = {}
-    if existing:
-        for part in existing.split(","):
-            if (
-                "=" in part
-                and not part.startswith("abort_on_error")
-                and not part.startswith("disable_coredump")
-            ):
-                k, _, v = part.partition("=")
-                opts[k.strip()] = v.strip()
+    for part in existing.split(","):
+        k, sep, v = part.partition("=")
+        if sep and k.strip() not in ("abort_on_error", "disable_coredump"):
+            opts[k.strip()] = v.strip()
     opts["abort_on_error"] = "1"
     opts["disable_coredump"] = "0"
+    opts.setdefault("detect_leaks", "0")
     return ",".join(f"{k}={v}" for k, v in opts.items())
 
 
-#: Name of the small Python helper that performs the unguarded direct call in a
-#: forked child so a crash kills only the child (dumping a core) while the parent
-#: (verify) survives.
-_CHILD_SCRIPT_TEMPLATE = textwrap.dedent("""\
-    import ctypes, sys, os
+#: Python helper run with ``python -c`` (no file on disk) that performs the
+#: unguarded direct call in a child, so a crash kills only the child (dumping a
+#: core) while the parent (verify) survives. Exit ``_CHILD_SETUP_ERROR`` means
+#: the target could not be loaded; a crash is a signal (negative returncode).
+_CHILD_SCRIPT = textwrap.dedent(f"""\
+    import ctypes, sys
 
-    target_path = sys.argv[1]
-    func_name = sys.argv[2]
-    input_path = sys.argv[3]
-
-    # ASAN must load first for -fsanitize=address built .so targets.
-    # (LD_PRELOAD is consumed by the dynamic linker at exec time; the env var
-    # passed to subprocess covers this, not the child's os.environ.)
-    _asan = "/usr/lib/x86_64-linux-gnu/libasan.so.8"
-    _prev = os.environ.get("LD_PRELOAD", "")
-    del _prev  # unused; LD_PRELOAD set via subprocess env below
-
-    lib = ctypes.CDLL(target_path)
-    fn = getattr(lib, func_name)
+    try:
+        lib = ctypes.CDLL(sys.argv[1])
+        fn = getattr(lib, sys.argv[2])
+        with open(sys.argv[3], "rb") as f:
+            data = f.read()
+    except (OSError, AttributeError) as e:
+        print("coredump child setup failed: %s" % e, file=sys.stderr)
+        sys.exit({_CHILD_SETUP_ERROR})
     fn.restype = ctypes.c_int
     fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
-
-    with open(input_path, "rb") as f:
-        data = f.read()
     buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
 
     # NO __afl_guarded_call: a SIGSEGV/SIGABRT kills this child and (if
     # RLIMIT_CORE was enabled in the parent) writes an OS core dump.
-    rc = fn(buf, len(data))
-    sys.exit(0 if rc >= 0 else 134)  # 134 = SIGABRT/SIGSEGV -> exit 134
+    fn(buf, len(data))
+    sys.exit(0)
 """)
 
 
-def _write_child_script() -> Path:
-    """Write the unguarded-child helper to /tmp and return its path."""
-    path = Path("/tmp/fuzzer_coredump_child.py")
-    path.write_text(_CHILD_SCRIPT_TEMPLATE)
-    return path
+def _libasan_path() -> str | None:
+    """Locate libasan for LD_PRELOAD (existence check, then ``find_library``)."""
+    if os.path.exists(_DEFAULT_LIBASAN):
+        return _DEFAULT_LIBASAN
+    import ctypes.util
+
+    return ctypes.util.find_library("asan")
+
+
+def _target_needs_preload(target: str) -> bool:
+    """True when *target* references libasan without defining it.
+
+    A statically linked ASAN runtime (symbol defined) or a non-ASAN target
+    needs no preload; preloading anyway would make non-ASAN runs abort.
+    """
+    try:
+        r = subprocess.run(["nm", "-D", str(target)], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if r.returncode != 0:
+        return False
+    for line in r.stdout.decode(errors="replace").splitlines():
+        parts = line.split()
+        if parts and parts[-1] == "__asan_init":
+            return len(parts) == 2 and parts[0] == "U"
+    return False
+
+
+def core_pattern_warning() -> str | None:
+    """Return a reason a core will not land in the child's cwd, else None.
+
+    The capture relies on ``/proc/sys/kernel/core_pattern`` being a relative
+    pattern (``core``). A pipe (systemd-coredump, apport) or an absolute path
+    sends cores elsewhere, which would show up as a permanent ``NO_CORE``.
+    """
+    try:
+        pattern = Path("/proc/sys/kernel/core_pattern").read_text().strip()
+    except OSError:
+        return None
+    if pattern.startswith("|"):
+        return f"core_pattern is piped ({pattern.split()[0]}): cores are not written to cwd"
+    if pattern.startswith("/"):
+        return f"core_pattern is an absolute path ({pattern}): cores are not written to cwd"
+    return None
 
 
 def _latest_core_in(directory: Path) -> Path | None:
@@ -241,123 +270,76 @@ def _latest_core_in(directory: Path) -> Path | None:
     candidates = [p for p in directory.glob("core*") if p.is_file() and p.stat().st_size > 0]
     if not candidates:
         return None
-    newest = max(candidates, key=lambda p: p.stat().st_mtime)
-    return newest
+    return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
-def _extract_from_core_gdb(
-    core_path: Path,
-    binary: Path,
-) -> bytes | None:
+#: gdb script run after the core is loaded. It reads the first two arguments of
+#: the innermost ``fuzz_shm_run`` frame (pointer, length) whatever they are
+#: named, and dumps ``[ptr, ptr+len)``. ``@OUT@`` is replaced by a repr() path.
+_GDB_SCRIPT = textwrap.dedent("""\
+    set pagination off
+    frame function fuzz_shm_run
+    python
+    import gdb
+    f = gdb.selected_frame()
+    b = f.block()
+    while b.function is None:
+        b = b.superblock
+    args = [s for s in b if s.is_argument]
+    ptr = int(f.read_var(args[0]).cast(gdb.lookup_type("unsigned long")))
+    size = int(f.read_var(args[1]).cast(gdb.lookup_type("unsigned long")))
+    gdb.execute("dump binary memory %s 0x%x 0x%x" % (@OUT@, ptr, ptr + size))
+    end
+""")
+
+
+def _extract_from_core_gdb(core_path: Path, binary: Path) -> bytes | None:
     """Extract the input buffer from a core dump via GDB (mockable for tests).
 
-    Walks to the innermost ``fuzz_shm_run`` frame, reads its ``buf`` / ``size``
-    arguments, and dumps exactly ``size`` bytes starting at ``buf``.
+    *binary* must be the core's main executable (for ctypes targets that is the
+    Python interpreter, not the ``.so``; shared libraries are located from the
+    core's notes). Walks to the innermost ``fuzz_shm_run`` frame and dumps the
+    ``size`` bytes at ``buf`` (``dump binary memory FILE buf buf+size``).
 
-    Returns the extracted bytes, or ``None`` on failure (GDB not found,
-    missing symbols, frame not found, etc.).
+    Returns the extracted bytes, or ``None`` on any failure (GDB missing,
+    frame not found, dump failed). GDB's stdout is never parsed.
     """
     if not core_path.exists() or not binary.exists():
         return None
-
-    extracted_path = Path("/tmp/fuzzer_coredump_extracted.bin")
-    gdb_script = textwrap.dedent(f"""\
-        set pagination off
-        file {binary}
-        core {core_path}
-        frame function fuzz_shm_run
-        print buf
-        print size
-        dump binary memory {extracted_path} $buf $size
-        quit
-    """)
-
-    try:
-        result = subprocess.run(
-            ["gdb", "-batch", "-x", "/dev/stdin"],
-            input=gdb_script,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-
-    if result.returncode != 0:
-        return None
-
-    if extracted_path.exists() and extracted_path.stat().st_size > 0:
-        return extracted_path.read_bytes()
-
-    # Fallback: scan GDB stdout for hex byte runs (e.g. stripped binaries where
-    # dump binary memory cannot resolve symbols). Greedily take the longest
-    # contiguous hex digit run found in the output.
-    output = result.stdout
-    if output:
-        hex_match = re.search(r"([0-9a-fA-F]{2,})", output)
-        if hex_match:
-            try:
-                return bytes.fromhex(hex_match.group(1))
-            except ValueError:
-                pass
-
-    return None
+    with tempfile.TemporaryDirectory(prefix="fuzzer_gdb_") as tmp:
+        out = Path(tmp) / "extracted.bin"
+        script = Path(tmp) / "extract.gdb"
+        script.write_text(_GDB_SCRIPT.replace("@OUT@", repr(str(out))))
+        try:
+            result = subprocess.run(
+                ["gdb", "-batch", "-nx", "-x", str(script), str(binary), str(core_path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode != 0 or not out.exists():
+            return None
+        return out.read_bytes()
 
 
 def _extract_from_core_fallback(core_path: Path, saved_data: bytes) -> bytes | None:
-    """Sliding-window scan of the raw core file for *saved_data*.
+    """Scan the raw core file for *saved_data* (C-speed ``find`` over an mmap).
 
-    Fallback when GDB frame extraction fails (stripped binaries, frame-walk
-    limits, symbolization problems). Steps a window of ``len(saved_data)``
-    bytes across the whole core image looking for an exact byte match.
-
-    Returns the matching bytes (equal to ``saved_data``), or ``None`` when no
-    window matches.
+    Fallback when GDB frame extraction fails. Returns *saved_data* when the
+    bytes occur anywhere in the core image, else ``None``.
     """
-    if not core_path.exists() or not saved_data:
-        return None
-    data = core_path.read_bytes()
-    n, m = len(data), len(saved_data)
-    if m == 0 or n < m:
-        return None
-    last = n - m
-    start = 0
-    while start <= last:
-        if data[start : start + m] == saved_data:
-            return saved_data
-        start += 1
-    return None
-
-
-def cross_verify(
-    core_path: Path | None,
-    binary: Path,
-    saved_data: bytes,
-) -> CoreStatus:
-    """Cross-check a coredump against the saved ``crash_*.bin`` input.
-
-    Returns ``CoreStatus``:
-    * ``MATCHED`` — extracted bytes == saved bytes (determinism confirmed)
-    * ``MISMATCH`` — extracted bytes != saved bytes (state-dependent crash)
-    * ``NO_CORE`` — no core dump available
-    * ``ERROR`` — core exists but extraction failed
-    """
-    if core_path is None:
-        return CoreStatus.NO_CORE
-
     if not saved_data:
-        return CoreStatus.MATCHED
-
-    extracted = _extract_from_core_gdb(core_path, binary)
-    if extracted is None:
-        extracted = _extract_from_core_fallback(core_path, saved_data)
-        if extracted is not None:
-            return CoreStatus.MATCHED
-        return CoreStatus.ERROR
-
-    if extracted == saved_data:
-        return CoreStatus.MATCHED
-    return CoreStatus.MISMATCH
+        return None
+    try:
+        with core_path.open("rb") as fh:
+            if os.fstat(fh.fileno()).st_size < len(saved_data):
+                return None
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                return saved_data if mm.find(saved_data) != -1 else None
+    except (OSError, ValueError):
+        return None
 
 
 def cross_verify_with_extracted(
@@ -365,10 +347,13 @@ def cross_verify_with_extracted(
     binary: Path,
     saved_data: bytes,
 ) -> tuple[CoreStatus, bytes | None]:
-    """Cross-check a coredump and return extracted bytes.
+    """Cross-check a coredump against the saved ``crash_*.bin``; return extracted bytes.
 
-    Like ``cross_verify`` but also returns the extracted input bytes for
-    persistence as a sidecar. Returns ``(status, extracted_bytes)``.
+    Returns ``(status, extracted_bytes)``:
+    * ``MATCHED`` — extracted bytes == saved bytes (determinism confirmed)
+    * ``MISMATCH`` — extracted bytes != saved bytes (state-dependent crash)
+    * ``NO_CORE`` — no core dump available
+    * ``ERROR`` — core exists but extraction failed
     """
     if core_path is None:
         return CoreStatus.NO_CORE, None
@@ -387,6 +372,15 @@ def cross_verify_with_extracted(
     return CoreStatus.MISMATCH, extracted
 
 
+def cross_verify(
+    core_path: Path | None,
+    binary: Path,
+    saved_data: bytes,
+) -> CoreStatus:
+    """Like ``cross_verify_with_extracted`` but returns only the status."""
+    return cross_verify_with_extracted(core_path, binary, saved_data)[0]
+
+
 def run_direct_no_guard(
     target: str,
     data: bytes,
@@ -399,49 +393,47 @@ def run_direct_no_guard(
     an OS core dump (when ``RLIMIT_CORE`` was enabled in this process before
     spawning). The parent survives so ``verify`` can continue.
 
-    Returns ``(crashed: bool, core_path: Path | None, stderr: str)``.
-    ``crashed`` is True when the child exited due to a signal (non-zero signal
-    exit code) or a negative returncode. ``core_path`` points at the most
-    recently modified core file in the child's working directory (a fresh
-    temp dir) if one exists, else ``None``.
+    Returns ``(crashed, core_path, stderr)``. ``crashed`` is True only when the
+    child was killed by a signal; a load failure, a Python error or a hang is
+    not a crash. ``core_path`` is a unique file under the system temp dir that
+    **the caller must delete** after use (``None`` when no core was produced).
     """
-    tmpdir = Path(tempfile.mkdtemp(prefix="fuzzer_coredump_"))
-    script = _write_child_script()
-    input_path = tmpdir / "input.bin"
-    input_path.write_bytes(data)
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(script), str(target), func_name, str(input_path)],
-            capture_output=True,
-            text=True,
-            timeout=timeout + 3,
-            env={
-                **os.environ,
-                "_COV_SHM_PATH": "",
-                "ASAN_OPTIONS": _merge_asan_options(
-                    os.environ.get("ASAN_OPTIONS", ""),
-                    abort_on_error=1,
-                    disable_coredump=0,
-                ),
-                "LD_PRELOAD": f"/usr/lib/x86_64-linux-gnu/libasan.so.8:{os.environ.get('LD_PRELOAD', '')}",
-            },
-            cwd=str(tmpdir),
-        )
-    finally:
-        script.unlink(missing_ok=True)
-
-    crashed = proc.returncode != 0
-
-    core_path = _latest_core_in(tmpdir)
-    # Persist core to /tmp before tmpdir is removed so cross_verify can access it.
-    if core_path is not None:
+    with tempfile.TemporaryDirectory(prefix="fuzzer_coredump_") as td:
+        tmpdir = Path(td)
+        input_path = tmpdir / "input.bin"
+        input_path.write_bytes(data)
+        env = {
+            **os.environ,
+            "_COV_SHM_PATH": "",
+            "ASAN_OPTIONS": _merge_asan_options(os.environ.get("ASAN_OPTIONS", "")),
+        }
+        libasan = _libasan_path() if _target_needs_preload(target) else None
+        if libasan:
+            prev = os.environ.get("LD_PRELOAD", "")
+            env["LD_PRELOAD"] = f"{libasan}:{prev}" if prev else libasan
         try:
-            dest = Path("/tmp") / f"fuzzer_core_{os.getpid()}_{core_path.name}"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(core_path, dest)
-            core_path = dest
-        except Exception:
-            pass
-    shutil.rmtree(tmpdir, ignore_errors=True)
+            proc = subprocess.run(
+                [sys.executable, "-c", _CHILD_SCRIPT, str(target), func_name, str(input_path)],
+                capture_output=True,
+                text=True,
+                timeout=timeout + 3,
+                env=env,
+                cwd=td,
+            )
+        except subprocess.TimeoutExpired:
+            return False, None, f"timeout after {timeout + 3:g}s (target hung)"
 
-    return crashed, core_path, proc.stderr[:2000]
+        crashed = proc.returncode < 0
+        stderr = proc.stderr[:2000]
+        core_path = _latest_core_in(tmpdir)
+        if core_path is None:
+            return crashed, None, stderr
+        # Persist before tmpdir vanishes; unique name, caller unlinks.
+        fd, dest_name = tempfile.mkstemp(prefix="fuzzer_core_")
+        os.close(fd)
+        try:
+            shutil.copyfile(core_path, dest_name)
+        except OSError as e:
+            Path(dest_name).unlink(missing_ok=True)
+            return crashed, None, f"{stderr}\ncore copy failed: {e}"
+        return crashed, Path(dest_name), stderr
