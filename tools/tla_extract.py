@@ -2447,6 +2447,23 @@ def _resolve(target: str) -> type:
     return cls
 
 
+def c_drift(cls: type) -> int:
+    """Check a hand model of C against the C: the class's module declares C_SOURCE and check_c."""
+    import c_frontend
+
+    mod = inspect.getmodule(cls)
+    src = getattr(mod, "C_SOURCE", None)
+    if src is None:
+        print(f"[!] {mod.__name__} declares no C_SOURCE", file=sys.stderr)
+        return 2
+    parsed = c_frontend.parse(_ROOT / src)
+    bad = mod.check_c(parsed)
+    for b in bad:
+        print(f"[drift] {b}")
+    print(f"[*] {src}: {len(parsed.functions)} functions parsed, {len(bad)} drift finding(s)")
+    return 1 if bad else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("machine", help=f"{sorted(MACHINES)} or module:Class")
@@ -2456,7 +2473,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-procs", type=int, default=Bounds.max_procs)
     ap.add_argument("--max-calls", type=int, default=Bounds.max_calls)
     ap.add_argument("--jar", type=Path, default=None)
+    ap.add_argument(
+        "--c-drift",
+        action="store_true",
+        help="parse the machine's C source with tree-sitter-c and report drift from the model",
+    )
     args = ap.parse_args(argv)
+    if args.c_drift:
+        return c_drift(_resolve(args.machine))
 
     out = args.out or Path.home() / "fuzzing" / "tla" / args.machine.replace(":", "_")
     bounds = Bounds(args.max_procs, args.max_calls)

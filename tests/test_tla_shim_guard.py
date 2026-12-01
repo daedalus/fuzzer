@@ -58,3 +58,38 @@ def test_shim_guard_model_holds(tmp_path):
 def test_shim_guard_mutants_are_caught(tmp_path, name, old, new, invariant):
     res = _check(_mutant(tmp_path, name, old, new), tmp_path / name)
     assert invariant in res.violations
+
+
+# ── C drift check (tools/c_frontend.py, tree-sitter-c) ──────────────
+_ROOT = Path(__file__).resolve().parent.parent
+_C = (_ROOT / afl_shim_model.C_SOURCE).read_text()
+
+
+def _drift(c_text: str) -> list[str]:
+    pytest.importorskip("tree_sitter_c")
+    import c_frontend
+
+    return afl_shim_model.check_c(c_frontend.parse(c_text))
+
+
+def test_shim_model_matches_c():
+    assert _drift(_C) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "needle"),
+    [
+        ("timed_not_cleared", "__afl_guard_timed = 0;\n        siglongjmp(*jb, sig);", "siglongjmp(*jb, sig);", "not cleared"),
+        ("no_owner_check", "if (jb && __afl_guard_mine()) {", "if (jb) {", "guarded by __afl_guard_mine"),
+        ("no_early_return", "if (!__afl_guard_mine()) return;", "if (0) return;", "owner check"),
+        ("extra_frame_write", "    __afl_guard_jmp = prev;\n    __afl_guard_timed = prev_timed;\n    /* A crash or exit", "    __afl_guard_jmp = prev;\n    __afl_guard_jmp = prev;\n    __afl_guard_timed = prev_timed;\n    /* A crash or exit", "model assumes 3"),
+    ],
+)
+def test_c_drift_is_caught(name, old, new, needle):
+    assert _C.count(old) == 1, name
+    assert any(needle in f for f in _drift(_C.replace(old, new)))
+
+
+def test_new_writer_of_the_frame_pointer_is_caught():
+    found = _drift(_C + "\nvoid __afl_new_writer(void) { __afl_guard_jmp = NULL; }\n")
+    assert any("__afl_new_writer" in f for f in found)

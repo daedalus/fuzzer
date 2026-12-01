@@ -24,6 +24,7 @@ dependencies = ["numpy>=2.0","ppmd>=0.1.1"]
 
 [project.optional-dependencies]
 smt = ["z3-solver>=4.13"]
+tla = ["tree-sitter>=0.23", "tree-sitter-c>=0.23"]  # tools/c_frontend.py (tla_extract --c-drift)
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
