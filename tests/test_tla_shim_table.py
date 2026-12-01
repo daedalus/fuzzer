@@ -1,7 +1,7 @@
 """afl_shim.c coverage-table model (tools/tla/ShimTable*.tla): TLC outcomes.
 
 The unmutated model must pass; each negative control must still produce its named
-counterexample, and the unfixed claim race must still be found.
+counterexample, and the pre-fix plain-store claim must still lose an edge.
 """
 
 import os
@@ -31,7 +31,7 @@ def test_shim_table_configs_behave_as_expected():
         "ok   ShimTable_current (pass)",
         "ok   ShimTable_no_reclaim (negative control: stale slot not reclaimed)",
         "ok   ShimTable_no_wipe (negative control: no wipe on tag wrap)",
-        "ok   ShimTableRace_cas (pass: CAS claim)",
-        "ok   ShimTableRace_plain (finding: plain claim loses an edge)",
+        "ok   ShimTableRace_cas (pass: CAS claim, the current code)",
+        "ok   ShimTableRace_plain (negative control: pre-fix plain claim loses an edge)",
     ):
         assert line in out, out

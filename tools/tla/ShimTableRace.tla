@@ -1,10 +1,15 @@
 ---- MODULE ShimTableRace ----
-\* Two threads firing edges into afl_shim.c's table within one generation. __afl_probe_slot
-\* loads the 8-byte entry, decides, then stores plain (no CAS):
-\*     struct __afl_entry e = area[idx];  if (e.edge_id == 0) __afl_slot_claim(...)
-\* so a store can land on a slot another thread claimed after the load. Cas = TRUE models the
-\* fix (the claim re-checks the slot it loaded and retries it when it moved). Counts are a
-\* plain read-modify-write in both; a lost bump is benign and not an invariant here.
+\* Two threads firing edges into afl_shim.c's table within one generation.
+\* __afl_probe_slot loads the 8-byte entry, decides, then claims the slot.
+\*   Cas = TRUE   the code since 95609fe9: __afl_slot_claim is one compare-and-swap against
+\*                the loaded entry; on failure the slot is judged again on what is there now
+\*                (a different edge: keep probing; this edge: treat as existing).
+\*   Cas = FALSE  the code before it (negative control): a plain store after the load, so a
+\*                claim that landed in between is overwritten and that edge vanishes with
+\*                the dropped counter at 0. TLC finds this in a few steps; the schedule was
+\*                replayed on the compiled shim (tests/test_shim_claim_race.py).
+\* tools/shim_table_drift.py checks the C still has the CAS. Counts are a plain
+\* read-modify-write in both; a lost bump is benign and not an invariant here.
 \* Single generation, no wipe: the race needs neither.
 EXTENDS Naturals, FiniteSets
 

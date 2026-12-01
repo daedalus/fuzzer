@@ -21,7 +21,7 @@ check() {  # config module expected-regex label
 check ShimTable_current      ShimTable     "No error has been found"             "pass"
 check ShimTable_no_reclaim   ShimTable     "Invariant NoDup is violated"         "negative control: stale slot not reclaimed"
 check ShimTable_no_wipe      ShimTable     "Invariant NoGhost is violated"       "negative control: no wipe on tag wrap"
-check ShimTableRace_cas      ShimTableRace "No error has been found"             "pass: CAS claim"
-check ShimTableRace_plain    ShimTableRace "Invariant LiveComplete is violated"  "finding: plain claim loses an edge"
+check ShimTableRace_cas      ShimTableRace "No error has been found"             "pass: CAS claim, the current code"
+check ShimTableRace_plain    ShimTableRace "Invariant LiveComplete is violated"  "negative control: pre-fix plain claim loses an edge"
 rm -rf states ./*_TTrace_*
 exit $rc
