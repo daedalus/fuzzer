@@ -6,9 +6,10 @@ both store. This replays that schedule in the compiled shim with gdb (both threa
 held at ``__afl_slot_claim`` entry, i.e. after each decided "empty" and before the
 store) so it does not depend on the scheduler.
 
-``xfail(strict=True)``: the claim is a plain store today. When ``__afl_slot_claim`` is
-made a compare-and-swap that re-probes on failure, this XPASSes, the strict marker
-fails the run, and the marker (and this note) should be removed.
+``__afl_slot_claim`` is a compare-and-swap against the entry the caller loaded (it was a
+plain store, and this test was ``xfail(strict=True)``). ``test_stale_claim_*`` replays the
+same lost-race schedule with no gdb and no threads: the claim is handed the stale
+"empty" view a slower thread would hold.
 """
 
 import shutil
@@ -104,6 +105,38 @@ def _fire(exe: Path, gdb_script: Path | None, a: int, b: int) -> tuple[set[int],
         cov.cleanup()
 
 
+_STALE = """
+#include <stdio.h>
+int main(void) {
+    static struct __afl_entry area[8];
+    struct __afl_entry s1 = {0, 0}, s2 = {0, 0}, s3 = {0, 0};   /* all loaded the slot empty */
+    int r1 = __afl_slot_claim(area, 3, 111, 0, &s1);            /* first claimant wins */
+    int r2 = __afl_slot_claim(area, 3, 222, 0, &s2);            /* stale view, other edge */
+    int r3 = __afl_slot_claim(area, 3, 111, 0, &s3);            /* stale view, same edge */
+    printf("%d %d %d %u %u %u %u\\n", r1, r2, r3, area[3].edge_id, area[3].count,
+           s2.edge_id, s3.edge_id);
+    return 0;
+}
+"""
+
+
+def test_stale_claim_does_not_overwrite_and_reports_who_holds_the_slot(tmp_path):
+    """Needs only a C compiler. A plain store would give ``1 1 1 222 ..`` (111 overwritten)."""
+    if _CC is None:
+        pytest.skip("needs a C compiler")
+    src, exe = tmp_path / "stale.c", tmp_path / "stale"
+    src.write_text(_STALE)
+    r = subprocess.run(
+        [_CC, "-O1", "-include", str(SHIM), str(src), "-o", str(exe), "-ldl", "-pthread"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30).stdout.split()
+    # r1=1 (claimed), r2=0 (a different edge holds it), r3=-1 (this edge is already there);
+    # the slot still holds edge 111 with count tag|1; each stale view now shows the winner.
+    assert out == ["1", "0", "-1", "111", "1", "111", "111"], out
+
+
 needs_tools = pytest.mark.skipif(
     _CC is None or shutil.which("gdb") is None, reason="needs a C compiler and gdb"
 )
@@ -118,7 +151,6 @@ def test_serial_control_keeps_both_edges(tmp_path):
 
 
 @needs_tools
-@pytest.mark.xfail(strict=True, reason="plain-store claim races: see tools/tla/ShimTableRace.tla")
 def test_concurrent_claim_of_one_slot_keeps_both_edges(tmp_path):
     a, b = _two_edges_one_home()
     gdb_script = tmp_path / "replay.py"

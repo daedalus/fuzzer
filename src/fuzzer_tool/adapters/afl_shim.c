@@ -2023,17 +2023,43 @@ static inline void __afl_touch(uint32_t idx) {
 
 /* Claim an empty slot. Out of line and cold, like __afl_slot_reclaim: both
  * run once per edge per generation, and inlined at every coverage site they
- * cost the hit path callee-saved registers (ffmpeg_read: -1.9 Ir/edge). */
+ * cost the hit path callee-saved registers (ffmpeg_read: -1.9 Ir/edge).
+ *
+ * The claim is one 8-byte compare-and-swap against the entry the caller
+ * loaded. A plain store lost the slot to a concurrent claim (another thread,
+ * or a signal handler that ran instrumented code between the load and here):
+ * the edge it had stored over vanished and dropped_edges stayed 0
+ * (tools/tla/ShimTableRace.tla, Cas). On failure the slot is judged again on
+ * what is there now.
+ *
+ * Returns 1 when the slot is ours, 0 when it now holds a different edge (the
+ * caller keeps probing), -1 when it now holds this edge (the caller treats it
+ * as an existing entry: `*seen` is the current value). Counts stay plain: a
+ * lost bump is benign. */
+typedef uint64_t __attribute__((may_alias)) __afl_u64_alias;
+
 __AFL_NO_COV __attribute__((noinline, cold))
-static void __afl_slot_claim(struct __afl_entry *area, uint32_t idx,
-                             uint32_t edge_id, uint32_t tag) {
-    area[idx].edge_id = edge_id;
-    area[idx].count   = tag | 1;
+static int __afl_slot_claim(struct __afl_entry *area, uint32_t idx,
+                            uint32_t edge_id, uint32_t tag,
+                            struct __afl_entry *seen) {
+    struct __afl_entry want = { edge_id, tag | 1 };
+    uint64_t expect, desire;
+    memcpy(&desire, &want, sizeof desire);
+    for (;;) {
+        memcpy(&expect, seen, sizeof expect);
+        if (__atomic_compare_exchange_n((__afl_u64_alias *)&area[idx], &expect, desire,
+                                        0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            break;
+        memcpy(seen, &expect, sizeof expect);    /* the slot moved: decide again */
+        if (seen->edge_id == edge_id) return -1;
+        if (seen->edge_id != 0) return 0;
+    }
     __afl_touch(idx);
     __afl_iter_edge_count++;                     /* track per-iteration new-slot insertion */
     __afl_total_edge_count++;                    /* track cumulative across-reset count */
     if (__afl_edge_count)                        /* write CUMULATIVE count live to SHM header */
         *__afl_edge_count = __afl_total_edge_count;
+    return 1;
 }
 
 /* Reclaim a stale entry for the same edge in place (see __afl_probe_slot). */
@@ -2052,9 +2078,11 @@ static inline int __afl_probe_slot(struct __afl_entry *area, uint32_t idx,
                                    uint32_t edge_id, uint32_t tag) {
     struct __afl_entry e = area[idx];                /* one 8-byte load */
 
-    if (e.edge_id == 0) {                            /* empty slot — claim */
-        __afl_slot_claim(area, idx, edge_id, tag);
-        return 1;
+    if (e.edge_id == 0) {                            /* empty slot — claim (CAS) */
+        int r = __afl_slot_claim(area, idx, edge_id, tag, &e);
+        if (r >= 0) return r;                        /* ours, or a different edge took it */
+        /* Another claimant stored this same edge first: `e` is its entry, fall
+         * through and treat it as an existing edge. */
     }
 
     /* Hash collision against a live or stale *different* edge -- keep
