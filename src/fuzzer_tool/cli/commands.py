@@ -679,6 +679,14 @@ def cmd_fuzz(args):
         set_kill_children_enabled(False)
         print("[*] Child process groups will NOT be killed on exit")
 
+    # --save-core: raise RLIMIT_CORE before any child spawns so a crash outside
+    # the in-process guard (fork targets, --abort-is-crash) leaves a core dump.
+    if getattr(args, "save_core", False):
+        from fuzzer_tool.adapters.coredump import enable_core_dumps
+
+        enable_core_dumps()
+        print("[*] OS core dumps enabled (RLIMIT_CORE=unlimited)")
+
     # A1 — alignment cost limits. The Myers path itself is unconditional (it
     # fixes an OOM, not a benchmark); these only tune where it gives up.
     _diff_max_d = getattr(args, "diff_myers_max_d", 0) or 0
@@ -1069,6 +1077,7 @@ def cmd_fuzz(args):
         affine_mod=getattr(args, "affine_mod", False),
         affine_mod_execs=getattr(args, "affine_mod_execs", AFFINE_MOD_EXECS),
         derived_cmp=getattr(args, "derived_cmp", False),
+        save_core=getattr(args, "save_core", False),
         fox_newton=getattr(args, "fox_newton", False),
         mc_elite_frac=args.mc_elite_frac,
         mc_refit_interval=args.mc_refit_int,
@@ -2551,9 +2560,13 @@ def _coredump_check(args, crash_file: Path, data: bytes, is_so: bool = True) -> 
             core_path.unlink(missing_ok=True)
 
     if status == CoreStatus.MATCHED:
-        print(f"  [coredump] {name}: core matches .bin (extracted saved as {extracted_sidecar.name})")
+        print(
+            f"  [coredump] {name}: core matches .bin (extracted saved as {extracted_sidecar.name})"
+        )
     elif status == CoreStatus.MISMATCH:
-        print(f"  [!coredump] {name}: core input differs from .bin (extracted saved as {extracted_sidecar.name})")
+        print(
+            f"  [!coredump] {name}: core input differs from .bin (extracted saved as {extracted_sidecar.name})"
+        )
     elif status == CoreStatus.NO_CORE:
         last = note.strip().splitlines()[-1] if note.strip() else ""
         why = core_pattern_warning() or last or "state-dependent crash or rlimit restricted"
@@ -4378,6 +4391,13 @@ def _build_parser() -> _Parsers:
         "otherwise the raw PC is recorded) and hydrate the crash sidecar "
         "(shim_symbol, and frames/rip/fault_addr when otherwise empty). "
         "Enabled by --hail-mary.",
+    )
+    fuzz_parser.add_argument(
+        "--save-core",
+        action="store_true",
+        help="Enable OS core dumps for crashes found during this fuzz run "
+        "(sets RLIMIT_CORE=unlimited and dumps <stem>.core beside each crash). "
+        "Off unless set; --verify runs core dumps unconditionally.",
     )
     fuzz_parser.add_argument(
         "--rop-gadgets",
