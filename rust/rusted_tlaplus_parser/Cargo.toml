@@ -1,0 +1,12 @@
+[package]
+name = "rusted_tlaplus_parser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+debug = true
