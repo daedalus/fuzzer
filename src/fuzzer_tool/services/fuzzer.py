@@ -3228,6 +3228,7 @@ class Fuzzer:
         self.crash_count = 0
         self.coredump_count = 0
         self.save_core = save_core
+        self.calibration_complete = False  # New: defer coredumps until after calibration
         self.timeout_count = 0
         self.start_time = self._clock.time()
         # Host-clock start for the status line; start_time may be virtual.
@@ -7389,16 +7390,18 @@ class Fuzzer:
             self._crash_replays.pop(sig, None)
             self._crash_files.pop(sig, None)
 
-    def _dump_crash_core(self, seed: bytes, crash_file: Path) -> None:
+    def _dump_crash_core(self, seed: bytes, crash_file: str) -> None:
         """Run the crashing input unguarded in a child process to dump an OS core.
 
-        Uses ``run_direct_no_guard`` which spawns a child that executes the target
-        *without* ``__afl_guarded_call``. A crash kills the child and (when
-        ``RLIMIT_CORE`` was enabled via ``enable_core_dumps()``) produces a core
-        dump that we capture and store beside the crash file.
+        Uses ``run_direct_no_guard`` / ``run_exec_no_guard`` which spawns a child
+        that executes the target *without* ``__afl_guarded_call``. A crash kills
+        the child and (when ``RLIMIT_CORE`` was enabled via ``enable_core_dumps()``)
+        produces a core dump that we capture and store beside the crash file.
         """
         from fuzzer_tool.adapters.coredump import run_direct_no_guard, run_exec_no_guard
         from fuzzer_tool.core.elf import is_so_path
+
+        crashes_dir = self.crashes_dir if self.crashes_dir else Path(".")
 
         if is_so_path(self.target):
             _, core_path, note = run_direct_no_guard(
@@ -7417,16 +7420,17 @@ class Fuzzer:
             )
         if core_path is None:
             return
-        # Copy core next to the crash file (same stem, append .core)
-        core_file = crash_file.parent / (crash_file.stem + ".core")
+        # crash_file is a base name string (e.g. "crash_12345_sig_signal11")
+        # Save core next to the crash file (same stem, append .core)
+        core_file = crashes_dir / f"{crash_file}.core"
         try:
             shutil.copy2(core_path, core_file)
             self.coredump_count += 1
-            print(f"[coredump] {crash_file.name} -> {core_file.name}")
+            print(f"[coredump] {crash_file}.bin -> {core_file.name}")
         except OSError as e:
-            print(f"[!coredump] could not copy core for {crash_file.name}: {e}")
+            print(f"[!coredump] could not copy core for {crash_file}.bin: {e}")
         finally:
-            # core_path is in a temp dir managed by run_direct_no_guard; no
+            # core_path is in a temp dir managed by the guard function; no
             # need to clean it up separately—the context manager already did.
             pass
 
@@ -11192,7 +11196,11 @@ class Fuzzer:
                     self.crash_count += 1
                     crash_file = self.save_crash(seed, returncode, stderr)
                     self._prune_crash_data()
-                    if getattr(self, "save_core", False) and crash_file:
+                    if (
+                        getattr(self, "save_core", False)
+                        and self.calibration_complete
+                        and crash_file
+                    ):
                         self._dump_crash_core(seed, crash_file)
             # Baseline exec_count after initial seed replay — used for
             # periodic minimization modulus so it fires at clean intervals
@@ -11203,6 +11211,10 @@ class Fuzzer:
             # Calibration pass: bootstrap coverage stats before main loop
             if self._calibrate > 0:
                 self._run_calibration(self._calibrate)
+                self.calibration_complete = True  # Defer coredumps until after calibration
+            else:
+                # --no-calibration or no calibration specified: enable coredumps immediately
+                self.calibration_complete = True
 
             # Initialize GA lifecycle if enabled
             if self._ga_enabled:

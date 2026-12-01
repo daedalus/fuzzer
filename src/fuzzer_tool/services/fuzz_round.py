@@ -2171,6 +2171,12 @@ class FuzzRound:
         crash_name = f.save_crash(mutated, self._returncode, self._stderr)
         self._note_crash_cov(edges, crash_name)
         f._prune_crash_data()
+        if (
+            getattr(f, "save_core", False)
+            and getattr(f, "calibration_complete", False)
+            and crash_name
+        ):
+            f._dump_crash_core(mutated, crash_name)
         # Generate GDB/strace trace report if enabled; with the background
         # queue it shares the sidecar's gdb run instead of blocking here.
         if f._tracer and crash_name:
