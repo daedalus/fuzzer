@@ -486,3 +486,25 @@ def test_coredumpctl_empty_output_is_failure(tmp_path, monkeypatch):
     """Falsification: exit 0 with an empty file is not a core."""
     _fake_coredumpctl(tmp_path, monkeypatch, ': > "$4"\n')
     assert cd._coredumpctl_core(1, tmp_path / "a", wait=0) is False
+
+
+def test_direct_child_gets_absolute_target(tmp_path, monkeypatch):
+    """The child runs with cwd=tmpdir, so a relative target would not load."""
+    target = tmp_path / "dir" / "target.so"
+    target.parent.mkdir()
+    target.write_bytes(b"")
+    seen = {}
+
+    def fake_child_run(cmd, env, cwd, timeout):
+        seen["cmd"] = cmd
+        return 0, "", 0
+
+    monkeypatch.setattr(cd, "_run_child", fake_child_run)
+    monkeypatch.setattr(cd, "_collect_core", lambda *_a, **_k: (None, ""))
+    monkeypatch.chdir(tmp_path)
+
+    cd.run_direct_no_guard("dir/target.so", b"x")
+
+    passed = Path(seen["cmd"][3])
+    assert passed.is_absolute(), passed
+    assert passed == target.resolve()

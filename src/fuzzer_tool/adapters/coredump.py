@@ -549,6 +549,8 @@ def run_direct_no_guard(
     """
     with tempfile.TemporaryDirectory(prefix="fuzzer_coredump_") as td:
         tmpdir = Path(td)
+        # The child runs with cwd=td, so a relative target would not resolve.
+        target = os.path.abspath(target)
         input_path = tmpdir / "input.bin"
         input_path.write_bytes(data)
         env = {

@@ -3228,7 +3228,6 @@ class Fuzzer:
         self.crash_count = 0
         self.coredump_count = 0
         self.save_core = save_core
-        self.calibration_complete = False  # New: defer coredumps until after calibration
         self.timeout_count = 0
         self.start_time = self._clock.time()
         # Host-clock start for the status line; start_time may be virtual.
@@ -7353,7 +7352,16 @@ class Fuzzer:
         return self._operators._apply_single_mutation(buf)
 
     def save_crash(self, data: bytes, returncode: int, stderr: str):
-        return self._corpus_manager.save_crash(data, returncode, stderr)
+        """Save a crash and, for a novel signature, dump its core.
+
+        Every crash path (seed replay, calibration, mutation, TCP ingest,
+        trim) funnels through here, so a pass that runs outside the main loop
+        cannot silently skip the dump.
+        """
+        crash_file = self._corpus_manager.save_crash(data, returncode, stderr)
+        if crash_file and getattr(self, "save_core", False):
+            self._dump_crash_core(data, crash_file)
+        return crash_file
 
     def _prune_crash_data(self) -> None:
         """Trim crash structures when they exceed MAX_CRASH_SIGS.
@@ -7419,6 +7427,10 @@ class Fuzzer:
                 timeout=self.timeout,
             )
         if core_path is None:
+            # A silent skip hides why --save-core produced nothing (child did
+            # not crash, or the shim failed to attach); surface the child log.
+            if note:
+                print(f"[!coredump] no core for {crash_file}.bin: {note.strip()}")
             return
         # crash_file is a base name string (e.g. "crash_12345_sig_signal11")
         # Save core next to the crash file (same stem, append .core)
@@ -11194,14 +11206,8 @@ class Fuzzer:
                     self._cached_total_fuzz += 1
                 if self._is_crash(returncode, stderr):
                     self.crash_count += 1
-                    crash_file = self.save_crash(seed, returncode, stderr)
+                    self.save_crash(seed, returncode, stderr)
                     self._prune_crash_data()
-                    if (
-                        getattr(self, "save_core", False)
-                        and self.calibration_complete
-                        and crash_file
-                    ):
-                        self._dump_crash_core(seed, crash_file)
             # Baseline exec_count after initial seed replay — used for
             # periodic minimization modulus so it fires at clean intervals
             # regardless of initial corpus size.
@@ -11211,10 +11217,6 @@ class Fuzzer:
             # Calibration pass: bootstrap coverage stats before main loop
             if self._calibrate > 0:
                 self._run_calibration(self._calibrate)
-                self.calibration_complete = True  # Defer coredumps until after calibration
-            else:
-                # --no-calibration or no calibration specified: enable coredumps immediately
-                self.calibration_complete = True
 
             # Initialize GA lifecycle if enabled
             if self._ga_enabled:
