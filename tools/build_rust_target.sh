@@ -79,23 +79,22 @@ if [ ! -f "$SHIM" ]; then
     fail "shim not found at $SHIM — run from a checkout with src/fuzzer_tool/adapters/afl_shim.c intact"
 fi
 
-# Optional: real edge coverage from INSIDE the Rust crate, not just the C
-# wrapper. Needs nightly rustc's -Z sanitizer-coverage-trace-pc-guard,
-# unavailable on stable. Auto-detects a toolchain fetched by
-# tools/fetch_rust_nightly.sh (RUSTC_NIGHTLY env var takes precedence, so
-# you can point at any nightly build you already trust instead). Verified
-# empirically end to end for this crate: with it, rust_fuzz_entry alone
-# picked up 12 real __sanitizer_cov_trace_pc_guard call sites (nm/objdump
-# confirmed, not assumed) covering the branch structure of all four bugs
-# — a real improvement over the wrapper-only 84 call sites clang alone
-# gives, though the two numbers aren't directly comparable (the crate is
-# small enough that release-mode inlining folds all four bug functions
-# into rust_fuzz_entry, so 12 is "the whole crate's branches", not "one
-# function's"). See docs/handover/handover_rust_target_2026-09-15.md for
-# the full validation, the ASAN gap that's still open even with this
-# toolchain (no rust-src component -> no -Z build-std), and — important —
-# this toolchain's own provenance caveat before you rely on it for
-# anything beyond a disposable local build.
+# Real edge coverage from INSIDE the Rust crate, not just the C wrapper.
+# Verified empirically on stable rustc 1.85.1: -C passes=sancov-module plus
+# the llvm-args below produces `nm`-confirmed `__sanitizer_cov_trace_pc_guard`
+# and `__sanitizer_cov_trace_const_cmp4` call sites in the staticlib, covering
+# the 4-bug selector and the magic-prefix compare. No nightly required for
+# edge coverage -- nightly is only used below for ASAN of the Rust code itself.
+# trace-compares gives cmplog real comparison operands from inside the crate
+# (the magic-prefix check compiles to one atomic 4-byte comparison); without
+# it cmplog has no visibility into that at all -- only into libc calls
+# (memcmp/strcmp/etc, covered by the "Cmplog: comparison tracing enabled"
+# interception path, which is separate and does not substitute for this).
+export RUSTFLAGS="-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=3 -Cllvm-args=-sanitizer-coverage-trace-pc-guard -Cllvm-args=-sanitizer-coverage-trace-compares"
+
+# Nightly is still auto-detected, but only for the ASAN build below (real
+# ASAN instrumentation of the Rust code needs -Z sanitizer=address). Edge
+# coverage does NOT depend on it.
 DEFAULT_NIGHTLY="$HOME/.cache/rust-nightly-jolt/bin/rustc"
 if [ -n "${RUSTC_NIGHTLY:-}" ]; then
     NIGHTLY_RUSTC="$RUSTC_NIGHTLY"
@@ -103,30 +102,6 @@ elif [ -x "$DEFAULT_NIGHTLY" ]; then
     NIGHTLY_RUSTC="$DEFAULT_NIGHTLY"
 else
     NIGHTLY_RUSTC=""
-fi
-
-if [ -n "$NIGHTLY_RUSTC" ]; then
-    if [ ! -x "$NIGHTLY_RUSTC" ]; then
-        fail "RUSTC_NIGHTLY=$NIGHTLY_RUSTC is not executable"
-    fi
-    ok "using nightly rustc for real Rust-side edge coverage: $NIGHTLY_RUSTC"
-    export RUSTC="$NIGHTLY_RUSTC"
-    # trace-compares (not the plausible-looking but nonexistent
-    # -sanitizer-coverage-trace-cmp -- confirmed via `rustc -Cllvm-args=
-    # --help-hidden`) gives cmplog real comparison operands from inside
-    # the crate itself, e.g. the "RUST" magic-prefix check compiles to one
-    # atomic 4-byte comparison in release mode, and without this flag
-    # cmplog has no visibility into it at all -- only into libc calls
-    # (memcmp/strcmp/etc, already covered by the "Cmplog: comparison
-    # tracing enabled (strcmp,...)" interception path, which is separate
-    # from and does not substitute for this).
-    export RUSTFLAGS="-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=3 -Cllvm-args=-sanitizer-coverage-trace-pc-guard -Cllvm-args=-sanitizer-coverage-trace-compares"
-else
-    warn "no nightly rustc found (checked \$RUSTC_NIGHTLY and $DEFAULT_NIGHTLY)" \
-         "— building with stable rustc; the crate itself will carry no" \
-         "coverage instrumentation (run tools/fetch_rust_nightly.sh to enable" \
-         "this — read that script's header first, it's an unofficial" \
-         "third-party toolchain, opt in deliberately)"
 fi
 
 # Comparison logging (cmplog/redqueen), on by default here for the same
