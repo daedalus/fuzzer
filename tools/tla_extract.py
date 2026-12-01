@@ -84,6 +84,7 @@ MACHINES = {
     "cmp_rec_shm": "fuzzer_tool.adapters.cmplog_rec_shm:CmpRecordShm",
     "cmp_counter_shm": "fuzzer_tool.adapters.cmp_shm:CmpCounterShm",
     "fifo_drain": "fuzzer_tool.core.cmplog:_FifoDrain",
+    "shim_guard": "fuzzer_tool.adapters.afl_shim_model:ShimGuard",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
@@ -150,6 +151,9 @@ _PARENT: dict[str, str | None] = {
     "SubprocessError": "Exception",
     "Exception": "BaseException",
     "BaseException": None,
+    # afl_shim.c's siglongjmp (adapters/afl_shim_model.py): not an Exception, so a
+    # bare `except Exception` in the model never swallows it.
+    "_Jump": "BaseException",
 }
 
 
@@ -1865,7 +1869,9 @@ class Compiler:
         ):
             raise self.fail(node, f"@tla.opaque {name} writes a modeled field")
         values = getattr(self.cls, name).__tla_opaque__
-        choices = "{" + ", ".join(f'"{v}"' for v in values) + "}"
+        # False is the empty string: Syscalls.Truthy reads any other string as true,
+        # so "False" took the true branch and an opaque(True, False) never explored False.
+        choices = "{" + ", ".join(f'"{"" if x is False else x}"' for x in values) + "}"
         v = self.fresh("v")
 
         def then(w2: str, _vals: list[Val]) -> str:
