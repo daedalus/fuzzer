@@ -3226,6 +3226,7 @@ class Fuzzer:
         self._exec_timer = ExecTimer()
         self.exec_count = 0
         self.crash_count = 0
+        self.coredump_count = 0
         self.save_core = save_core
         self.timeout_count = 0
         self.start_time = self._clock.time()
@@ -7420,6 +7421,7 @@ class Fuzzer:
         core_file = crash_file.parent / (crash_file.stem + ".core")
         try:
             shutil.copy2(core_path, core_file)
+            self.coredump_count += 1
             print(f"[coredump] {crash_file.name} -> {core_file.name}")
         except OSError as e:
             print(f"[!coredump] could not copy core for {crash_file.name}: {e}")

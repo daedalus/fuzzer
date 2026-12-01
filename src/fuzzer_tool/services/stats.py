@@ -2109,6 +2109,7 @@ class StatsReporter:
         dist_str = self._print_stats_dist_str(f)
         mc_str = self._print_stats_mc_str(f)
         sig_str = f"({len(f.crash_sigs)}sigs)" if f.crash_sigs else ""
+        coredump_str = f" | coredumps: {f.coredump_count}" if getattr(f, "save_core", False) else ""
         timeout_pct = f.timeout_count / f.exec_count * 100 if f.exec_count else 0
         timeout_str = f" | timeouts: {f.timeout_count} ({timeout_pct:.1f}%)"
         rss_str, trim_str = self._print_stats_mem_strs(f)
@@ -2175,7 +2176,7 @@ class StatsReporter:
         line += "\n"
         line += (
             f"[*] execs: {f.exec_count} | corpus: {len(f.corpus)} | "
-            f"crashes: {f.crash_count}{sig_str}{timeout_str} | eps: {wall_eps:.0f}"
+            f"crashes: {f.crash_count}{sig_str}{timeout_str}{coredump_str} | eps: {wall_eps:.0f}"
             f"{self._print_stats_timer_str(f)} | "
             f"time: {wall_elapsed:.0f}s{rss_str}{seed_ovh_str}{trim_str}{dict_str}{markov_str}{cmplog_str}"
             f"{smt_str}{cov_str}{ph_str}{dist_str}{mc_str}{qea_str}{ga_str}{mi_str}{kc_str}{elo_str}"
