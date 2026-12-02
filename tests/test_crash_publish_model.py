@@ -1,0 +1,210 @@
+"""tools/tla/CrashPublish.tla: how one crash signature reaches disk.
+
+TLC checks the claim config (Kill = FALSE) and the witness (Kill = TRUE: what a
+SIGKILL mid-publish breaks); each behaviour flag flipped must fail a named
+invariant. The replay drives the real save_crash through the same scenarios
+(fresh save, smaller trigger under a new base, same-second collision) with a
+fault at every write and rename, and checks the model's invariants on disk.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import tla_extract  # noqa: E402
+
+from fuzzer_tool.adapters import filesystem  # noqa: E402
+from fuzzer_tool.adapters.filesystem import save_crash  # noqa: E402
+
+_TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
+_JAR = tla_extract.find_jar()
+needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tools/vendor_tla.sh)")
+
+ASAN = "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1\n    #0 0x401 in f\n"
+EXTS = {".bin", ".txt", ".json", ".sh", ".hex"}
+_READONLY = 0o444
+_REPRO = 0o755
+_T0 = 1_796_000_000
+
+
+# ── TLC ─────────────────────────────────────────────────────────────
+
+
+def _tlc(tmp: Path, cfg: str, spec: str | None = None) -> set[str]:
+    """Violated invariant names under *cfg*; a run with no verdict fails."""
+    (tmp / "CrashPublish.tla").write_text(spec or (_TLA / "CrashPublish.tla").read_text())
+    shutil.copy(_TLA / cfg, tmp / cfg)
+    res = tla_extract.run_spec(tmp, "CrashPublish", _JAR, cfg=cfg, workers=4)
+    assert res.completed, res.violations
+    return set(res.violations)
+
+
+@needs_tlc
+def test_claim_holds(tmp_path):
+    assert _tlc(tmp_path, "CrashPublish.cfg") == set()
+
+
+@needs_tlc
+def test_kill_witness(tmp_path):
+    """SIGKILL mid-publish: a reader can see a half set and dot-files survive.
+    AtomicVisibility fails even without a kill (renames are not atomic as a group)."""
+    assert _tlc(tmp_path, "CrashPublishWitness.cfg") == {
+        "AtomicVisibility",
+        "NoLeftovers",
+        "OneClusterOnDisk",
+        "QuiescentCoherent",
+        "QuiescentNoPartial",
+    }
+
+
+_MUTANTS = [
+    # write the finals directly: a failed write leaves a partial set
+    ("StageFirst", "QuiescentNoPartial"),
+    # evict the old cluster before publishing: a failed publish loses both
+    ("PublishFirst", "FailureLeavesOld"),
+    # keep the signature known after a failed save: no reproducer behind it
+    ("MemRollback", "KnownImpliesReproducer"),
+    # the eviction deletes the new base too
+    ("EvictSparesKeep", "KnownImpliesReproducer"),
+    # chmod after the rename: a writable artifact is visible
+    ("ChmodBeforeRename", "ModesOK"),
+    # rollback drops the set-aside file instead of restoring it
+    ("RollbackRestores", "FailureLeavesOld"),
+]
+
+
+@needs_tlc
+@pytest.mark.parametrize(("flag", "invariant"), _MUTANTS)
+def test_flag_mutant_fails_its_invariant(tmp_path, flag, invariant):
+    text = (_TLA / "CrashPublish.tla").read_text()
+    old = f"{flag:<18}== TRUE"
+    assert text.count(old) == 1, old
+    assert invariant in _tlc(tmp_path, "CrashPublish.cfg", text.replace(old, f"{flag:<18}== FALSE"))
+
+
+# ── real code, same invariants ──────────────────────────────────────
+
+
+class _Faults:
+    """Count writes/renames under *root*; raise OSError at call *fail_at* (once).
+    Rollback renames (from a .bak) never fail: the model's Rollback cannot."""
+
+    def __init__(self, root: Path, fail_at: int | None):
+        self.root, self.fail_at, self.n = str(root), fail_at, 0
+
+    def _tick(self, path) -> None:
+        if not str(path).startswith(self.root):
+            return
+        k, self.n = self.n, self.n + 1
+        if k == self.fail_at:
+            raise OSError("ENOSPC (injected)")
+
+    def install(self, monkeypatch) -> None:
+        real_write, real_replace = Path.write_bytes, os.replace
+
+        def write_bytes(p, data):
+            self._tick(p)
+            return real_write(p, data)
+
+        def replace(src, dst):
+            if not str(src).endswith(".bak"):
+                self._tick(src)
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(Path, "write_bytes", write_bytes)
+        monkeypatch.setattr(filesystem.os, "replace", replace)
+
+
+def _disk(d: Path) -> dict[str, tuple[bytes, int]]:
+    return {p.name: (p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in d.iterdir()}
+
+
+def _bases(d: Path) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for p in d.iterdir():
+        if p.name.startswith("crash_"):
+            out.setdefault(p.stem, set()).add(p.suffix)
+    return out
+
+
+def _invariants(d: Path, sigs: dict[str, int], failed: bool, before) -> list[str]:
+    """The model's quiescent invariants over the real directory."""
+    bad = []
+    bases = _bases(d)
+    if any(exts != EXTS for exts in bases.values()):
+        bad.append("QuiescentNoPartial")
+    for name, (_, mode) in _disk(d).items():
+        if name.startswith("crash_") and mode != (_REPRO if name.endswith(".sh") else _READONLY):
+            bad.append("ModesOK")
+    if any(p.name.startswith(".") for p in d.iterdir()):
+        bad.append("NoLeftovers")
+    if failed and _disk(d) != before:
+        bad.append("FailureLeavesOld")
+    if sigs and not bases:
+        bad.append("KnownImpliesReproducer")
+    if not failed and len(bases) > 1:
+        bad.append("OneClusterOnDisk")
+    return bad
+
+
+def _scenario(tmp: Path, monkeypatch, kind: str, fail_at: int | None):
+    """Run one save; returns (violations, faultable ops counted, base names on disk)."""
+    d = tmp / "crashes"
+    d.mkdir(parents=True)
+    sigs: dict[str, int] = {}
+    mins: dict[str, int] = {}
+    clock = iter([_T0, _T0 if kind == "collision" else _T0 + 5])
+    monkeypatch.setattr(filesystem.time, "time", lambda: next(clock))
+    if kind == "fresh":
+        next(clock)
+    else:
+        assert save_crash(b"xxxx", 1, ASAN, d, set(), sigs, crash_min_sizes=mins)
+
+    before, sigs_before = _disk(d), dict(sigs)
+    faults = _Faults(d, fail_at)
+    faults.install(monkeypatch)
+    failed = False
+    try:
+        save_crash(
+            b"x" if kind != "fresh" else b"xx", 1, ASAN, d, set(), sigs, crash_min_sizes=mins
+        )
+    except OSError:
+        failed = True
+        assert sigs == sigs_before  # MemRollback
+    monkeypatch.undo()
+    return _invariants(d, sigs, failed, before), faults.n, set(_bases(d))
+
+
+def _base_at(tmp: Path, ts: int) -> str:
+    """The one base on disk whose name carries timestamp *ts*."""
+    names = {b for b in _bases(tmp / "crashes") if b.startswith(f"crash_{ts}_")}
+    assert len(names) == 1, names
+    return names.pop()
+
+
+@pytest.mark.parametrize("kind", ["fresh", "smaller", "collision"])
+def test_replay_fault_at_every_step(tmp_path, monkeypatch, kind):
+    """Control first: no fault, clean; then a fault at each write/rename."""
+    bad, ops, bases = _scenario(tmp_path / "none", monkeypatch, kind, None)
+    assert bad == [] and ops >= len(EXTS) * 2
+    # The save published (not a duplicate): one base, the new one unless it collided.
+    assert bases == {_base_at(tmp_path / "none", _T0 if kind == "collision" else _T0 + 5)}
+
+    for k in range(ops):
+        bad, _, _ = _scenario(tmp_path / f"f{k}", monkeypatch, kind, k)
+        assert bad == [], (kind, k, bad)
+
+
+def test_replay_catches_broken_rollback(tmp_path, monkeypatch):
+    """Adversarial: the replay oracle sees a rollback that restores nothing."""
+    monkeypatch.setattr(filesystem, "_roll_back", lambda done, staged: None)
+    last = len(EXTS) * 2 - 1  # the final rename: four already landed
+    bad, _, _ = _scenario(tmp_path, monkeypatch, "smaller", last)
+    assert "FailureLeavesOld" in bad
