@@ -302,3 +302,22 @@ P4 (smallest, pure measurement) → P1 (scheduler, self-contained) → P2 →
 P3 → P6 → P7, with P5 held as a sketch until the measurement-driven items
 prove the lineage's value a second time. Nothing here starts without its
 A/B plan (Hard Rules 58/59); nothing lands unmeasured.
+
+## 8. Addendum (2026-12-02): additions from a second web pass
+
+Items the first pass did not carry. Figures are self-reported by the papers.
+
+| Solver / finding | Approach in one line | Reported result | Source |
+|---|---|---|---|
+| **Icecuber public vs hidden gap** | Same 2020 solver, re-scored on the ARC Prize leaderboard | 39% public eval vs 17% semi-private | arcprize.org/blog/introducing-arc-agi-public-leaderboard |
+| **Favole et al. (Nov 2026) numbers** | Row 16's contest submission, with scores | 110/400 ARC-AGI-1 public eval at pass@2 (3,840 s/task); 3/120 on ARC-AGI-2; extra search time raised fits, not solves | arxiv.org/abs/2611.13831 |
+| **ARGA** (Xu et al., 2022) | Grid -> graph abstractions, complete tree search over a graph DSL, constraint acquisition prunes | ~3 orders of magnitude fewer candidates than icecuber on tasks it solves; DSL coverage is small | arxiv.org/abs/2210.09880 |
+| **GPAR** (2024) | Each task as a generalized planning problem; PDDL-based DSL, off-the-shelf planner does the synthesis | no headline score recorded here | arxiv.org/abs/2401.07426 |
+| **Bidirectional program search** (Alford et al., 2021) | Neural-guided search in both directions, using function inverses from the output side | hybrid (not purely symbolic) | arxiv.org/abs/2110.11536 |
+
+### Consequences for the backlog
+
+- **Row 9 (Xu / Lim):** ARGA is the concrete instance. Abstraction is chosen before search, so P7's canonicalization (re-project after a structural op) is the same move; this strengthens P7's case.
+- **P6 trigger:** Favole's result that more budget does not convert fits into solves argues for gating re-segmentation on backtest residual only, never on elapsed time or exec count.
+- **Public-set overfit:** icecuber's 39% -> 17% is the reason every port stays behind an A/B plan on held-out targets (Hard Rules 58/59), not just the seed corpus.
+- **GPAR / bidirectional search:** no mapping proposed. A planner over format-field constraints would overlap the z3 length-field generation candidate; revisit only if that one is picked up.
