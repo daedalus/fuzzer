@@ -112,6 +112,7 @@ from fuzzer_tool.core.novelty_hist import NoveltyHist
 from fuzzer_tool.core.one_fifth import DEFAULT_TARGET as ONE_FIFTH_TARGET
 from fuzzer_tool.core.one_fifth import OneFifthRule
 from fuzzer_tool.core.operator_registry import REGISTRY
+from fuzzer_tool.core.mutant_dedup import MutantDedup
 from fuzzer_tool.core.orbit_dedup import DEFAULT_PROBE_PERIOD, OrbitProbe, canonical
 from fuzzer_tool.core.percolation import CoverageRegime
 from fuzzer_tool.core.plateau import PlateauGroups
@@ -2155,6 +2156,9 @@ class Fuzzer:
         # --op-good-turing (core/schedulers/op_good_turing.py), prior shared with
         # good_turing_prior. Appended: positional signature.
         op_good_turing=False,
+        # --op-genetic (core/schedulers/op_genetic.py): GA over operator
+        # plans, the de Miquel ARC port. Appended: positional signature.
+        op_genetic=False,
         # Position-arena Good-Turing arm (core/schedulers/pos_good_turing.py).
         # Appended: positional signature.
         pos_good_turing=False,
@@ -2335,6 +2339,17 @@ class Fuzzer:
         # --cov-retry: rerun each new-coverage input N times, keep ids all runs hit
         # (Jackalope -coverage_retry; core/novelty_confirm.py). 0 off. Appended.
         cov_retry=0,
+        # --mutant-dedup (core/mutant_dedup.py): pre-exec ring of rejected
+        # mutant outputs per seed. Appended: positional signature.
+        mutant_dedup=False,
+        # --mdl-tiebreak (core/mdl_tiebreak.py): MDL parsimony tie-break for
+        # coverage-tied admissions. Appended: positional signature.
+        mdl_tiebreak=False,
+        # --format-consistency-k / --format-reseg (analyzer_format_learner):
+        # learner gate + re-segmentation, consumed by the analyzer registry's
+        # format_learner activation. Appended: positional signature.
+        format_consistency_k=0,
+        format_reseg=False,
     ):
         # Decision clock (--clock). Built first: start_time, the WFQ clock and
         # several schedulers read it during construction.
@@ -3195,6 +3210,10 @@ class Fuzzer:
         self._validity = ValidityChannel(reject_code)
         self._validity_admits = 0
         self._reject_stats = RejectStats()
+        # --mutant-dedup: per-seed ring of rejected mutant outputs, checked
+        # in _is_repeat before the exec bloom. None when disabled.
+        self._mutant_dedup = MutantDedup() if mutant_dedup else None
+        self._mutant_dedup_hits = 0
         # Comparison progress (per-callback max asserted count in a single
         # execution). The same shape as the per-edge maxima above, one
         # channel over: an input that satisfies more comparisons of some
@@ -4863,6 +4882,16 @@ class Fuzzer:
             )
             log.info("op_good_turing enabled")
 
+        # GA over operator plans (de Miquel ARC port). Off by default,
+        # Elo-only; see core/schedulers/op_genetic.py.
+        self._use_op_genetic = op_genetic
+        self._op_genetic = None
+        if op_genetic:
+            from fuzzer_tool.core.schedulers.op_genetic import OpGeneticScheduler
+
+            self._op_genetic = OpGeneticScheduler(rng=self._rng)
+            log.info("op_genetic enabled")
+
         # Categorical TPE (BO-3): l/g density ratio over operators. Off by
         # default, Elo-only; see core/schedulers/op_tpe.py.
         self._use_op_tpe = op_tpe
@@ -5100,7 +5129,17 @@ class Fuzzer:
         self._temp_setpoint_fraction = temp_setpoint_fraction
         self._temp_reference_rate = temp_reference_rate
         self._learn_format_requested = learn_format
+        # Learner gate/re-segmentation knobs (analyzer_registry reads them
+        # when it builds the FormatLearner).
+        self._format_consistency_k = format_consistency_k
+        self._format_reseg = format_reseg
         self._corpus_ppmd_requested = corpus_ppmd
+        # --mdl-tiebreak (core/mdl_tiebreak.py): parsimony tie-break for
+        # coverage-tied admissions. Inert without --corpus-ppmd (the PPMD
+        # oracle), and the mismatch is loudly warned about, not swallowed.
+        self._mdl_tiebreak = mdl_tiebreak
+        if mdl_tiebreak and not corpus_ppmd:
+            log.warning("--mdl-tiebreak needs --corpus-ppmd (the PPMD oracle); it will be inert")
         self._corpus_quasiperiodicity_requested = corpus_quasiperiodicity
         self._distance_targets = targets
         self._use_cfg_cache = use_cfg_cache
@@ -5552,6 +5591,8 @@ class Fuzzer:
             _register_arms(self._op_pair_cover)
         if self._op_good_turing:
             _register_arms(self._op_good_turing)
+        if self._op_genetic:
+            _register_arms(self._op_genetic)
         if self._elo:
             _register_arms(self._elo)
         del _format_priors  # free priors dict after arm registration
@@ -7042,6 +7083,14 @@ class Fuzzer:
             h = self._seed_key(mutated)
             if self.cuckoo_seed_filter.contains(h) and h not in self._cuckoo_recovered:
                 return True
+
+        # Mutant ring (core/mutant_dedup.py): these exact bytes already ran
+        # from this exact parent and bought nothing. Own opt-in, independent
+        # of --no-dedup-execs (same posture as the two filters above).
+        ring = getattr(self, "_mutant_dedup", None)
+        if ring is not None and ring.is_repeat(data, bytes(mutated)):
+            self._mutant_dedup_hits += 1
+            return True
 
         if not self._dedup_execs:
             return False

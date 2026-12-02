@@ -893,7 +893,8 @@ _FALLBACK_PRECEDENCE = (
     # Pinned by test_regression_scheduler_fallback_precedence.
     "uniform",
     # canary, op_katz, op_kuramoto, op_tang, op_kruskal_count, op_firefly,
-    # op_tpe, op_strata, op_stride, op_p2c, op_good_turing, op_hrrn, op_qlearn,
+    # op_tpe, op_strata, op_stride, op_p2c, op_good_turing, op_genetic, op_hrrn,
+    # op_qlearn,
     # op_tabu, op_hill_climb, op_pair_cover, gradient, reactive, whittle, corral, softmax, topk,
     # tsallis, kalman_ts, gamma_poisson, ids, phe, exp3_ix, regret_matching, automaton,
     # ant_colony are deliberately absent
@@ -990,6 +991,7 @@ _PLAIN_STRATEGIES = {
     "op_hill_climb": "_op_hill_climb",
     "op_pair_cover": "_op_pair_cover",
     "op_good_turing": "_op_good_turing",
+    "op_genetic": "_op_genetic",
     "softmax": "_softmax",
     "topk": "_topk",
 }
@@ -1150,6 +1152,8 @@ def operator_strategy_pool(f) -> list[str]:
         available.append("op_pair_cover")
     if f._use_op_good_turing and f._op_good_turing:
         available.append("op_good_turing")
+    if f._use_op_genetic and f._op_genetic:
+        available.append("op_genetic")
     if f._use_softmax and f._softmax:
         available.append("softmax")
     if f._use_topk and f._topk:

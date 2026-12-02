@@ -1955,6 +1955,9 @@ class FuzzRound:
                 f._op_hill_climb,
                 f._op_pair_cover,
                 f._op_good_turing,
+                # On-policy, like mopt/cmaes above: a plan's windowed
+                # fitness is only valid for the ops it popped itself.
+                f._op_genetic if selector == "op_genetic" else None,
                 f._softmax,
                 f._topk,
             )
@@ -2372,6 +2375,13 @@ class FuzzRound:
         # QEA: trigger generation boundary and rotation for non-coverage
         if f.qea:
             f.qea.on_fuzz_result(mutated, False, 0, f._edge_tracker)
+
+        # Mutant ring (core/mutant_dedup.py): this round bought nothing, so
+        # the same bytes from the same parent would buy nothing again either.
+        # Below Metropolis on purpose: an accepted walk keeps the mutant in
+        # the corpus, and corpus members are the exec dedup's business.
+        if f._mutant_dedup is not None:
+            f._mutant_dedup.note_reject(self._data, bytes(mutated))
 
         f._record_fluctuation_observation("boring")
         return False

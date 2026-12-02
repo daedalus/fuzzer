@@ -522,7 +522,14 @@ def _activate_format_learner(f: FuzzerLike) -> None:
 
     # Shared RandPool (Hard Rule 16): weighted_position() samples through
     # it so --seed reproduces a campaign that hits the field arm.
-    f._format_learner = FormatLearner(max_timeline=10000, rng=f._rng)
+    # --format-consistency-k / --format-reseg thread the Larchenko gate and
+    # Favole's re-segmentation trigger (survey P3/P6).
+    f._format_learner = FormatLearner(
+        max_timeline=10000,
+        rng=f._rng,
+        consistency_k=getattr(f, "_format_consistency_k", 0),
+        reseg_enabled=getattr(f, "_format_reseg", False),
+    )
 
 
 def _deactivate_format_learner(f: FuzzerLike) -> None:

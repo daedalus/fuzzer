@@ -59,6 +59,8 @@ DEFAULT_SIGNATURE = ""  # cluster key used before any real signature is known
 DEFAULT_PROMOTE_THRESHOLD = 3  # times a signature must recur before it gets its own cluster
 MAX_TRACKED_SIGNATURES = 4096  # Misra–Gries counters for signatures awaiting promotion
 _FENWICK_INIT_SIZE = 64  # initial byte-offset capacity; doubles on demand
+#: Pending spans per cluster (Hard Rule 54). FIFO overflow drops the oldest.
+MAX_PENDING_SPANS = 1024
 
 
 _MIN_CLASSIFY_OBS = 3  # observations before a field is typed or stride-boosted
@@ -209,6 +211,19 @@ class FormatCluster:
 
     signature: str
     z_score_threshold: float = 2.0
+    # Cross-seed consistency gate (Larchenko's intersection filter): a
+    # hypothesis needs support from this many distinct seeds before
+    # promotion. 0 disables the gate (one observation promotes, as before).
+    consistency_k: int = 0
+    # Re-segmentation on backtest residual (Favole's co-evolution): on a
+    # failing backtest, drop and re-derive the hypotheses from the
+    # surviving Timeline. False = today's behavior (count the fail).
+    reseg_enabled: bool = False
+    reseg_count: int = 0
+    # Pending spans: (offset, width) -> distinct supporting input hashes.
+    # Bounded by MAX_PENDING_SPANS; not persisted (a resumed run re-earns
+    # its support — only promoted hypotheses carry durable meaning).
+    pending: dict = field(default_factory=dict)
     timeline: list[TimelineEntry] = field(default_factory=list)
     hypotheses: list[FieldHypothesis] = field(default_factory=list)
     field_map: dict[int, FieldHypothesis] = field(default_factory=dict)
@@ -328,17 +343,28 @@ class FormatCluster:
             else:
                 existing.confidence = max(0.0, existing.confidence - 0.02)
         elif has_effect:
-            h = FieldHypothesis(
-                offset=offset,
-                width=max(width, 1),
-                field_type="unknown",
-                confidence=0.3,
-                observations=1,
-                sensitive_ops={entry.mutation_op: 1},
-                controlled_edges=set(entry.new_edges),
-            )
-            self._add_hypothesis(h)
-            touched = h
+            if self.consistency_k < 2:
+                # Gate off (or trivial): today's behavior — one effect
+                # observation promotes on the spot.
+                h = FieldHypothesis(
+                    offset=offset,
+                    width=max(width, 1),
+                    field_type="unknown",
+                    confidence=0.3,
+                    observations=1,
+                    sensitive_ops={entry.mutation_op: 1},
+                    controlled_edges=set(entry.new_edges),
+                )
+                self._add_hypothesis(h)
+                touched = h
+            else:
+                # Cross-seed consistency gate: collect distinct-seed
+                # support first; promotion only at k supporters.
+                touched = self._gate_pending(entry, offset, width)
+        elif self.consistency_k >= 2:
+            # No effect, no active hypothesis: a held-out contradiction
+            # kills any pending span this observation covers.
+            self._gate_kill(entry, offset)
 
         if offset is not None and input_bytes is not None:
             self._track_values(offset, width, input_bytes)
@@ -347,6 +373,43 @@ class FormatCluster:
         if touched is not None and touched.observations >= _MIN_CLASSIFY_OBS:
             self._boost_stride(touched)
             self._classify(touched)
+
+    def _gate_pending(self, entry: TimelineEntry, offset: int, width: int):
+        """Accumulate distinct-seed support for a pending span; at k
+        supporters, promote into a full hypothesis (Larchenko's
+        intersection filter). Returns the promoted hypothesis or None."""
+        span = (offset, max(width, 1))
+        support = self.pending.get(span)
+        if support is None:
+            if len(self.pending) >= MAX_PENDING_SPANS:
+                self.pending.pop(next(iter(self.pending)))  # FIFO bound
+            support = self.pending[span] = set()
+        support.add(entry.input_hash)
+        if len(support) < self.consistency_k:
+            return None
+        h = FieldHypothesis(
+            offset=span[0],
+            width=span[1],
+            field_type="unknown",
+            confidence=0.3,
+            observations=len(support),
+            sensitive_ops={entry.mutation_op: 1},
+            controlled_edges=set(entry.new_edges),
+        )
+        self._add_hypothesis(h)
+        del self.pending[span]
+        return h
+
+    def _gate_kill(self, entry: TimelineEntry, offset: int) -> None:
+        """A no-effect observation from a seed outside a pending span's
+        support is a held-out contradiction: the candidate dies."""
+        for span in [s for s in self.pending if self._span_covers(s, offset)]:
+            if entry.input_hash not in self.pending[span]:
+                del self.pending[span]
+
+    @staticmethod
+    def _span_covers(span: tuple[int, int], offset: int) -> bool:
+        return span[0] <= offset < span[0] + span[1]
 
     def _has_effect(self, entry: TimelineEntry, delta: int) -> bool:
         """Whether *entry*'s coverage delta is field-sensitive evidence."""
@@ -535,11 +598,37 @@ class FormatCluster:
                     f"got {'effect' if actual_effect else 'no effect'} "
                     f"(edges: {entry.coverage_before} → {entry.coverage_after})"
                 )
+                if self.reseg_enabled:
+                    # Favole's trigger: the parser no longer explains its
+                    # own history — drop and re-derive the segmentation
+                    # from that same history (the Timeline is ground truth
+                    # and survives; see _resegment).
+                    self._resegment()
                 return False, desc
 
         self.backtest_passes += 1
         self.format_model_version += 1
         return True, None
+
+    def _resegment(self) -> None:
+        """Drop the current hypotheses and re-derive them from the Timeline.
+
+        Replays every entry through _update_hypotheses with the hypothesis
+        frame cleared (field_map, cover index, pending spans reset). The
+        Timeline is untouched — it is the evidence, not the model.
+        """
+        self.reseg_count += 1
+        self.hypotheses = []
+        self.field_map = {}
+        self.pending = {}
+        self._cover_list = None
+        self._delta_moments = RunningMoments()
+        self._delta_counts = {}
+        for entry in self.timeline:
+            delta = entry.coverage_after - entry.coverage_before
+            self._update_hypotheses(entry, None)
+            self._observe_delta(float(delta))
+        log.info("format_learner: re-segmented cluster %r (%d entries)", self.signature, len(self.timeline))
 
     def _predict_effect(self, entry: TimelineEntry):
         """Predict whether a mutation should affect coverage."""
@@ -792,6 +881,8 @@ class FormatLearner:
         max_formats: int = DEFAULT_MAX_FORMATS,
         sig_len: int = DEFAULT_SIG_LEN,
         promote_threshold: int = DEFAULT_PROMOTE_THRESHOLD,
+        consistency_k: int = 0,
+        reseg_enabled: bool = False,
         rng: RandPool | None = None,
     ):
         self.max_timeline = max_timeline
@@ -799,6 +890,11 @@ class FormatLearner:
         self.max_formats = max_formats
         self.sig_len = sig_len
         self.promote_threshold = promote_threshold
+        # Larchenko's intersection filter, threaded into every cluster this
+        # learner creates (0 = off; see FormatCluster.consistency_k).
+        self.consistency_k = consistency_k
+        # Favole's re-segmentation trigger, threaded the same way.
+        self.reseg_enabled = reseg_enabled
         self._rng = rng or get_default_rand_pool()
         self.clusters: dict[str, FormatCluster] = {}
         # Signature of the most recently recorded transition — used as the
@@ -879,7 +975,12 @@ class FormatLearner:
                 evicted.total_observations,
                 signature,
             )
-        cluster = FormatCluster(signature=signature, z_score_threshold=self.z_score_threshold)
+        cluster = FormatCluster(
+            signature=signature,
+            z_score_threshold=self.z_score_threshold,
+            consistency_k=self.consistency_k,
+            reseg_enabled=self.reseg_enabled,
+        )
         self.clusters[signature] = cluster
         return cluster
 

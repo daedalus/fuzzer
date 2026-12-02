@@ -42,6 +42,7 @@ from fuzzer_tool.core.cost_ledger import seed_exec_us
 from fuzzer_tool.core.edge_density import edges_per_bit
 from fuzzer_tool.core.hashing import key16
 from fuzzer_tool.core.inverse_lottery import inverse_lottery_victims
+from fuzzer_tool.core.mdl_tiebreak import MdlTiebreak
 from fuzzer_tool.core.mutations.custom_mutator import AflHook
 from fuzzer_tool.core.novelty_confirm import stable_split
 from fuzzer_tool.core.operator_registry import REGISTRY
@@ -152,6 +153,12 @@ class PoissonDiskAdmission:
     def _admitted_keys(self) -> set[str]:
         return self._fuzzer._admitted_keys
 
+    def similar_admitted(self, seed_key: str) -> set[str]:
+        """LSH-similar keys among admitted seeds — the near-dup cluster the
+        MDL tie-break evicts from; the same query ``check()`` filters."""
+        admitted = self._admitted_keys()
+        return self._minhash().find_similar(seed_key, min_jaccard=self._min_jaccard) & admitted
+
     def check(self, data: bytes, seed_key: str) -> PoissonAdmissionDecision:
         """Determine whether *seed_key* may be admitted to the corpus.
 
@@ -160,26 +167,18 @@ class PoissonDiskAdmission:
         The find_similar result is filtered against the admitted_keys set so the seed
         does not match itself.
         """
-        admitted = self._admitted_keys()
-        minhash = self._minhash()
-
-        # Step 1: LSH similarity query — returns all seeds sharing ≥1 band.
-        # Filtering against admitted_keys is essential: record_edges already
-        # registered this seed's signature before save_to_corpus is called, so
-        # an unfiltered find_similar would always match the seed against itself.
-        all_similar = minhash.find_similar(seed_key, min_jaccard=self._min_jaccard)
-        similar_neighbors = all_similar & admitted
+        similar_neighbors = self.similar_admitted(seed_key)
         if not similar_neighbors:
             # Disk empty — admit normally and track this seed's LSH occupancy.
             self._fuzzer._admitted_keys.add(seed_key)
-            self._track_occupancy(seed_key, minhash)
+            self._track_occupancy(seed_key, self._minhash())
             return PoissonAdmissionDecision.ADMIT
 
         # Step 2: Similar neighbors exist.  Check rare-edge safety valve:
         # admit if this seed owns any edge not already covered by neighbors.
         if self._has_unique_edges(seed_key, similar_neighbors):
             self._fuzzer._admitted_keys.add(seed_key)
-            self._track_occupancy(seed_key, minhash)
+            self._track_occupancy(seed_key, self._minhash())
             return PoissonAdmissionDecision.ADMIT_NEAR_DUP
 
         # No unique edges and within disk radius of admitted members → reject.
@@ -510,6 +509,13 @@ class CorpusManager:
         # Corpus seed -> content key. Corpus seeds are long-lived bytes with
         # a cached hash, so a hit skips the xxh64 pass over the seed.
         self._key_memo: dict[bytes, str] = {}
+        # Content key -> corpus seed (the _key_memo's reverse), built
+        # lazily for the MDL tie-break's incumbent lookup; None after any
+        # corpus mutation the sites below know about (append updates in
+        # place, every wholesale reset drops it). Hard Rule 57 cache: the
+        # length check in _seeds_by_key() is the revalidation safety net.
+        self._seed_by_key: dict[str, bytes] | None = None
+        self._seed_by_key_len: int = -1
         # Trim execs spent so far; bounded by _TRIM_EXEC_SHARE of fuzz execs.
         self._trim_execs = 0
 
@@ -1480,11 +1486,20 @@ class CorpusManager:
                     # Record that this seed was rejected for redundancy — but
                     # don't remove edges already tracked by record_edges; those
                     # are part of corpus coverage history.  Just skip corpus entry.
-                    return
+                    # MDL tie-break (--mdl-tiebreak): a coverage tie. Before
+                    # rejecting, try the parsimony swap (icecuber's top-3
+                    # rule: fit first, then fewest pieces).
+                    if self._mdl_swap(data, seed_key):
+                        is_near_duplicate = True
+                    else:
+                        return
                 if decision == PoissonAdmissionDecision.ADMIT_NEAR_DUP:
                     is_near_duplicate = True
 
                 f.corpus.append(data)
+                # Reverse key map stays warm across admissions (O(1)).
+                if self._seed_by_key is not None:
+                    self._seed_by_key[seed_key] = data
                 self._entropy_add(data)
             if f.ga:
                 seed_key = self._ga_admit(data)
@@ -1557,6 +1572,80 @@ class CorpusManager:
             # these, so without the increment it never runs.
             f._redundant_admission_count += 1
         return decision
+
+    def _mdl_swap(self, data: bytes, seed_key: str) -> bool:
+        """Parsimony swap for a coverage-tied newcomer (--mdl-tiebreak).
+
+        The Poisson gate just proved the tie: *data*'s edges are all covered
+        by its near-dup cluster. Under the flag, a newcomer that compresses
+        strictly better than a cluster incumbent may take its place, but
+        only when evicting that incumbent loses no edge — the same safety
+        valve the gate applies to the newcomer, applied to the incumbent.
+        Returns True when the caller should admit *data* as a near-dup.
+        """
+        f = self.f
+        if not getattr(f, "_mdl_tiebreak", False):
+            return False
+        gate = getattr(f, "_poisson_admission", None)
+        ppmd = getattr(f, "_ppmd", None)
+        if gate is None or ppmd is None or not getattr(ppmd, "enabled", False):
+            return False
+
+        neighbors = gate.similar_admitted(seed_key)
+        if not neighbors:
+            return False
+
+        edges = f._edge_tracker.seed_edges
+        newcomer_edges = edges.get(seed_key, set())
+
+        tiebreak = MdlTiebreak(ppmd)
+        by_key = self._seeds_by_key()
+        for nk in sorted(neighbors):
+            incumbent = by_key.get(nk)
+            if incumbent is None:
+                continue
+            # Safety valve, incumbent edition: the incumbent must not own
+            # an edge the cluster minus itself (newcomer + other neighbors)
+            # fails to cover — conservative: a sole edge covered by some
+            # seed outside the cluster still blocks the swap.
+            others = set(newcomer_edges)
+            for ok in neighbors:
+                if ok != nk:
+                    others.update(edges.get(ok, ()))
+            if set(edges.get(nk, ())) - others:
+                continue
+            if not tiebreak.prefers(data, incumbent):
+                continue
+            self._evict_incumbent(incumbent, nk)
+            return True
+        return False
+
+    def _seeds_by_key(self) -> dict[str, bytes]:
+        """Content key -> corpus seed map, rebuilt when the corpus length
+        moved since the last build (the safety net; known mutations reset
+        the cache outright)."""
+        if self._seed_by_key is None or self._seed_by_key_len != len(self.f.corpus):
+            self._seed_by_key = {self.seed_key(s): s for s in self.f.corpus}
+            self._seed_by_key_len = len(self.f.corpus)
+        return self._seed_by_key
+
+    def _evict_incumbent(self, incumbent: bytes, key: str) -> None:
+        """Drop one corpus seed: list, meta, file (to pruned/), caches."""
+        f = self.f
+        f.corpus.remove(incumbent)
+        f.seed_meta.pop(incumbent, None)
+        f._admitted_keys.discard(key)
+        _retire_seed_file(f.corpus_dir, key)
+        # Same cache resets _commit_minimize performs, minus the file walk.
+        f._agg_cache_valid = False
+        f._weight_cache = None
+        f._cached_weights = {}
+        f._overlap_density_cache = {}
+        self._seed_by_key = None
+        self.rebuild_entropy()
+        f._pruned_count += 1
+        f._corpus_flux.record_eviction(1)
+        log.info("MDL tie-break: swapped in a better-compressing near-dup for %s", key[:8])
 
     def _ga_admit(self, data: bytes) -> str:
         """Add *data* to the GA population; return the GA seed key used."""
@@ -1754,6 +1843,8 @@ class CorpusManager:
         if data in f.corpus:
             idx = f.corpus.index(data)
             f.corpus[idx] = trimmed
+            # Same-length swap: the length safety net cannot see it.
+            self._seed_by_key = None
             self._entropy_remove(data)
             self._entropy_add(trimmed)
             # Persist the swap. The in-memory replacement alone lost the seed
@@ -2600,6 +2691,7 @@ class CorpusManager:
                     f._cuckoo_recovered.discard(h)
 
         f.corpus = unique
+        self._seed_by_key = None
         if f._edge_tracker is not None:
             # Seeds a cover dropped can never be picked again, so their ledger
             # entries answer for nothing; only keep what the corpus still holds.
@@ -2753,6 +2845,7 @@ class CorpusManager:
         """Drop *to_remove* from corpus/meta/entropy and invalidate weight caches."""
         f = self.f
         f.corpus = [s for s in f.corpus if s not in to_remove]
+        self._seed_by_key = None
         for s in to_remove:
             f.seed_meta.pop(s, None)
             self._entropy_remove(s)

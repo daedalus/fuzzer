@@ -84,6 +84,7 @@ BALLOT_SCHEDULERS = (
     "op_hill_climb",
     "op_pair_cover",
     "op_good_turing",
+    "op_genetic",
     "replicator",
     "round_robin",
     "softmax",

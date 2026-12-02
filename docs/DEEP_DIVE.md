@@ -3058,6 +3058,25 @@ At startup scans rodata/data/relro (same filter as the data-word dictionary, `el
 ### 2-SAT path negation (`core/two_sat.py`)
 `--path-negation` queries with overlapping windows are encoded as CNF over input bits. When all clauses are ≤ 2 literals besides the one `x != original`, they are solved by linear-time 2-SAT (iterative Tarjan) with a case split on that clause: ~40 µs vs 1.4–1.9 ms in z3, not charged to `--smt-round-budget`. Others go to z3 unchanged. `stats()["two_sat_solves"]`.
 
+## ARC-AGI solver ports (2026-12-02)
+
+Survey: `docs/handover/handover_arc_solver_survey_2026-12-02.md` (P1-P6 implemented; P5 ILP sketch and P7 canonicalization stay backlog). All opt-in; defaults unchanged.
+
+### Pre-exec mutant ring (`--mutant-dedup`)
+`core/mutant_dedup.py`. Per-seed LRU (64 parents x 256 rejected outputs, `hash64` keys) of mutants that ran and bought nothing; `_is_repeat` consults it before the exec bloom. Catches different ops yielding identical bytes from one parent — a wasted exec the bloom only confirms after the fact. `_on_boring` notes (parent, mutant) below Metropolis: an accepted walk keeps the mutant in the corpus. Not persisted (a resumed run re-earns its rings). Summary line: `Mutant dedup: N execs skipped` — the skip rate is the whole measurement (AB_PENDING).
+
+### GA over operator plans (`--op-genetic`)
+`core/schedulers/op_genetic.py`, the de Miquel ARC port. Population 64 plans (<= 8 ops each, drawn from the per-input dispatch list), fitness-proportional roulette arming, single-point crossover + point mutation (P=0.2), top-4 elites never replaced. `select_op` pops the armed plan's ops; exhaustion retires the plan (windowed mean realized reward, unit_reward-clamped), evolves two children into the two worst non-elite slots, re-arms. On-policy `record` (gated to its own rounds by the fan-out); a dispatch sharing no op with any plan arms a fresh plan (termination). Elo-only (absent from `_FALLBACK_PRECEDENCE`, like the other op_* arms). Not persisted.
+
+### MDL parsimony tie-break (`--mdl-tiebreak`)
+`core/mdl_tiebreak.py` + `CorpusManager._mdl_swap`. On a Poisson-gate REJECT (coverage tie: the newcomer's edges are all covered by its cluster), a strictly-better-compressing newcomer (PPMD ratio, `--corpus-ppmd`) swaps the incumbent out — but only when evicting it loses no edge (the gate's safety valve, incumbent edition: its edges must be covered by the newcomer + the rest of the cluster). Eviction is a full `_retire_seed_file` to `pruned/` plus the same cache resets `_commit_minimize` performs; a bounded reverse key map (`_seeds_by_key`, length revalidation + resets at the four known mutation sites) backs the incumbent lookup. Inert without `--corpus-ppmd` (loud warning).
+
+### Learner consistency gate + re-segmentation (`--format-consistency-k K`, `--format-reseg`)
+`analyzer_format_learner.py`. **Gate** (Larchenko's intersection filter): a field hypothesis is promoted from pending only after K distinct seeds (by input hash) of the same FormatCluster observed an effect at that span; a held-out no-effect observation from a non-supporter kills the pending span. Pending bounded at 1024 spans (FIFO), not persisted. **Re-segmentation** (Favole's parser co-evolution trigger): a failing backtest under the flag drops the hypotheses and replays the surviving Timeline through `_update_hypotheses` with the frame cleared — the Timeline is ground truth, never dropped. Both default off; `consistency_k=0` keeps today's one-observation promotion.
+
+### Hard Rule 64 models
+`tools/tla/{MutantRing,OpGenetic,MdlSwap,FormatGate}.tla` + `.cfg` (hand-written, the CovRetry.tla precedent — pure-Python state, no C frontend). Invariants: MutantRing `AnswerSound/RingBound/ParentBound` (query answers backed by the queried parent's live ring; Hard Rule 54 bounds); OpGenetic `PopBounded/FitDomain/GenBound/ArmSuffix` (population size, plan validity, armed-queue suffix); MdlSwap `NoEdgeLost/OnlyBetter/StableDecision` (the swap's two guards: frozen pre-swap coverage survives — `had` witness — and strictly-better compression — `choseBetter` witness); FormatGate `PromNeedsK/KillClears/ResegBound` (promotion needs K distinct supporters, the kill empties pending — `justKilled` witness — and re-segmentation is capped). One mutated spec per model must fail its named invariant; `tests/test_arc_ports_tla_models.py` also replays each property against the real code.
+
 ## Formal model (TLA+)
 
 `tools/tla_extract.py` compiles a marked class to TLA+ and checks it with TLC. It checks how the code behaves under every I/O outcome and call order, not the fuzz target.

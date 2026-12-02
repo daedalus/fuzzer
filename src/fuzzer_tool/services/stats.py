@@ -981,6 +981,9 @@ class StatsReporter:
         gaveup = getattr(f, "_dedup_gaveup", 0)
         if hits or gaveup:
             print(f"  Exec dedup:        {hits} re-rolls, {gaveup} gave up")
+        ring_hits = getattr(f, "_mutant_dedup_hits", 0)
+        if ring_hits:
+            print(f"  Mutant dedup:      {ring_hits} execs skipped")
         folded = getattr(f, "_orbit_folded", 0)
         if folded:
             print(f"  Orbit dedup:       {folded} folded repeats (upper bound on drops)")

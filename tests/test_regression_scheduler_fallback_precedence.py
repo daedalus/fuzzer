@@ -177,6 +177,7 @@ class _FakeFuzzer:
         "op_hill_climb": ("_use_op_hill_climb", "_op_hill_climb"),
         "op_pair_cover": ("_use_op_pair_cover", "_op_pair_cover"),
         "op_good_turing": ("_use_op_good_turing", "_op_good_turing"),
+        "op_genetic": ("_use_op_genetic", "_op_genetic"),
         "corral": ("_use_corral", "_corral"),
         "tsallis": ("_use_tsallis", "_tsallis"),
         "kalman_ts": ("_use_kalman_ts", "_kalman_ts"),

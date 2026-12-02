@@ -1130,7 +1130,10 @@ def cmd_fuzz(args):
         trace_crashes=args.trace,
         run_mode=RunMode.LITE if getattr(args, "lightweight", False) else RunMode.FULL,
         learn_format=getattr(args, "learn_format", False),
+        format_consistency_k=getattr(args, "format_consistency_k", 0),
+        format_reseg=getattr(args, "format_reseg", False),
         corpus_ppmd=getattr(args, "corpus_ppmd", False),
+        mdl_tiebreak=getattr(args, "mdl_tiebreak", False),
         corpus_quasiperiodicity=getattr(args, "corpus_quasiperiodicity", False),
         inprocess=args.inprocess,
         inprocess_direct=args.inprocess_direct,
@@ -1389,6 +1392,7 @@ def cmd_fuzz(args):
         op_hill_climb=getattr(args, "op_hill_climb", False),
         op_pair_cover=getattr(args, "op_pair_cover", False),
         op_good_turing=getattr(args, "op_good_turing", False),
+        op_genetic=getattr(args, "op_genetic", False),
         strata=getattr(args, "strata", False),
         shaped_reward=getattr(args, "shaped_reward", False),
         shaped_reward_floor=getattr(args, "shaped_reward_floor", 0.0),
@@ -1558,6 +1562,7 @@ def cmd_fuzz(args):
         quiet_stats=getattr(args, "profile_hotpath", False),
         no_save_state=getattr(args, "no_save_state", False),
         dedup_execs=not getattr(args, "no_dedup_execs", False),
+        mutant_dedup=getattr(args, "mutant_dedup", False),
         seed_calibration=not getattr(args, "no_calibration", False),
         exec_dedup_backend=getattr(args, "exec_dedup_backend", "bloom"),
         orbit_dedup=_parse_orbit_arg(getattr(args, "orbit_dedup", None)),
@@ -3889,6 +3894,7 @@ _HAIL_MARY_FLAGS = (
     "seed_uniform_scheduler",
     "seed_drr_scheduler",
     "cuckoo_seed_filter",
+    "mutant_dedup",
     "swap_walk",
     "seed_mlfq_scheduler",
     "seed_stride_scheduler",
@@ -3953,6 +3959,7 @@ _HAIL_MARY_FLAGS = (
     "op_stride",
     "op_p2c",
     "op_good_turing",
+    "op_genetic",
     "strata",
     "pll",
     "recurrence",
@@ -7045,6 +7052,15 @@ def _build_parser() -> _Parsers:
         "core/schedulers/op_good_turing.py).",
     )
     fuzz_parser.add_argument(
+        "--op-genetic",
+        action="store_true",
+        default=False,
+        help="Genetic operator arm: evolves short operator plans (population 64, top-4 "
+        "elites, single-point crossover + point mutation; fitness = the plan's mean "
+        "realized reward) instead of single ops (experimental, Elo-only -- see "
+        "core/schedulers/op_genetic.py).",
+    )
+    fuzz_parser.add_argument(
         "--seed-residual",
         action="store_true",
         default=False,
@@ -7663,6 +7679,16 @@ def _build_parser() -> _Parsers:
         help="Do not filter already-executed mutants through the exec bloom filter",
     )
     fuzz_parser.add_argument(
+        "--mutant-dedup",
+        action="store_true",
+        help=(
+            "Per-seed ring of rejected mutant outputs: skip an execution when "
+            "the exact same bytes were already produced from the same seed "
+            "and bought no coverage (pre-exec dedup; core/mutant_dedup.py). "
+            "Independent of --no-dedup-execs. Off by default."
+        ),
+    )
+    fuzz_parser.add_argument(
         "--orbit-dedup",
         metavar="SPEC",
         default=None,
@@ -7794,9 +7820,42 @@ def _build_parser() -> _Parsers:
         help="Enable format structure learner (schema-harness methodology)",
     )
     fuzz_parser.add_argument(
+        "--format-consistency-k",
+        type=int,
+        default=0,
+        metavar="K",
+        help=(
+            "With --learn-format: a field hypothesis is promoted only after "
+            "support from K distinct seeds of the same format cluster, and one "
+            "held-out contradiction kills the pending candidate (Larchenko's "
+            "intersection filter; core/analyzers/analyzer_format_learner.py). "
+            "0 = off (one observation promotes, as before)."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--format-reseg",
+        action="store_true",
+        help=(
+            "With --learn-format: a failing backtest drops and re-derives the "
+            "cluster's field segmentation from its surviving Timeline "
+            "(Favole's parser/program co-evolution trigger). Off by default."
+        ),
+    )
+    fuzz_parser.add_argument(
         "--corpus-ppmd",
         action="store_true",
         help="Enable PPMD-based corpus compression for seed novelty scoring",
+    )
+    fuzz_parser.add_argument(
+        "--mdl-tiebreak",
+        action="store_true",
+        help=(
+            "MDL parsimony tie-break for coverage-tied admissions: when a "
+            "near-duplicate newcomer compresses strictly better (PPMD) than "
+            "the incumbent it duplicates and no edge can be lost, swap the "
+            "two. Needs --corpus-ppmd and --poisson-disk-admission. Off by "
+            "default (core/mdl_tiebreak.py)."
+        ),
     )
     fuzz_parser.add_argument(
         "--corpus-quasiperiodicity",
