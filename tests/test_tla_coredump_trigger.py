@@ -44,7 +44,11 @@ def test_trigger_model_holds(tmp_path):
     ("name", "old", "new", "invariant"),
     [
         # the dump hangs off the mutation path only: seed replay / calibration crashes dropped
-        ("dump_in_one_path", "        if self._novel and self._enabled:\n            self._dump()\n", "", "NoCrashWithoutAttempt"),
+        ("dump_in_one_path", "        if self._novel and self._enabled:\n            if self._armed:\n                self._dump()\n            else:\n                self._queued = True\n", "", "NoCrashWithoutAttempt"),
+        # a run that ends mid-calibration drops its queued crashes without a word
+        ("drop_silently", "        self._ended = True\n        self._drop_deferred()\n", "        self._ended = True\n", "NoLostDeferred"),
+        # arming forgets the queue instead of dumping it
+        ("arm_forgets_queue", "            self._novel = True\n            self._dump()\n", "            self._novel = True\n", "NoCrashWithoutAttempt"),
         # a clean exit with empty stderr returns without a word (found by TLC)
         ("silent_clean_exit", "        else:  # timeout, exec failure or a clean exit (stderr may be empty: still say why)\n            self._told = True\n", "        elif self._choice():\n            self._told = True\n", "NoSilentSkip"),
         # --save-core ignored

@@ -669,6 +669,34 @@ class TestShmCoverage:
         finally:
             cov.cleanup()
 
+    def test_regression_resize_alloc_failure_keeps_table(self, monkeypatch):
+        """A failed resize allocation keeps the current table and says False
+        (it raised into run() and ended the campaign); control: a real resize."""
+        from fuzzer_tool.adapters import shm as shm_mod
+
+        cov = ShmCoverage(size=8)
+        try:
+            cov.record_edge(7)
+            losses = []
+            cov.on_table_loss = lambda *tags: losses.append(tags)
+            before = (cov.shm_id, cov.size)
+
+            def no_segment(size, what=""):
+                raise OSError("shmget resize failed: No space left on device")
+
+            monkeypatch.setattr(shm_mod, "_alloc_segment", no_segment)
+            assert cov.resize(16) is False
+            assert (cov.shm_id, cov.size) == before
+            assert cov.get_edge_ids() == {7}
+            assert losses == []  # nothing was lost: no table-loss notice
+
+            monkeypatch.undo()
+            assert cov.resize(16) is True
+            assert cov.size > before[1]
+            assert len(losses) == 1
+        finally:
+            cov.cleanup()
+
     # ── SHM_METADATA_SIZE constant ──────────────────────────────────────
 
     def test_shm_metadata_size_constant(self):

@@ -1269,7 +1269,8 @@ class StatsReporter:
         print(
             f"\n[*] Collision risk {collision_risk:.0f}% — resizing bitmap {current:,} → {new_size:,} bytes"
         )
-        f.shm_cov.resize(new_size)
+        if not f.shm_cov.resize(new_size):
+            return ""
         f.map_size = new_size
         f._edge_tracker.on_resize(new_size)
         os.environ["__AFL_SHM_ID"] = f.shm_cov.env_id

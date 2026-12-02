@@ -7436,6 +7436,15 @@ class Fuzzer:
         for data, crash_file in queued:
             self._dump_crash_core(data, crash_file)
 
+    def _drop_deferred_cores(self) -> None:
+        """The run ended before arming (Ctrl-C or an error mid-calibration): say
+        why each queued crash has no core. No target runs during shutdown."""
+        queued, self._deferred_cores = self._deferred_cores, []
+        for _data, crash_file in queued:
+            print(
+                f"[!coredump] no core for {crash_file}.bin: run ended before core dumps were armed"
+            )
+
     def _prune_crash_data(self) -> None:
         """Trim crash structures when they exceed MAX_CRASH_SIGS.
 
@@ -9797,7 +9806,8 @@ class Fuzzer:
                 f"(stall-triggered, n={len(self._edge_tracker._global_edge_hits)}, "
                 f"dropped={dropped:,})"
             )
-            self.shm_cov.resize(new_size)
+            if not self.shm_cov.resize(new_size):
+                return
             self.map_size = new_size
             # on_resize() sets map_size and clears only what a resize
             # actually invalidates — nothing, on the SHM path, since
@@ -9866,7 +9876,8 @@ class Fuzzer:
             f"[*] Resizing SHM {self.shm_cov.size:,} → {new_size:,} entries "
             f"(drop-triggered, dropped={dropped:,})"
         )
-        self.shm_cov.resize(new_size)
+        if not self.shm_cov.resize(new_size):
+            return
         self.map_size = new_size
         self._edge_tracker.on_resize(new_size)
         self.shm_cov.reset_dropped_edges()
@@ -11812,6 +11823,7 @@ class Fuzzer:
             log.exception("Fuzzing aborted by unexpected error — persisting state before exit")
             self._aborted_by_error = True
 
+        self._drop_deferred_cores()
         # Final coverage snapshot for temporal analysis
         self._snapshot_coverage()
         self._dump_stats()

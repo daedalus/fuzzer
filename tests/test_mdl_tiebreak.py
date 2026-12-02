@@ -50,7 +50,9 @@ ATTRS = dict(
 
 def _fuzzer(tmp_path: Path, **over):
     """Mock fuzzer with a real corpus_dir and a real Poisson gate."""
-    attrs = {**ATTRS, **over}
+    # Fresh containers per fuzzer: shared ATTRS sets/lists leaked keys between tests.
+    fresh = {k: v.copy() if isinstance(v, set | list | dict) else v for k, v in ATTRS.items()}
+    attrs = {**fresh, **over}
     f = MagicMock()
     f.corpus_dir = tmp_path / "corpus"
     f.corpus_dir.mkdir(parents=True, exist_ok=True)
@@ -206,9 +208,8 @@ class TestMdlSwap:
 class TestSaveToCorpusGate:
     """The reject branch consults _mdl_swap end to end."""
 
-    def test_reject_branch_admits_on_swap(self, tmp_path):
-        """save_to_corpus's REJECT path: a winning swap admits the newcomer
-        as a near-duplicate instead of returning early."""
+    def _gate_fuzzer(self, tmp_path):
+        """A fuzzer whose save_to_corpus REJECT path reaches a winning swap."""
         from fuzzer_tool.core.analyzers.analyzer_corpus_compression import CorpusCompressor
 
         key = real_seed_key(NOISY)
@@ -240,9 +241,23 @@ class TestSaveToCorpusGate:
         f._max_len_floor = 1
         f.seed_moments = None
         _seed_file(f, NOISY, key)
-        newcomer = b"B" * 512  # flat: compresses better than NOISY
+        return f, newcomer
+
+    def test_reject_branch_admits_on_swap(self, tmp_path):
+        """save_to_corpus's REJECT path: a winning swap admits the newcomer
+        as a near-duplicate instead of returning early."""
+        f, newcomer = self._gate_fuzzer(tmp_path)
 
         cm = CorpusManager(f)
         cm.save_to_corpus(newcomer, parent=None)  # returns None by contract
         assert newcomer in f.corpus
         assert NOISY not in f.corpus
+
+    def test_regression_swapped_newcomer_admitted(self, tmp_path):
+        """A swapped-in newcomer joins _admitted_keys: later similar_admitted()
+        calls see it as the cluster member (it was invisible, so the cluster
+        shrank after every swap)."""
+        f, newcomer = self._gate_fuzzer(tmp_path)
+
+        CorpusManager(f).save_to_corpus(newcomer, parent=None)
+        assert f._admitted_keys == {real_seed_key(newcomer)}
