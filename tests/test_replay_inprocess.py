@@ -381,6 +381,14 @@ class TestReplayDir:
         assert self._run(monkeypatch, self._dir(tmp_path, {**artifacts, **inputs})) == 1
         assert self.seen == list(inputs.values())
 
+    def test_regression_skips_core_dumps(self, monkeypatch, tmp_path, scripted, capsys):
+        # --save-core writes <stem>.core and <stem>.core_extracted.bin; verify skips both.
+        cores = {"crash_x.core": CRASH, "crash_x.core_extracted.bin": CRASH}
+        inputs = {"crash_x.bin": BENIGN}
+        assert self._run(monkeypatch, self._dir(tmp_path, {**cores, **inputs})) == 1
+        assert self.seen == list(inputs.values())
+        assert f"0/{len(inputs)} files reproduced" in capsys.readouterr().out
+
     def test_regression_unreadable_continues(self, monkeypatch, tmp_path, scripted, capsys):
         # A file gone after the scan is reported; the rest still replay.
         d = self._dir(tmp_path, {"a.bin": BENIGN, "b.bin": CRASH, "gone.bin": BENIGN})
