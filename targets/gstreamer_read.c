@@ -59,6 +59,62 @@ static const char *kFallback[] = { "qtdemux", "matroskademux", "wavparse",
 #define FUZZ_GST_MAX_PARSERS 16u
 #define FUZZ_GST_MAX_SINKS 64u
 
+/* IJON variant (-DFUZZ_IJON, gstreamer_read_<ver>_ijon.so). These change
+ * coverage with or without --ijon, so default builds leave them out:
+ *   demuxer  IJON_STATE(hash(element)) over push/drain/EOS: the same parser
+ *            edge behind qtdemux and matroskademux is two edges
+ *   stream   IJON_SET per (demuxer, pad caps name): H.264 out of AVI is new
+ *            even after qtdemux exposed H.264
+ *   tracks   IJON_MAX per demuxer: pads exposed (3 tracks walk 1 track's edges)
+ *   buffers  IJON_MAX per demuxer: buffers reaching drop sinks (how far the
+ *            demuxer got); both counts capped, no reward for bloat
+ * Abandoned exec: the shim's run reset zeroes the state, counters reset at
+ * the next IJON_BEGIN. Compiled out without the shim. */
+#define IJON_SALT_DEMUX  0x444d5558u   /* "DMUX" */
+#define IJON_SALT_CAPS   0x43415053u   /* "CAPS" */
+#define IJON_SALT_TRACKS 0x54524b53u   /* "TRKS" */
+#define IJON_SALT_BUFS   0x42554653u   /* "BUFS" */
+#define FUZZ_GST_IJON_CAP 256u
+
+#if defined(FUZZ_IJON) && defined(__AFL_EDGE) && __AFL_EDGE
+static uint32_t g_ijon_demux;            /* hash(demuxer name), this exec */
+static unsigned g_ijon_tracks, g_ijon_bufs;
+
+__AFL_NO_COV static uint32_t fuzz_ijon_begin(const char *elem) {
+    g_ijon_demux = ijon_hashstr(IJON_SALT_DEMUX, (char *)elem);
+    g_ijon_tracks = 0;
+    g_ijon_bufs = 0;
+    ijon_xor_state(g_ijon_demux);
+    return g_ijon_demux;
+}
+
+__AFL_NO_COV static void fuzz_ijon_count(uint32_t salt, unsigned *n) {
+    if (*n < FUZZ_GST_IJON_CAP) ++*n;
+    ijon_max(ijon_hashint(salt, g_ijon_demux), *n);
+}
+
+__AFL_NO_COV static void fuzz_ijon_pad(GstPad *pad) {
+    fuzz_ijon_count(IJON_SALT_TRACKS, &g_ijon_tracks);
+    GstCaps *caps = gst_pad_get_current_caps(pad);
+    if (!caps) return;
+
+    if (!gst_caps_is_any(caps)) {
+        const char *name = gst_structure_get_name(gst_caps_get_structure(caps, 0));
+        ijon_map_set(ijon_hashstr(ijon_hashint(IJON_SALT_CAPS, g_ijon_demux), (char *)name));
+    }
+    gst_caps_unref(caps);
+}
+#define FUZZ_IJON_BEGIN(elem) fuzz_ijon_begin(elem)
+#define FUZZ_IJON_END(st) ijon_xor_state(st)
+#define FUZZ_IJON_PAD(pad) fuzz_ijon_pad(pad)
+#define FUZZ_IJON_BUF() fuzz_ijon_count(IJON_SALT_BUFS, &g_ijon_bufs)
+#else
+#define FUZZ_IJON_BEGIN(elem) ((void)(elem), 0u)
+#define FUZZ_IJON_END(st) ((void)(st))
+#define FUZZ_IJON_PAD(pad) ((void)(pad))
+#define FUZZ_IJON_BUF() ((void)0)
+#endif
+
 static int g_inited;
 static GList *g_parsers;    /* parser + decoder factories, best rank first; built once */
 
@@ -92,6 +148,7 @@ static gboolean keep_running(const gchar *domain, GLogLevelFlags level,
 static GstFlowReturn drop_chain(GstPad *pad, GstObject *parent, GstBuffer *buf) {
     (void)pad; (void)parent;
     __afl_map_edge(0x3300);
+    FUZZ_IJON_BUF();
     gst_buffer_unref(buf);
     return GST_FLOW_OK;
 }
@@ -153,6 +210,7 @@ static GstPad *parser_sink(GstPad *pad) {
 static void on_pad_added(GstElement *el, GstPad *pad, gpointer data) {
     (void)el; (void)data;
     __afl_map_edge(0x3320);
+    FUZZ_IJON_PAD(pad);
 
     GstPad *psink = parser_sink(pad);
     if (psink) {
@@ -287,6 +345,9 @@ int fuzz_gstreamer(const unsigned char *buf, size_t size) {
         return 0;
     }
 
+    /* No early return below: the state is xored back after EOS. */
+    uint32_t ijon_state = FUZZ_IJON_BEGIN(elem);
+
     /* Static src pad: link it now, or the first push returns NOT_LINKED. */
     GstPad *ssrc = gst_element_get_static_pad(demux, "src");
     if (ssrc) {
@@ -330,6 +391,7 @@ int fuzz_gstreamer(const unsigned char *buf, size_t size) {
     for (unsigned i = 0; i < FUZZ_GST_DRAIN && fr == GST_FLOW_OK; i++)
         fr = gst_pad_push(src, gst_buffer_new());
     gst_pad_push_event(src, gst_event_new_eos());
+    FUZZ_IJON_END(ijon_state);
 
     gst_element_set_state(demux, GST_STATE_NULL);
     gst_object_unref(dsink);
