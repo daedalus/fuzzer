@@ -67,8 +67,8 @@ def test_model_invariants_hold(model):
 _MUTANTS = {
     # the ring keyed by output alone: another parent's rejection answers
     "MutantRing": (
-        "AnswerSound == ~fresh \/ ~lastA \/ (lastQ[2] \\in ring[lastQ[1]])",
-        "AnswerSound == ~fresh \/ ~lastA \/ (lastQ[2] \\in ring[3 - lastQ[1]])",
+        "AnswerSound == ~fresh \\/ ~lastA \\/ (lastQ[2] \\in ring[lastQ[1]])",
+        "AnswerSound == ~fresh \\/ ~lastA \\/ (lastQ[2] \\in ring[3 - lastQ[1]])",
         "AnswerSound",
     ),
     # elite not preserved: evolution may replace the top slot

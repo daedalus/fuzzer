@@ -185,38 +185,38 @@ def _boring_round(f, data, mutant):
 
 class TestBoringRoundNotes:
     def test_boring_round_feeds_the_ring(self):
-        with tempfile.TemporaryDirectory(prefix="mutant_dedup_") as tmp:
-            with (
-                patch("os.path.isfile", return_value=True),
-                patch("os.access", return_value=True),
-            ):
-                f = Fuzzer(
-                    target="/bin/true",
-                    corpus_dir=str(Path(tmp) / "corpus"),
-                    crashes_dir=str(Path(tmp) / "crashes"),
-                    max_len=256,
-                    timeout=1,
-                    mutations_per_input=2,
-                    mutant_dedup=True,
-                )
+        with (
+            tempfile.TemporaryDirectory(prefix="mutant_dedup_") as tmp,
+            patch("os.path.isfile", return_value=True),
+            patch("os.access", return_value=True),
+        ):
+            f = Fuzzer(
+                target="/bin/true",
+                corpus_dir=str(Path(tmp) / "corpus"),
+                crashes_dir=str(Path(tmp) / "crashes"),
+                max_len=256,
+                timeout=1,
+                mutations_per_input=2,
+                mutant_dedup=True,
+            )
         data = f.corpus[0]
         assert _boring_round(f, data, b"REJECTED") is False
         assert f._mutant_dedup.is_repeat(data, b"REJECTED")
 
     def test_ring_disabled_by_default(self):
-        with tempfile.TemporaryDirectory(prefix="mutant_dedup_") as tmp:
-            with (
-                patch("os.path.isfile", return_value=True),
-                patch("os.access", return_value=True),
-            ):
-                f = Fuzzer(
-                    target="/bin/true",
-                    corpus_dir=str(Path(tmp) / "corpus"),
-                    crashes_dir=str(Path(tmp) / "crashes"),
-                    max_len=256,
-                    timeout=1,
-                    mutations_per_input=2,
-                )
+        with (
+            tempfile.TemporaryDirectory(prefix="mutant_dedup_") as tmp,
+            patch("os.path.isfile", return_value=True),
+            patch("os.access", return_value=True),
+        ):
+            f = Fuzzer(
+                target="/bin/true",
+                corpus_dir=str(Path(tmp) / "corpus"),
+                crashes_dir=str(Path(tmp) / "crashes"),
+                max_len=256,
+                timeout=1,
+                mutations_per_input=2,
+            )
         data = f.corpus[0]
         assert _boring_round(f, data, b"REJECTED") is False
         assert f._mutant_dedup is None
