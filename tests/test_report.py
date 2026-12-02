@@ -258,6 +258,31 @@ class TestReportSections:
             report = generate_report(f, td, td)
         assert "Good-Turing" not in report
 
+    def test_coverage_posterior_absent_on_plain_mock(self):
+        """A MagicMock fuzzer answers ``_coverage_posterior`` with another
+        Mock, so verdict() returns a Mock -- the section must degrade to
+        absent, not render a Mock (same discipline as the Kuramoto block)."""
+        f = _make_mock_fuzzer()
+        with tempfile.TemporaryDirectory() as td:
+            report = generate_report(f, td, td)
+        assert "Coverage Posterior" not in report
+
+    def test_coverage_posterior_present_with_data(self):
+        from fuzzer_tool.core.analyzers.analyzer_coverage_posterior import CoveragePosteriorMonitor
+
+        f = _make_mock_fuzzer()
+        m = CoveragePosteriorMonitor(min_pairs=1)
+        # Deterministic stream: forecast 0.8, 16 of 20 intervals discover.
+        m.tick({"discovery_probability": 0.8, "n": 100, "m": 12, "saturation": 0.8}, True)
+        for o in [True] * 16 + [False] * 4:
+            m.tick({"discovery_probability": 0.8, "n": 100, "m": 12, "saturation": 0.8}, o)
+        f._coverage_posterior = m
+        with tempfile.TemporaryDirectory() as td:
+            report = generate_report(f, td, td)
+        assert "Coverage Posterior Calibration" in report
+        assert "Out-of-model mass" in report
+        assert "20.0%" in report  # 1 - saturation 0.8
+
 
 class TestReportBranchCoverage:
     def test_coverage_growth_timeline(self):

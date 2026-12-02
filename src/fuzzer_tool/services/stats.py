@@ -1357,6 +1357,35 @@ class StatsReporter:
         parts = ", ".join(f"{c.name}(q={c.adjusted:.3f})" for c in rejected)
         return f" | disp-corrected: {parts}"
 
+    def _print_stats_cov_posterior_str(self, f) -> str:
+        """Coverage-posterior calibration alarm (Chao2 forecast vs realized).
+
+        Renders the verdict the stats tick stashed in ``f._last_cov_post``
+        (same stash pattern as ``_last_dispersion_corrections``): a rare-alarm
+        readout, silent while calibrated or while pairs are still
+        accumulating -- see core/analyzers/analyzer_coverage_posterior.py.
+        Read-only; nothing schedules on it.
+        """
+        cal = getattr(f, "_last_cov_post", None)
+        # Type-check rather than None-check, same reason
+        # _print_stats_garch_str does: print_stats runs against whatever is
+        # on the fuzzer, and an unconfigured test stand-in answers every
+        # attribute with another Mock rather than raising.
+        if not isinstance(cal, dict) or cal.get("miscalibrated") is not True:
+            return ""
+        ece = cal.get("ece")
+        if not self._is_number(ece):
+            return ""
+        s = f" | cov-post: ece={ece:.3f}"
+        bss = cal.get("bss")
+        if self._is_number(bss):
+            s += f" bss={bss:+.3f}"
+        oom = cal.get("out_of_model")
+        if self._is_number(oom):
+            s += f" oom={oom:.1%}"
+        s += f" [MISCAL: {cal.get('verdict', '?')}]"
+        return s
+
     def _print_stats_seed_energy_gini_str(self, f) -> str:
         """Gini coefficient of ``fuzz_count`` across the live corpus.
 
@@ -2121,6 +2150,7 @@ class StatsReporter:
             self._print_stats_dr_str(f)
             + self._print_stats_garch_str(f)
             + self._print_stats_dispersion_corrections_str(f)
+            + self._print_stats_cov_posterior_str(f)
             + self._print_stats_continuum_str(f)
             + self._print_stats_kuramoto_sync_str(f)
             + self._print_stats_seed_energy_gini_str(f)

@@ -275,6 +275,41 @@ class TestAdversarial:
         assert v["pairs"] == 1  # 1 -> True scored the 0.5 forecast
 
 
+class TestWiredIn:
+    """The monitor existing is not the same as the main loop calling it
+    (``tests/test_regression_resize_on_drops.py``'s TestItIsActuallyWiredIn
+    pattern): the tick must be inside Fuzzer.run's stats-interval block,
+    pinned next to the discovery_uniformity line whose delta it scores."""
+
+    def test_stats_interval_block_calls_tick(self):
+        import inspect
+
+        from fuzzer_tool.services.fuzzer import Fuzzer
+
+        src = inspect.getsource(Fuzzer.run)
+        assert "_coverage_posterior.tick(" in src, (
+            "CoveragePosteriorMonitor is constructed but never fed from the "
+            "main loop; the calibration would stay empty forever"
+        )
+
+    def test_tick_pinned_next_to_discovery_uniformity(self):
+        """Pinned to the discovery_uniformity update so a refactor cannot
+        quietly orphan the tick into a branch that never executes."""
+        import inspect
+
+        from fuzzer_tool.services.fuzzer import Fuzzer
+
+        lines = inspect.getsource(Fuzzer.run).splitlines()
+        du = next(i for i, ln in enumerate(lines) if "_discovery_uniformity.update(" in ln)
+        # 20 lines covers the intervening comment block explaining the
+        # read-only discipline; anything further counts as drift.
+        window = "\n".join(lines[du : du + 20])
+        assert "_coverage_posterior.tick(" in window, (
+            "the coverage-posterior tick drifted away from the "
+            "stats-interval block that computes its delta"
+        )
+
+
 class TestStatusLinePrinter:
     def _reporter(self, f):
         from fuzzer_tool.services.stats import StatsReporter

@@ -58,6 +58,11 @@ assumptions. A fourth, `kuramoto_sync`
 reuses `CriticalSlowingDown` unmodified against the Kuramoto order
 parameter instead of the discovery rate -- see
 docs/handover/handover_kuramoto_sync_monitor_2026-09-21.md.
+A fifth, `coverage_posterior`
+(core.analyzers.analyzer_coverage_posterior.CoveragePosteriorMonitor), is
+the reliability calibration of the Chao2 discovery-probability forecast
+(AlexNot-style posterior + out-of-model share) -- see
+docs/handover/handover_coverage_posterior_2026-12-02.md.
 construction site to migrate. See
 docs/handover/handover_analyzer_registry_2026-09-07.md for the full
 per-component history and verification notes.
@@ -357,6 +362,24 @@ REGISTRY.register(
         name="discovery_uniformity",
         category="regime_detection",
         activate=_activate_discovery_uniformity,
+    )
+)
+
+
+def _activate_coverage_posterior(f: FuzzerLike) -> None:
+    from fuzzer_tool.core.analyzers.analyzer_coverage_posterior import CoveragePosteriorMonitor
+
+    f._coverage_posterior = CoveragePosteriorMonitor()
+    # Latest verdict for the status line, populated by the stats tick
+    # (same stash pattern as _last_dispersion_corrections).
+    f._last_cov_post = None
+
+
+REGISTRY.register(
+    AnalyzerSpec(
+        name="coverage_posterior",
+        category="coverage",
+        activate=_activate_coverage_posterior,
     )
 )
 

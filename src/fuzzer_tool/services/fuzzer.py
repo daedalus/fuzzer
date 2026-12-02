@@ -11551,6 +11551,24 @@ class Fuzzer:
                             verdict["p"],
                             verdict["n"],
                         )
+                    # Coverage-posterior calibration (core/analyzers/
+                    # analyzer_coverage_posterior.py): score last tick's
+                    # Chao2 discovery-probability forecast against this
+                    # tick's realized discovery, and stash the verdict for
+                    # the status line / final report. Read-only -- nothing
+                    # schedules on it, same discipline as the dispersion
+                    # corrections below.
+                    gt = self._edge_tracker.good_turing_estimate()
+                    self._coverage_posterior.tick(gt, delta > 0)
+                    self._last_cov_post = self._coverage_posterior.verdict()
+                    if self._last_cov_post["miscalibrated"]:
+                        log.info(
+                            "Coverage forecast %s: ece=%.3f bss=%s pairs=%d",
+                            self._last_cov_post["verdict"],
+                            self._last_cov_post["ece"],
+                            self._last_cov_post["bss"],
+                            self._last_cov_post["pairs"],
+                        )
                     # Multiple-testing correction across the tests that run
                     # on this same `delta` series: structure_function's and
                     # discovery_uniformity's dispersion tests are the same

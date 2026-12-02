@@ -143,6 +143,7 @@ def generate_report(fuzzer, corpus_dir: str, crashes_dir: str) -> str:
     sections.append(_configuration(fuzzer))
     sections.append(_runtime_performance(fuzzer))
     sections.append(_good_turing(fuzzer))
+    sections.append(_coverage_posterior(fuzzer))
     sections.append(_zipf_tail(fuzzer))
     sections.append(_coverage_analysis(fuzzer))
     sections.append(_mutation_effectiveness(fuzzer))
@@ -1187,6 +1188,53 @@ def _crash_analysis(f, crashes_dir) -> str:
     for c in sorted(crashes, key=lambda x: x.name)[:5]:
         lines.append(f"    {c.name} ({_human_size(c.stat().st_size)})")
 
+    return "\n".join(lines)
+
+
+def _coverage_posterior(f) -> str:
+    """Reliability diagram of the Chao2 discovery forecast + out-of-model mass.
+
+    AlexNot-style port (see analyzer_coverage_posterior.py): the
+    discovery-probability oracle ``good_turing_estimate()`` already
+    publishes is scored against realized discovery (Brier, Brier skill
+    vs the base rate, ECE over 10% bins), and the out-of-model share
+    (1 - saturation) is surfaced next to it as the probability mass of
+    the estimated edge universe no seed reaches.
+    """
+    monitor = getattr(f, "_coverage_posterior", None)
+    verdict_fn = getattr(monitor, "verdict", None)
+    # Type-check rather than None-check, same discipline as the Kuramoto
+    # report block: a stand-in that answers every attribute (MagicMock in
+    # test_report.py) must degrade to "no section", not render a Mock.
+    if not callable(verdict_fn):
+        return ""
+    v = verdict_fn()
+    if not isinstance(v, dict) or not v.get("pairs"):
+        return ""
+
+    def _fmt(value, fmt, dash="-"):
+        return dash if value is None else format(value, fmt)
+
+    lines = [
+        "",
+        "--- Coverage Posterior Calibration ---",
+        f"  Ticks paired:        {v['pairs']}",
+        f"  Discovery base rate: {_fmt(v['base_rate'], '.1%')} of ticks found a new edge",
+        f"  Brier score:         {_fmt(v['brier'], '.4f')} {_BRIER_LEGEND}",
+        f"  Brier skill (BSS):   {_fmt(v['bss'], '+.3f')} vs always forecasting the base rate",
+        f"  ECE:                 {_fmt(v['ece'], '.3f')} reliability-diagram gap, bins with >= 5 samples",
+        f"  Out-of-model mass:   {_fmt(v['out_of_model'], '.1%')} of the Chao2 edge universe unseen",
+        f"  Verdict:             {v['verdict']}",
+    ]
+    cal = monitor.calibration_report()
+    if cal:
+        lines.append("  Calibration by predicted probability bin:")
+        lines.append(f"    {'Bin':<12s} {'Predicted':>10s} {'Actual':>10s} {'Samples':>8s}")
+        for bin_label, entry in cal.items():
+            pred, actual = entry[0], entry[1]
+            n = entry[2] if len(entry) > 2 else None
+            n_str = f"{n:>8d}" if n is not None else f"{'?':>8s}"
+            lines.append(f"    {bin_label:<12s} {pred:>10.3f} {actual:>10.3f} {n_str}")
     return "\n".join(lines)
 
 
