@@ -1752,3 +1752,83 @@ class PipeReader:
 
     def read_exact(self, n, deadline):
         return None
+
+
+_LOCK_PROC = {"_lock": tla.Kind.LOCK, "_proc": tla.Kind.PROC}
+
+
+@tla.machine(state=_LOCK_PROC, model=_SPAWN)
+class WaitLiveThreaded:
+    """Thread model: stop() waits on a live proc without a kill, so it may hang."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = subprocess.Popen(["true"])
+
+    @tla.entry()
+    def stop(self):
+        with self._lock:
+            proc = self._proc
+        if proc is None:
+            return
+        proc.wait()
+        self._proc = None
+
+
+@tla.machine(state=_LOCK_PROC, model=_SPAWN)
+class KillWaitThreaded:
+    """WaitLiveThreaded with the kill before the wait: never hangs."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = subprocess.Popen(["true"])
+
+    @tla.entry()
+    def stop(self):
+        with self._lock:
+            proc = self._proc
+        if proc is None:
+            return
+        proc.kill()
+        proc.wait()
+        self._proc = None
+
+
+_WORKER_PROC = {"_proc": tla.Kind.PROC, "_thread": tla.Kind.THREAD}
+
+
+@tla.machine(state=_WORKER_PROC, model=_SPAWN)
+class WaitLiveWorker:
+    """A worker thread waits on a live proc with no kill: the thread may hang."""
+
+    def __init__(self):
+        self._proc = subprocess.Popen(["true"])
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    @tla.entry()
+    def poke(self):
+        return None
+
+    def _loop(self):
+        self._proc.wait()
+        self._proc = None
+
+
+@tla.machine(state=_WORKER_PROC, model=_SPAWN)
+class KillWaitWorker:
+    """WaitLiveWorker with the kill: the worker always finishes."""
+
+    def __init__(self):
+        self._proc = subprocess.Popen(["true"])
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    @tla.entry()
+    def poke(self):
+        return None
+
+    def _loop(self):
+        self._proc.kill()
+        self._proc.wait()
+        self._proc = None

@@ -203,6 +203,18 @@ def test_adversarial_partial_open_leaks(tmp_path):
         assert "SetupCleanup" in res.violations, cls.__name__
 
 
+@needs_tlc
+def test_regression_thread_hang_flags(tmp_path):
+    """A Hang in a thread-model entry or worker sets NoHang (was swallowed)."""
+    for clean in (fx.KillWaitThreaded, fx.KillWaitWorker):
+        res = _check(clean, tmp_path / clean.__name__)
+        assert res.completed and not res.violations, (clean.__name__, res.violations)
+
+    for hung in (fx.WaitLiveThreaded, fx.WaitLiveWorker):
+        res = _check(hung, tmp_path / hung.__name__)
+        assert "NoHang" in res.violations, (hung.__name__, res.violations)
+
+
 def test_regression_thread_bare_raise_first_pass():
     """The handler's exception slot is known before its statements compile."""
     model = tla_extract.extract(fx.ReraiseThread)

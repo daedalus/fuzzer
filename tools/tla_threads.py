@@ -44,6 +44,18 @@ _IDLE, _NEW, _DONE, _DEAD = '"idle"', '"new"', '"done"', '"dead"'
 Jump = Callable[[str, dict, list[str]], str]
 
 
+def _fatal(exc: str) -> str:
+    """Flag the uncatchable pseudo-exceptions, as the single-thread crash path does.
+
+    Without it a Hang in an entry or worker returned quietly and NoHang,
+    NoFatalSignal, RecursionBound and LoopBound could never fail.
+    """
+    return (
+        f', !.hung = @ \\/ {exc} = "Hang", !.overflow = @ \\/ {exc} = "Overflow"'
+        f', !.killed = @ \\/ {exc} = "Killed", !.loopbound = @ \\/ {exc} = "LoopBound"'
+    )
+
+
 class ScopeKind(Enum):
     """Static context of a statement, innermost last."""
 
@@ -355,11 +367,12 @@ class ThreadModel:
             arms.append(("entry", self._end_entry(m, w, extra, exc if raising else None)))
         if m == "__init__" and self.init:
             pc = _DEAD if raising else _IDLE
-            setup = f", !.setup = {exc}" if raising else ", !.inited = TRUE"
+            setup = f", !.setup = {exc}{_fatal(exc)}" if raising else ", !.inited = TRUE"
             arms.append(("init", f"w' = [{w} EXCEPT !.pc[t] = {pc}{setup}{self._join(extra)}]"))
         if m in self.targets:
             crash = (
                 f", !.thcrash = @ \\/ {exc} \\notin {{{', '.join(self.x._UNCATCHABLE)}}}"
+                + _fatal(exc)
                 if raising
                 else ""
             )
@@ -385,7 +398,10 @@ class ThreadModel:
             *(f'"{c}"' for c in sorted(self.x._handlers_match(list(self.entries[m].raises)))),
         ]
         flag = f"!.uncaught = IF {exc} \\in {{{', '.join(quiet)}}} THEN @ ELSE {exc}"
-        return f"w' = [{w} EXCEPT !.pc[t] = {_IDLE}, !.ret = {exc}, {flag}{self._join(extra)}]"
+        return (
+            f"w' = [{w} EXCEPT !.pc[t] = {_IDLE}, !.ret = {exc}, {flag}{_fatal(exc)}"
+            f"{self._join(extra)}]"
+        )
 
     def _raiser(self, fr: _Frame) -> Callable:
         """CPS exception continuation: (w, e, env) -> raise transfer."""
