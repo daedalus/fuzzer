@@ -7428,9 +7428,10 @@ class Fuzzer:
             )
         if core_path is None:
             # A silent skip hides why --save-core produced nothing (child did
-            # not crash, or the shim failed to attach); surface the child log.
-            if note:
-                print(f"[!coredump] no core for {crash_file}.bin: {note.strip()}")
+            # not crash, or the shim failed to attach): always say why, with the
+            # child log when it wrote one (a clean exit leaves stderr empty).
+            reason = note.strip() if note and note.strip() else "child exited without a signal death"
+            print(f"[!coredump] no core for {crash_file}.bin: {reason}")
             return
         # crash_file is a base name string (e.g. "crash_12345_sig_signal11")
         # Save core next to the crash file (same stem, append .core)

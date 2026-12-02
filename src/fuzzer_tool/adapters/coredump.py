@@ -218,6 +218,105 @@ class CoredumpCrosscheck:
         return "MISMATCH"
 
 
+
+# TLA+ model boundary: python tools/tla_extract.py coredump_trigger --check
+# Hard Rule 64 model of the --save-core trigger: Fuzzer.save_crash (the one choke point
+# every crash path funnels through) -> Fuzzer._dump_crash_core. It mirrors those two
+# methods by hand; each method names the one it mirrors. The cross-check verdicts are
+# CoredumpCrosscheck above; this is only "does a saved crash get a dump attempt, and does
+# a missing core say why".
+@tla.machine(
+    state={
+        "_configured": tla.Kind.BOOL,
+        "_enabled": tla.Kind.BOOL,  # Fuzzer.save_core
+        "_novel": tla.Kind.BOOL,  # ghost: this crash got a file name (corpus_manager.save_crash)
+        "_attempted": tla.Kind.BOOL,  # ghost: _dump_crash_core ran for it
+        "_core": tla.Kind.BOOL,  # a core was copied beside the crash file
+        "_told": tla.Kind.BOOL,  # a [!coredump] line said why there is no core
+    },
+    invariants={
+        # A novel crash with --save-core on always reaches the dump, whichever pass found it
+        # (the gate on a "calibration finished" flag lost the seed-replay and calibration ones).
+        "NoCrashWithoutAttempt": "not (self._novel and self._enabled and not self._attempted)",
+        "NoDumpWhenDisabled": "not (self._attempted and not self._enabled)",
+        "NoDumpForKnownCrash": "not (self._attempted and not self._novel)",
+        # An attempt ends in a core or a printed reason, never silently.
+        "NoSilentSkip": "not (self._attempted and not self._core and not self._told)",
+    },
+    init=tla.Init.ASSUMED,
+)
+class CoreDumpTrigger:
+    def __init__(self):
+        self._configured = False
+        self._enabled = False
+        self._novel = False
+        self._attempted = False
+        self._core = False
+        self._told = False
+
+    @tla.opaque(True, False)
+    def _choice(self):
+        """An environment outcome the model does not decide."""
+
+    def _reset(self):
+        self._novel = False
+        self._attempted = False
+        self._core = False
+        self._told = False
+
+    def _dump(self):
+        """Fuzzer._dump_crash_core: run the input unguarded, copy the core or say why not."""
+        self._attempted = True
+        if self._choice():  # the child died on a signal
+            if self._choice():  # _collect_core found a core
+                self._core = True
+            else:
+                self._told = True  # its note is appended to the child's stderr
+        else:  # timeout, exec failure or a clean exit (stderr may be empty: still say why)
+            self._told = True
+
+    def save_crash(self):
+        """Fuzzer.save_crash: dump for a novel crash only."""
+        self._novel = self._choice()  # corpus_manager.save_crash returned a name
+        if self._novel and self._enabled:
+            self._dump()
+
+    @tla.entry(tla.Phase.CALL, requires="not self._configured")
+    def configure(self):
+        self._enabled = self._choice()
+        self._configured = True
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    def crash_seed_replay(self):
+        self._reset()
+        self.save_crash()
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    def crash_calibration(self):
+        self._reset()
+        self.save_crash()
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    def crash_mutation(self):
+        self._reset()
+        self.save_crash()
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    def crash_tcp_ingest(self):
+        self._reset()
+        self.save_crash()
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    def crash_trim(self):
+        self._reset()
+        self.save_crash()
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    def crash_lite(self):
+        self._reset()
+        self.save_crash()
+
+
 def enable_core_dumps():
     """Set ``RLIMIT_CORE`` to unlimited so an aborting process dumps a core.
 
