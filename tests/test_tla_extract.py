@@ -215,6 +215,48 @@ def test_regression_thread_hang_flags(tmp_path):
         assert "NoHang" in res.violations, (hung.__name__, res.violations)
 
 
+# ── Extractor soundness: each bug fixture fails, its fixed twin is clean ──
+
+_SOUNDNESS = [
+    # code after `return` inside try ran the finally with the try's entry locals
+    (fx.FinallyLiveLocal, fx.FinallyStaleLocal, "NoOrphan"),
+    # int 0 (and "False") read as true
+    (fx.OneIsTruthy, fx.ZeroIsFalsy, "NoOrphan"),
+    # None joined with a bool became FALSE: `is None` never held
+    (fx.BoolFalseJoin, fx.BoolNoneJoin, "NoOrphan"),
+    # an if-expression made the proc untracked: its write was dropped
+    (fx.IfExpWriteCaught, fx.IfExpWrite, "NoUncaught"),
+    # a nested handler was lost at the next join
+    (fx.QuietHandlerAfterJoin, fx.HandlerAfterJoin, "NoUncaught"),
+    # `list()` kept every member of a PROCSET
+    (fx.SetRebindFiltered, fx.SetRebindEmptyCall, "NoOrphan"),
+]
+
+
+@needs_tlc
+@pytest.mark.parametrize(
+    ("fixed", "buggy", "invariant"), _SOUNDNESS, ids=lambda c: getattr(c, "__name__", c)
+)
+def test_regression_extractor_soundness(tmp_path, fixed, buggy, invariant):
+    clean = _check(fixed, tmp_path / "fixed")
+    assert clean.completed and not clean.violations, sorted(clean.violations)
+
+    res = _check(buggy, tmp_path / "buggy")
+    assert invariant in res.violations, sorted(res.violations)
+
+
+@pytest.mark.parametrize(
+    ("cls", "needle"),
+    [(fx.OrLocalKill, "p.kill()"), (fx.ClosureProcHandler, "def on_alarm")],
+    ids=lambda c: getattr(c, "__name__", "n"),
+)
+def test_regression_untracked_effect_rejected(cls, needle):
+    """An effect on a value the model cannot follow fails loudly, not silently dropped."""
+    with pytest.raises(tla_extract.ExtractError) as err:
+        tla_extract.extract(cls)
+    assert f":{_line_of(cls, needle)}" in str(err.value)
+
+
 _TINY = """---- MODULE Tiny ----
 EXTENDS Naturals
 VARIABLE x

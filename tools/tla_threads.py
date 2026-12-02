@@ -408,7 +408,7 @@ class ThreadModel:
         return lambda w, e, env: self._xfer(fr, Xfer.RAISE, w, env, [], exc=e)
 
     def _cont(self, fr: _Frame, nxt: Jump):
-        def no_return(w, v):
+        def no_return(w, v, _env):
             raise self.x.ExtractError(f"{fr.method}: return inside an atomic statement")
 
         return self.x.Cont(lambda w, env: nxt(w, env, []), no_return, self._raiser(fr))
@@ -638,7 +638,7 @@ class ThreadModel:
 
     def _s_raise(self, fr: _Frame, st: ast.Raise, label: str, nxt: Jump) -> None:
         env = self._env(fr.method, "w")
-        k = self.x.Cont(lambda w, e: nxt(w, e, []), lambda w, v: "FALSE", self._raiser(fr))
+        k = self.x.Cont(lambda w, e: nxt(w, e, []), lambda w, v, _env: "FALSE", self._raiser(fr))
         self._step(label, self.comp._s_raise(st, "w", env, k))
 
     def _s_jump(self, fr: _Frame, st: ast.stmt, label: str, nxt: Jump) -> None:

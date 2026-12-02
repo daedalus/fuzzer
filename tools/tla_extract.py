@@ -246,7 +246,7 @@ NONE_VAL = Val(None, VKind.NONE)
 
 Env = dict[str, Val]
 NextK = Callable[[str, Env], str]
-RetK = Callable[[str, Val], str]
+RetK = Callable[[str, Val, Env], str]  # world, value, locals at the return
 ExcK = Callable[[str, str, Env], str]
 ValK = Callable[[str, Val], str]
 RaiseK = Callable[[str, str], str]
@@ -262,6 +262,19 @@ class Cont:
     exc: ExcK
     brk: NextK | None = None  # `break` target inside a while loop
     cnt: NextK | None = None  # `continue` target
+
+
+_EMPTY_CTORS = frozenset({"list", "set", "deque", "collections.deque"})
+
+
+def _empty_ctor(node: ast.expr) -> bool:
+    """``list()`` / ``set()`` / ``deque()``: an empty container, like ``[]``."""
+    return (
+        isinstance(node, ast.Call)
+        and not node.args
+        and not node.keywords
+        and ast.unparse(node.func) in _EMPTY_CTORS
+    )
 
 
 class CallKind(Enum):
@@ -296,6 +309,9 @@ _TYPED_OPS = {
     (HType.FILE, "flush"): ("FileUse", VKind.STR, None),
     (HType.FILE, "close"): ("FileClose", VKind.STR, None),
 }
+
+# Proc / reader methods: called on a value the model lost track of, they fail loudly.
+_PROC_PATHS = frozenset(p for (h, p) in _TYPED_OPS if h in (HType.PROC, HType.READER))
 
 _MODEL_RESULT = {
     tla.Op.SPAWN: (VKind.HANDLE, HType.PROC),
@@ -453,7 +469,8 @@ class _Join:
         p = self._comp.fresh(base)
         modeled = kind not in (VKind.HAVOC, VKind.NONE)
         isnone = None
-        if kind is VKind.HAVOC and self._none_preds(vals) is not None:
+        # A BOOL joined with an explicit None reads FALSE as a value: the twin keeps `is None`.
+        if kind in (VKind.HAVOC, VKind.BOOL) and self._none_preds(vals) is not None:
             isnone = p + "_none"  # extra BOOL parameter, see _none_column
         return p, Val(p if modeled else None, kind, htype, tags, isnone=isnone)
 
@@ -593,6 +610,8 @@ class Compiler:
                 names.add(node.name)
             if isinstance(node, ast.Raise) and node.exc is None:
                 names.add(_EXC)
+            if isinstance(node, ast.FunctionDef) and node is not fn:
+                names.add(node.name)  # a nested handler survives joins like any local
         return names
 
     def _let(self, expr: str, then: WorldK) -> str:
@@ -684,7 +703,7 @@ class Compiler:
         members (the reap-filter idiom, e.g. ``self._senders = alive``)."""
         self._assert_pure(value, env)
         name = self._fields[fld]
-        empty = isinstance(value, ast.List) and not value.elts
+        empty = (isinstance(value, ast.List) and not value.elts) or _empty_ctor(value)
         kept = "{}" if empty else f'{{p \\in {w}.s.{name} : {w}.procs[p] \\in {{"live", "dead"}}}}'
         return self._let(f"[{w} EXCEPT !.s.{name} = {kept}]", lambda w2: k.nxt(w2, env))
 
@@ -790,7 +809,7 @@ class Compiler:
     def _s_return(self, node: ast.Return, w: str, env: Env, k: Cont) -> str:
         value = node.value
         if value is None:
-            return k.ret(w, NONE_VAL)
+            return k.ret(w, NONE_VAL, env)
         if isinstance(value, ast.Tuple):
             for extra in value.elts[1:]:
                 self._assert_pure(extra, env)
@@ -798,10 +817,10 @@ class Compiler:
 
             # The first element stands in for the tuple, which is never None.
             def ret(w2: str, v: Val) -> str:
-                return k.ret(w2, _replace(v, isnone="FALSE") if v.kind is VKind.HAVOC else v)
+                return k.ret(w2, _replace(v, isnone="FALSE") if v.kind is VKind.HAVOC else v, env)
 
             return self.expr(value, w, env, ret, self._raise_to(k, env))
-        return self.expr(value, w, env, k.ret, self._raise_to(k, env))
+        return self.expr(value, w, env, lambda w2, v: k.ret(w2, v, env), self._raise_to(k, env))
 
     def _s_raise(self, node: ast.Raise, w: str, env: Env, k: Cont) -> str:
         exc = node.exc
@@ -1028,6 +1047,14 @@ class Compiler:
         """A nested def is a candidate signal handler: bind its name to a handler id."""
         if node.decorator_list:
             raise self.fail(node, "decorated nested function is unsupported")
+        # Compiled once, not per def site: a captured modeled local would read as havoc.
+        own = self._locals_of(node) | {a.arg for a in node.args.args}
+        for sub in ast.walk(node):
+            if not (isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)):
+                continue
+            captured = env.get(sub.id) if sub.id not in own else None
+            if captured is not None and captured.kind is not VKind.HAVOC:
+                raise self.fail(node, f"handler captures modeled local {sub.id!r} (use a field)")
         key = f"{self._stack[-1]}.{node.name}"
         self.handlers[key] = node
         return k.nxt(w, {**env, node.name: Val(f'"h:{key}"', VKind.STR, HType.HANDLER)})
@@ -1116,7 +1143,7 @@ class Compiler:
             return self._with_pending(lambda: self.stmts(fin, w2, e2, _replace(k, nxt=then)))
 
         nxt = _Join(self, lambda w2, e2: after(w2, e2, k.nxt))
-        ret = _Join(self, lambda w2, e2, v: after(w2, e2, lambda w3, _e3: k.ret(w3, v)), ("v",))
+        ret = _Join(self, lambda w2, e2, v: after(w2, e2, lambda w3, e3: k.ret(w3, v, e3)), ("v",))
 
         def on_exc(w2: str, e2: Env, ev: Val) -> str:
             e = ev.tla or '"?"'
@@ -1128,7 +1155,8 @@ class Compiler:
         exc = _Join(self, on_exc, ("e",))
         kf = Cont(
             nxt.stub,
-            lambda w2, v: ret.stub(w2, env, v),
+            # The finally runs with the locals of the return, not of the try's entry.
+            lambda w2, v, e2: ret.stub(w2, e2, v),
             lambda w2, e, e2: exc.stub(w2, e2, Val(e, VKind.STR)),
             # break/continue through a finally run it first.
             (lambda w2, e2: after(w2, e2, k.brk)) if k.brk else None,
@@ -1193,6 +1221,8 @@ class Compiler:
             return self.expr(node.operand, w, env, lambda w2, v: kv(w2, self._not(v)), kx)
         if self._negative_int(node):
             return kv(w, self._const(-node.operand.value))
+        if isinstance(node, ast.IfExp):
+            return self._ifexp(node, w, env, kv, kx)
         self._assert_pure(node, env)
         view = self._seg_view(node, w, env)
         if view is not None:
@@ -1247,6 +1277,24 @@ class Compiler:
             and isinstance(node.operand, ast.Constant)
             and isinstance(node.operand.value, int)
         )
+
+    def _ifexp(self, node: ast.IfExp, w: str, env: Env, kv: ValK, kx: RaiseK) -> str:
+        """``a if c else b``: both arms modeled, joined once (was havoc: a proc picked
+        this way lost every later effect)."""
+        join = _Join(self, lambda w2, _e, v: kv(w2, v), ("v",), names=[])
+
+        def arm(sub: ast.expr) -> WorldK:
+            return lambda w2: self.expr(sub, w2, env, lambda w3, v: join.stub(w3, {}, v), kx)
+
+        def branch(w2: str, v: Val) -> str:
+            truth = self.truth(v)
+            if truth is None:
+                self._note_havoc(node)
+                return f"(\n{arm(node.body)(w2)}\n) \\/ (\n{arm(node.orelse)(w2)}\n)"
+            return f"IF {truth} THEN\n{arm(node.body)(w2)}\nELSE\n{arm(node.orelse)(w2)}"
+
+        # Wrapped here: every stub is inside, and kv may use LET names bound around it.
+        return join.wrap(self.expr(node.test, w, env, branch, kx))
 
     def _const(self, value: object) -> Val:
         if value is None:
@@ -1434,7 +1482,7 @@ class Compiler:
             VKind.HANDLE: f"({a.tla} = {_NONE_HANDLE})",
             VKind.STR: f"({a.tla} = {_NONE_STR})",
             VKind.NONE: "TRUE",
-            VKind.BOOL: "FALSE",
+            VKind.BOOL: a.isnone or "FALSE",
         }
         return table.get(a.kind, a.isnone)
 
@@ -1499,6 +1547,9 @@ class Compiler:
         self, node: ast.Call, root: ast.Name, attrs: list[str], env: Env
     ) -> CallKind:
         local = env.get(root.id)
+        if local is not None and local.kind is VKind.HAVOC and ".".join(attrs) in _PROC_PATHS:
+            # e.g. `p = self._proc or None; p.kill()`: the effect would vanish silently.
+            raise self.fail(node, f"{ast.unparse(node.func)}() on an untracked value")
         if local is not None:
             return CallKind.TYPED if local.kind is VKind.HANDLE and attrs else CallKind.PURE
         if not attrs and self._module_func(root.id) is not None:
@@ -2004,7 +2055,9 @@ class Compiler:
         try:
             ret = _Join(self, lambda w2, _e, v: kv(w2, v), ("v",), names=[])
             k = Cont(
-                lambda w2, _e: ret.stub(w2, {}, NONE_VAL), lambda w2, v: ret.stub(w2, {}, v), kexc
+                lambda w2, _e: ret.stub(w2, {}, NONE_VAL),
+                lambda w2, v, _e: ret.stub(w2, {}, v),
+                kexc,
             )
             text = self.stmts(fn.body, w, env, k)
             for j in reversed(self._pending_wraps):
@@ -2125,7 +2178,7 @@ class Emitter:
             return f"ToString({v.tla})"
         return _NONE_STR if v.kind is VKind.NONE else '"?"'
 
-    def _done(self, name: str) -> RetK:
+    def _done(self, name: str) -> ValK:
         def done(w: str, v: Val) -> str:
             return (
                 f'w\' = [{w} EXCEPT !.ret = {self._render(v)}, !.calls = @ + 1, !.last = "{name}"]'
