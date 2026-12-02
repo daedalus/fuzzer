@@ -78,6 +78,16 @@ static void drop_gst_log(const gchar *domain, GLogLevelFlags level,
     (void)domain; (void)level; (void)msg; (void)data;
 }
 
+/* GLib fatal hook: keep CRITICAL/WARNING non-fatal. A guard siglongjmp out of
+ * g_logv leaks its per-thread depth, so every later g_log is "recursed" and
+ * aborts (subparse drain: gst_adapter_map 'size > 0' -> false SIGABRT).
+ * GLib never consults this for G_LOG_LEVEL_ERROR, which still aborts. */
+static gboolean keep_running(const gchar *domain, GLogLevelFlags level,
+                             const gchar *msg, gpointer data) {
+    (void)domain; (void)level; (void)msg; (void)data;
+    return FALSE;
+}
+
 static GstFlowReturn drop_chain(GstPad *pad, GstObject *parent, GstBuffer *buf) {
     (void)pad; (void)parent;
     __afl_map_edge(0x3300);
@@ -195,6 +205,7 @@ static void fuzz_gst_init(void) {
         g_log_set_default_handler(drop_gst_log, NULL);       /* any domain */
         g_log_set_handler(NULL, quiet, drop_gst_log, NULL);  /* NULL domain */
         g_log_set_handler("GStreamer", quiet, drop_gst_log, NULL);
+        g_test_log_set_fatal_handler(keep_running, NULL);
     }
     gst_init(NULL, NULL);
     GST_PLUGIN_STATIC_REGISTER(typefindfunctions);
