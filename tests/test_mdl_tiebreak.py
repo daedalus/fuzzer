@@ -15,7 +15,8 @@ import pytest
 
 from fuzzer_tool.core.analyzers.analyzer_corpus_compression import PPMD_AVAILABLE
 from fuzzer_tool.core.edge_tracker import MinHashLSH
-from fuzzer_tool.services.corpus_manager import CorpusManager, seed_key as real_seed_key
+from fuzzer_tool.services.corpus_manager import CorpusManager
+from fuzzer_tool.services.corpus_manager import seed_key as real_seed_key
 
 #: Compresses to ~nothing: the parsimony winner.
 FLAT = b"A" * 512

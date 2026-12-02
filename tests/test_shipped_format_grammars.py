@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from fuzzer_tool.core.grammar import Grammar, load_grammar
+from fuzzer_tool.core.grammar import load_grammar
 
 DICT = Path(__file__).resolve().parent.parent / "dictionaries"
 FORMATS = ["wav", "gif", "bmp", "flac", "ogg", "aiff"]

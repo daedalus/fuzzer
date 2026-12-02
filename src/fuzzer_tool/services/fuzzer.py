@@ -100,6 +100,7 @@ from fuzzer_tool.core.markov import MARKOV_SECTION, MarkovChain, MarkovEnsemble
 from fuzzer_tool.core.metropolis import accept_prob, path_energy
 from fuzzer_tool.core.mi import MI_MAX_POSITIONS, MutualInformationTracker
 from fuzzer_tool.core.multiple_testing import collect_and_correct
+from fuzzer_tool.core.mutant_dedup import MutantDedup
 from fuzzer_tool.core.nb_gate import (
     DEFAULT_EPS,
     DEFAULT_LIFT,
@@ -112,7 +113,6 @@ from fuzzer_tool.core.novelty_hist import NoveltyHist
 from fuzzer_tool.core.one_fifth import DEFAULT_TARGET as ONE_FIFTH_TARGET
 from fuzzer_tool.core.one_fifth import OneFifthRule
 from fuzzer_tool.core.operator_registry import REGISTRY
-from fuzzer_tool.core.mutant_dedup import MutantDedup
 from fuzzer_tool.core.orbit_dedup import DEFAULT_PROBE_PERIOD, OrbitProbe, canonical
 from fuzzer_tool.core.percolation import CoverageRegime
 from fuzzer_tool.core.plateau import PlateauGroups
