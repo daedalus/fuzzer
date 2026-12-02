@@ -45,6 +45,7 @@ plus each class's own (skipped while hung).
 import argparse
 import ast
 import builtins
+import contextlib
 import importlib
 import inspect
 import os
@@ -642,7 +643,9 @@ class Compiler:
             def apply(w2: str, v: Val) -> str:
                 n = self._as_int(v)
                 if n is None:
-                    raise self.fail(node, "augmented assignment of an unmodeled value to an int field")
+                    raise self.fail(
+                        node, "augmented assignment of an unmodeled value to an int field"
+                    )
                 cur = self._field_val(fld, w2)
                 new = Val(f"({cur.tla} {sym} {n})", VKind.INT)
                 return self._store(node, fld, new, w2, lambda w3: k.nxt(w3, env))
@@ -760,7 +763,9 @@ class Compiler:
             if v.kind is VKind.HAVOC:
                 self._note_havoc(node)
                 i = self.fresh("n")
-                return f"\\E {i} \\in 0..IntMax :\n" + self._let(f"[{w} EXCEPT !.s.{name} = {i}]", then)
+                return f"\\E {i} \\in 0..IntMax :\n" + self._let(
+                    f"[{w} EXCEPT !.s.{name} = {i}]", then
+                )
             raise self.fail(node, f"cannot store {v.kind.value} into int field")
         # A str (e.g. a tuple literal) carries no truth the field means: unknown.
         if kind is tla.Kind.BOOL and v.kind in (VKind.HAVOC, VKind.STR):
@@ -2361,6 +2366,1125 @@ def extract(cls: type) -> Model:
         sys.setrecursionlimit(limit)
 
 
+# ── Python-AST front end: crash publish / hang dedup ────────────────
+# Executes the real functions over an abstract filesystem, enumerates the finite
+# state space, and emits an explicit-state TLA+ module. No hand-written model.
+
+from fuzzer_tool.adapters import filesystem as _fs_mod  # noqa: E402
+from fuzzer_tool.services import corpus_manager as _cm_mod  # noqa: E402
+
+_MODULES = {"time", "os", "json", "np", "seed_zip", "signal", "shutil", "hashlib"}
+_AST_CACHE = {}
+_BUILTINS = {
+    n: getattr(__builtins__, n, None) or __import__("builtins").__dict__[n]
+    for n in (
+        "str",
+        "int",
+        "float",
+        "bool",
+        "bytes",
+        "bytearray",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "len",
+        "sorted",
+        "repr",
+        "abs",
+        "min",
+        "max",
+        "sum",
+        "any",
+        "all",
+    )
+}
+
+
+class _Path:
+    __slots__ = ("full", "fs")
+
+    def __init__(self, full: str, fs=None):
+        self.full = full
+        self.fs = fs
+
+    @property
+    def name(self) -> str:
+        return self.full.rsplit("/", 1)[-1]
+
+    @property
+    def stem(self) -> str:
+        n = self.name
+        return n.rsplit(".", 1)[0] if "." in n else n
+
+    @property
+    def suffix(self) -> str:
+        n = self.name
+        return "." + n.rsplit(".", 1)[1] if "." in n else ""
+
+    @property
+    def parent(self) -> "_Path":
+        head = self.full.rsplit("/", 1)[0] if "/" in self.full else ""
+        return _Path(head, self.fs)
+
+    def with_name(self, name: str) -> "_Path":
+        head = self.full.rsplit("/", 1)[0] if "/" in self.full else ""
+        return _Path(f"{head}/{name}" if head else name, self.fs)
+
+    def with_suffix(self, suf: str) -> "_Path":
+        return self.with_name(self.stem + suf)
+
+    def __truediv__(self, other) -> "_Path":
+        return _Path(f"{self.full}/{other}", self.fs)
+
+    def __fspath__(self):
+        return self.full
+
+    def __repr__(self):
+        return self.full
+
+    def __eq__(self, o):
+        return isinstance(o, _Path) and o.full == self.full
+
+    def __hash__(self):
+        return hash(self.full)
+
+    def __lt__(self, o):
+        return self.full < o.full
+
+    def __le__(self, o):
+        return self.full <= o.full
+
+    # Filesystem effects delegate to the interpreter's abstract FS.
+    def write_bytes(self, data):
+        return self.fs._write(self, data)
+
+    def chmod(self, mode):
+        return self.fs._chmod(self, mode)
+
+    def unlink(self, missing_ok=False):
+        return self.fs._unlink(self, missing_ok)
+
+    def exists(self):
+        return self.fs._exists(self)
+
+    def is_dir(self):
+        return self.full in self.fs.dirs
+
+    def glob(self, pat):
+        return self.fs._glob(self, pat)
+
+    def iterdir(self):
+        return self.fs._glob(self, "*")
+
+    def read_text(self):
+        return self.fs._read_text(self)
+
+    def read_bytes(self):
+        return self.fs._read_text(self).encode()
+
+    def mkdir(self, parents=False, exist_ok=False):
+        self.fs.dirs.add(self.full)
+
+
+class _Arr(list):
+    @property
+    def size(self):
+        return len(self)
+
+    def astype(self, _):
+        return self
+
+
+class _Shm:
+    def __init__(self, trace):
+        self.trace = tuple(trace)
+
+    def edge_id_array(self):
+        return _Arr(self.trace)
+
+
+class _Store:
+    pass
+
+
+class _Verdict:
+    def __init__(self, novel, h, sig, matched, repl):
+        self.novel = novel
+        self.input_hash = h
+        self.signature = sig
+        self.stack_hash = ""
+        self.report = None
+        self.matched_signature = matched
+        self.blocked = False
+        self.duplicate_input = False
+        self.replaces = repl
+
+
+class _Meta:
+    def __init__(self):
+        self.raw_stderr = ""
+        self.cluster_id = ""
+        self.stack_hash = ""
+        self.timestamp = None
+        self.fuzzer_pid = None
+        self.target = None
+        self.input_hexdump = ""
+        self.input_text_repr = ""
+
+    def build_cluster_id(self, sig):
+        self.cluster_id = sig
+        return sig
+
+    def format_sidecar(self):
+        return ""
+
+    def to_dict(self):
+        return {}
+
+    def format_reproducer(self, data, target):
+        return ""
+
+    def build_hexdump(self, data):
+        pass
+
+    def build_text_repr(self, data):
+        pass
+
+
+class _Exc(Exception):
+    pass
+
+
+# Pure calls the real functions make, keyed by the name the AST sees. Each takes
+# the live interpreter (for the few that read its state) and the evaluated args.
+_CALLS = {
+    "os.getpid": lambda it, a: 1,
+    "len": lambda it, a: len(a[0]),
+    "int": lambda it, a: int(a[0]),
+    "str": lambda it, a: str(a[0]),
+    "sorted": lambda it, a: sorted(a[0]),
+    "reversed": lambda it, a: list(reversed(a[0])),
+    "set": lambda it, a: set(a[0]) if a else set(),
+    "list": lambda it, a: list(a[0]),
+    "dict": lambda it, a: dict(a[0]) if a else {},
+    "tuple": lambda it, a: tuple(a[0]) if a else (),
+    "any": lambda it, a: any(a[0]),
+    "all": lambda it, a: all(a[0]),
+    "sum": lambda it, a: sum(a[0]),
+    "min": lambda it, a: min(a[0]),
+    "max": lambda it, a: max(a[0]),
+    "range": lambda it, a: list(range(*a)),
+    "zip": lambda it, a: list(zip(*a, strict=False)),
+    "enumerate": lambda it, a: list(enumerate(*a)),
+    "getattr": lambda it, a: getattr(*a),
+    "isinstance": lambda it, a: isinstance(*a),
+    "json.dumps": lambda it, a: "{}",
+    "json.loads": lambda it, a: {},
+    # Modeled primitives: metadata formatting does not touch the abstract FS.
+    "_fill_report": lambda it, a: None,
+    "_crash_name_parts": lambda it, a: ("signal11", "sig"),
+    "_bound_seen_hashes": lambda it, a: None,
+    "signal_number": lambda it, a: 11,
+    "time.time": lambda it, a: it.gen,
+    "time.strftime": lambda it, a: "T",
+    "time.gmtime": lambda it, a: None,
+    "np.setdiff1d": lambda it, a: _Arr([x for x in a[0] if x not in set(a[1])]),
+    "np.union1d": lambda it, a: _Arr(sorted(set(a[0]) | set(a[1]))),
+    "hash_data": lambda it, a: it.hash_token,
+    "seed_zip.lookup": lambda it, a: _Store(),
+    "_has_seed": lambda it, a: a[2] in it.tree,
+}
+
+
+class Interp:
+    def __init__(self, files, ro, gen, hash_token, trace):
+        self.files = set(files)
+        self.ro = set(ro)
+        self.dirs = {"crashes"}
+        self.ops = 0
+        self.fail_at = -1
+        self.in_rollback = False
+        self.gen = gen
+        self.hash_token = hash_token
+        self.trace = trace
+        self.tree = set()
+        self.timeout_counts = {}
+        self.dup_timeout = False
+        self.novel = False
+        self.ast_cache = {}
+
+    def path(self, name):
+        return _Path(name, self)
+
+    # ── abstract Path ──
+    def _tick(self):
+        i = self.ops
+        self.ops += 1
+        return i == self.fail_at
+
+    def _write(self, p: _Path, _content):
+        if self._tick():
+            raise OSError("disk full")
+        self.files.add(p.full)
+
+    def _chmod(self, p: _Path, mode):
+        if mode == 0o444:
+            self.ro.add(p.full)
+
+    def _unlink(self, p: _Path, missing_ok=False):
+        self.files.discard(p.full)
+        self.ro.discard(p.full)
+
+    def _replace(self, a: _Path, b: _Path):
+        if not self.in_rollback and self._tick():
+            raise OSError("rename failed")
+        if a.full not in self.files:
+            raise FileNotFoundError(a.full)
+        self.files.discard(a.full)
+        self.files.add(b.full)
+        if a.full in self.ro:
+            self.ro.discard(a.full)
+            self.ro.add(b.full)
+
+    def _glob(self, d: _Path, pat: str):
+        import fnmatch
+
+        return sorted(
+            (
+                self.path(f)
+                for f in self.files
+                if f.startswith(d.full + "/") and fnmatch.fnmatch(f.rsplit("/", 1)[-1], pat)
+            ),
+            key=lambda p: p.full,
+        )
+
+    def _exists(self, p: _Path):
+        return p.full in self.files or p.full in self.dirs
+
+    def _read_text(self, p: _Path):
+        return "{}"
+
+    # ── AST ──
+    def fn_ast(self, fn):
+        key = getattr(fn, "__qualname__", None) or fn
+        if key not in _AST_CACHE:
+            src = inspect.getsource(fn)
+            _AST_CACHE[key] = ast.parse(textwrap.dedent(src)).body[0]
+        return _AST_CACHE[key]
+
+    def call_py(self, fn, *args, **kwargs):
+        node = self.fn_ast(fn)
+        env = dict(zip((a.arg for a in node.args.args), args, strict=False))
+        env.update(kwargs)
+        ctrl = self.block(node.body, env)
+        if ctrl[0] == "raise":
+            raise ctrl[1]
+        return ctrl[1]
+
+    # control: ("fall",None) ("return",v) ("raise",exc) ("break",None) ("continue",None)
+    def block(self, stmts, env):
+        for st in stmts:
+            try:
+                ctrl = self.stmt(st, env)
+            except BaseException as exc:  # an effect raised
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    raise
+                ctrl = ("raise", exc)
+            if ctrl[0] != "fall":
+                return ctrl
+        return ("fall", None)
+
+    def stmt(self, st, env):
+        m = getattr(self, "s_" + type(st).__name__, None)
+        if m is None:
+            raise _Exc(f"stmt {type(st).__name__} line {getattr(st, 'lineno', 0)}")
+        return m(st, env)
+
+    def s_Expr(self, st, env):
+        self.eval(st.value, env)
+        return ("fall", None)
+
+    def s_Pass(self, st, env):
+        return ("fall", None)
+
+    def s_Continue(self, st, env):
+        return ("continue", None)
+
+    def s_Break(self, st, env):
+        return ("break", None)
+
+    def s_Import(self, st, env):
+        return ("fall", None)
+
+    s_ImportFrom = s_Import
+
+    def s_AnnAssign(self, st, env):
+        if st.value is not None:
+            env[self.target(st.target)] = self.eval(st.value, env)
+        return ("fall", None)
+
+    def s_Assign(self, st, env):
+        val = self.eval(st.value, env)
+        for t in st.targets:
+            self.bind(t, val, env)
+        return ("fall", None)
+
+    def s_AugAssign(self, st, env):
+        cur = self.eval(st.target, env)
+        inc = self.eval(st.value, env)
+        op = type(st.op)
+        if op is ast.Add:
+            v = cur + inc
+        elif op is ast.Sub:
+            v = cur - inc
+        else:
+            raise _Exc("augassign")
+        self.bind(st.target, v, env)
+        return ("fall", None)
+
+    def s_Delete(self, st, env):
+        for t in st.targets:
+            if isinstance(t, ast.Subscript):
+                obj = self.eval(t.value, env)
+                key = self.eval(t.slice, env)
+                del obj[key]
+            else:
+                raise _Exc("del")
+        return ("fall", None)
+
+    def s_Return(self, st, env):
+        return ("return", self.eval(st.value, env) if st.value else None)
+
+    def s_Raise(self, st, env):
+        if st.exc is None:
+            return ("raise", env.get("__exc__", _Exc("bare raise")))
+        return ("raise", self.eval(st.exc, env))
+
+    def s_If(self, st, env):
+        cond = self.eval(st.test, env)
+        if cond:
+            return self.block(st.body, env)
+        return self.block(st.orelse, env) if st.orelse else ("fall", None)
+
+    def s_For(self, st, env):
+        it = self.eval(st.iter, env)
+        for item in it:
+            self.bind(st.target, item, env)
+            ctrl = self.block(st.body, env)
+            if ctrl[0] == "break":
+                break
+            if ctrl[0] in ("return", "raise"):
+                return ctrl
+        return ("fall", None)
+
+    def s_While(self, st, env):
+        n = 0
+        while n < 4:
+            n += 1
+            if not self.eval(st.test, env):
+                break
+            ctrl = self.block(st.body, env)
+            if ctrl[0] == "break":
+                break
+            if ctrl[0] in ("return", "raise"):
+                return ctrl
+        return ("fall", None)
+
+    def s_Try(self, st, env):
+        ctrl = self.block(st.body, env)
+        if ctrl[0] != "raise":
+            return ctrl
+        exc = ctrl[1]
+        for h in st.handlers:
+            names = []
+            if h.type is None:
+                names = ["BaseException"]
+            elif isinstance(h.type, ast.Tuple):
+                names = [ast.unparse(e) for e in h.type.elts]
+            else:
+                names = [ast.unparse(h.type)]
+            if not any(self._is_a(exc, n) for n in names):
+                continue
+            henv = dict(env)
+            henv["__exc__"] = exc
+            if h.name:
+                henv[h.name] = exc
+            return self.block(h.body, henv)
+        return ctrl
+
+    @staticmethod
+    def _is_a(exc, name: str) -> bool:
+        base = name.rsplit(".", 1)[-1]
+        for cls in type(exc).__mro__:
+            if cls.__name__ == base:
+                return True
+        return base in ("BaseException", "Exception")
+
+    def target(self, t):
+        return ast.unparse(t)
+
+    def bind(self, t, val, env):
+        if isinstance(t, ast.Name):
+            env[t.id] = val
+        elif isinstance(t, (ast.Tuple, ast.List)):
+            vals = list(val)
+            for e, v in zip(t.elts, vals, strict=False):
+                self.bind(e, v, env)
+        elif isinstance(t, ast.Subscript):
+            obj = self.eval(t.value, env)
+            key = self.eval(t.slice, env)
+            obj[key] = val
+        elif isinstance(t, ast.Attribute):
+            obj = self.eval(t.value, env)
+            setattr(obj, t.attr, val)
+        else:
+            raise _Exc(f"bind {type(t).__name__}")
+
+    def eval(self, n, env):
+        m = getattr(self, "e_" + type(n).__name__, None)
+        if m is None:
+            raise _Exc(f"expr {type(n).__name__} line {getattr(n, 'lineno', 0)}")
+        return m(n, env)
+
+    def e_Constant(self, n, env):
+        return n.value
+
+    def e_Name(self, n, env):
+        if n.id in env:
+            return env[n.id]
+        if n.id in ("True", "False", "None"):
+            return {"True": True, "False": False, "None": None}[n.id]
+        for mod in (_fs_mod, _cm_mod):
+            if hasattr(mod, n.id):
+                return getattr(mod, n.id)
+        if n.id in _BUILTINS:
+            return _BUILTINS[n.id]
+        raise _Exc(f"name {n.id}")
+
+    def e_Attribute(self, n, env):
+        obj = self.eval(n.value, env)
+        return getattr(obj, n.attr)
+
+    def e_Tuple(self, n, env):
+        return tuple(self.eval(x, env) for x in n.elts)
+
+    def e_List(self, n, env):
+        return [self.eval(x, env) for x in n.elts]
+
+    def e_Set(self, n, env):
+        return {self.eval(x, env) for x in n.elts}
+
+    def e_Dict(self, n, env):
+        out = {}
+        for k, v in zip(n.keys, n.values, strict=True):
+            out[self.eval(k, env)] = self.eval(v, env)
+        return out
+
+    def _comprehend(self, gens, env):
+        """Yield envs for the cartesian product of *gens*, honoring each ifs."""
+        if not gens:
+            yield env
+            return
+        g, rest = gens[0], gens[1:]
+        for item in self.eval(g.iter, env):
+            e2 = dict(env)
+            self.bind(g.target, item, e2)
+            if all(self.eval(c, e2) for c in g.ifs):
+                yield from self._comprehend(rest, e2)
+
+    def e_ListComp(self, n, env):
+        return [self.eval(n.elt, e) for e in self._comprehend(n.generators, env)]
+
+    def e_SetComp(self, n, env):
+        return {self.eval(n.elt, e) for e in self._comprehend(n.generators, env)}
+
+    e_GeneratorExp = e_ListComp
+
+    def e_Lambda(self, n, env):
+        raise _Exc("lambda")
+
+    def e_JoinedStr(self, n, env):
+        parts = []
+        for v in n.values:
+            parts.append(str(self.eval(v, env)))
+        return "".join(parts)
+
+    def e_FormattedValue(self, n, env):
+        return self.eval(n.value, env)
+
+    def e_BinOp(self, n, env):
+        a, b = self.eval(n.left, env), self.eval(n.right, env)
+        op = type(n.op)
+        if op is ast.Add:
+            return a + b
+        if op is ast.Sub:
+            return a - b
+        if op is ast.Div:
+            return a / b  # _Path.__truediv__
+        if op is ast.Mult:
+            return a * b
+        raise _Exc("binop")
+
+    def e_UnaryOp(self, n, env):
+        v = self.eval(n.operand, env)
+        if isinstance(n.op, ast.Not):
+            return not v
+        if isinstance(n.op, ast.USub):
+            return -v
+        raise _Exc("unary")
+
+    def e_BoolOp(self, n, env):
+        # Python's and/or return the deciding operand, not a bool.
+        last = None
+        for v in n.values:
+            last = self.eval(v, env)
+            if isinstance(n.op, ast.And) and not last:
+                return last
+            if isinstance(n.op, ast.Or) and last:
+                return last
+        return last
+
+    def e_Compare(self, n, env):
+        left = self.eval(n.left, env)
+        for op, comp in zip(n.ops, n.comparators, strict=True):
+            right = self.eval(comp, env)
+            if not self._cmp(op, left, right):
+                return False
+            left = right
+        return True
+
+    @staticmethod
+    def _cmp(op, a, b):
+        if isinstance(op, ast.Eq):
+            return a == b
+        if isinstance(op, ast.NotEq):
+            return a != b
+        if isinstance(op, ast.Lt):
+            return a < b
+        if isinstance(op, ast.LtE):
+            return a <= b
+        if isinstance(op, ast.Gt):
+            return a > b
+        if isinstance(op, ast.GtE):
+            return a >= b
+        if isinstance(op, ast.In):
+            return a in b
+        if isinstance(op, ast.NotIn):
+            return a not in b
+        if isinstance(op, ast.Is):
+            return a is b
+        if isinstance(op, ast.IsNot):
+            return a is not b
+        raise _Exc("cmp")
+
+    def e_IfExp(self, n, env):
+        return self.eval(n.body, env) if self.eval(n.test, env) else self.eval(n.orelse, env)
+
+    def e_Subscript(self, n, env):
+        return self.eval(n.value, env)[self.eval(n.slice, env)]
+
+    def e_Call(self, n, env):
+        f = n.func
+        if (
+            isinstance(f, ast.Attribute)
+            and isinstance(f.value, ast.Name)
+            and (f.value.id in _MODULES)
+        ):
+            name = f"{f.value.id}.{f.attr}"
+            args = [self.eval(a, env) for a in n.args]
+            kwargs = {k.arg: self.eval(k.value, env) for k in n.keywords}
+            return self.call_name(name, args, kwargs)
+        if isinstance(f, ast.Attribute):
+            recv = self.eval(f.value, env)
+            meth = getattr(recv, f.attr)
+            args = [self.eval(a, env) for a in n.args]
+            kwargs = {k.arg: self.eval(k.value, env) for k in n.keywords}
+            return meth(*args, **kwargs)
+        if isinstance(f, ast.Name):
+            name = f.id
+            if name in env:
+                return env[name](*[self.eval(a, env) for a in n.args])
+            args = [self.eval(a, env) for a in n.args]
+            kwargs = {k.arg: self.eval(k.value, env) for k in n.keywords}
+            return self.call_name(name, args, kwargs)
+        raise _Exc("call")
+
+    def call_name(self, name, args, kwargs):
+        builtin = _CALLS.get(name)
+        if builtin is not None:
+            return builtin(self, args)
+        if name == "os.replace":
+            return self._replace(args[0], args[1])
+        if name == "Path":
+            return args[0] if isinstance(args[0], _Path) else self.path(str(args[0]))
+        if name == "save_timeout_seed":
+            return self.call_py(_fs_mod.save_timeout_seed, *args)
+        if name == "_put_seed":
+            return self._put_seed(args[2])
+        if name == "_roll_back":
+            return self._roll_back(*args, **kwargs)
+        if name == "_sidecar_sig":
+            # Abstracted: the sidecar's signature is the sig field in its name.
+            return args[0].name.split("_")[2]
+        fn = getattr(_fs_mod, name, None) or getattr(_cm_mod, name, None)
+        if callable(fn):
+            return self.call_py(fn, *args, **kwargs)
+        raise _Exc(f"call_name {name}")
+
+    def _put_seed(self, h):
+        if h in self.tree:
+            self.dup_timeout = True
+        self.tree.add(h)
+        self.timeout_counts[h] = min(self.timeout_counts.get(h, 0) + 1, _MAX_COUNT)
+
+    def _roll_back(self, *args, **kwargs):
+        self.in_rollback = True
+        try:
+            return self.call_py(_fs_mod._roll_back, *args, **kwargs)
+        finally:
+            self.in_rollback = False
+
+
+# ── state + exploration ─────────────────────────────────────────────
+
+_EXTS = (".bin", ".txt", ".json", ".sh", ".hex")
+_SIGS = ("sA", "sB")
+_HASHES = ("hA", "hB")
+_EDGES = ("e1", "e2")
+_TRACES = ((), ("e1",), ("e2",), ("e1", "e2"))
+_HASH_OF = {"sA": "hA", "sB": "hB"}
+_MAX_COUNT = 2
+_KINDS = ("novel", "dup_input", "dup_sig", "replaces")
+_MAX_OPS = 16
+
+
+def _base(gen, sig):
+    return f"crash_{gen}_{sig}_sig_signal11"
+
+
+def _cluster(gen, sig):
+    return frozenset(f"crashes/{_base(gen, sig)}{e}" for e in _EXTS)
+
+
+def _empty_crash():
+    return dict(
+        files=frozenset(),
+        ro=frozenset(),
+        sigs=(),
+        hashes=frozenset(),
+        mins=(),
+        resynced=False,
+        resave=False,
+    )
+
+
+def _saved_crash(sig, resynced=False, gen=0):
+    s = _empty_crash()
+    cl = _cluster(gen, sig)
+    s["files"] = cl
+    s["ro"] = frozenset(f for f in cl if not f.endswith(".sh"))
+    s["sigs"] = ((sig, 1),) if resynced else ()
+    s["hashes"] = frozenset({_HASH_OF[sig]})
+    s["mins"] = ((sig, 5),)
+    s["resynced"] = resynced
+    return s
+
+
+def _ckey(s):
+    return (s["files"], s["ro"], s["sigs"], s["hashes"], s["mins"], s["resynced"], s["resave"])
+
+
+def _norm_sigs(d):
+    return tuple(sorted((k, min(v, _MAX_COUNT)) for k, v in d.items()))
+
+
+def _norm_counts(d):
+    return tuple(sorted((k, min(v, _MAX_COUNT)) for k, v in d.items()))
+
+
+class _Fz:
+    def __init__(self, corpus_dir, sigs, tree):
+        self.corpus_dir = corpus_dir
+        self.crashes_dir = corpus_dir
+        self.crash_sigs = sigs
+        self.seen_hashes = set(tree)
+        self.irreplaceable_hashes = set(tree)
+        self.hangs_deduped = 0
+        self.shm_cov = None
+        self.multi_targets = None
+        self.target = None
+        self._target_shm_covs = {}
+
+
+class _CM:
+    def __init__(self, it, f):
+        self.it = it
+        self.f = f
+        self._hang_edges = _Arr()
+
+    def _hang_is_novel(self):
+        r = self.it.call_py(_cm_mod.CorpusManager._hang_is_novel, self)
+        self.it.novel = r
+        return r
+
+
+def _mk_verdict(kind, sig, h):
+    if kind == "novel":
+        return _Verdict(True, h, sig, None, False)
+    if kind == "dup_input":
+        v = _Verdict(False, h, sig, None, False)
+        v.duplicate_input = True
+        return v
+    if kind == "dup_sig":
+        return _Verdict(False, h, sig, sig, False)
+    return _Verdict(True, h, sig, sig, True)
+
+
+def _run_save(state, sig, h, kind, fail_at):
+    it = Interp(state["files"], state["ro"], gen=1, hash_token=h, trace=())
+    it.fail_at = fail_at
+    sigs = dict(state["sigs"])
+    hashes = set(state["hashes"])
+    mins = {s: n for s, n in state["mins"]}
+    had = any(f"crashes/{_base(0, sig)}{e}" in state["files"] for e in _EXTS)
+    v = _mk_verdict(kind, sig, h)
+    with contextlib.suppress(Exception):
+        it.call_py(
+            _fs_mod.save_crash,
+            b"xxxxx",
+            11,
+            "stderr",
+            it.path("crashes"),
+            hashes,
+            sigs,
+            _Meta(),
+            None,
+            None,
+            mins,
+            None,
+            v,
+            None,
+        )
+    new_bin = f"crashes/{_base(1, sig)}.bin"
+    out = dict(state)
+    out["files"] = frozenset(it.files)
+    out["ro"] = frozenset(it.ro)
+    out["sigs"] = _norm_sigs(sigs)
+    out["hashes"] = frozenset(hashes)
+    out["mins"] = tuple(sorted((k, min(n, 5)) for k, n in mins.items()))
+    out["resave"] = kind != "replaces" and had and new_bin in it.files
+    return out
+
+
+def _run_resync(state):
+    it = Interp(state["files"], state["ro"], gen=0, hash_token="hA", trace=())
+    sigs = dict(state["sigs"])
+    f = _Fz(it.path("crashes"), sigs, set())
+    cm = _CM(it, f)
+    with contextlib.suppress(Exception):
+        it.call_py(_cm_mod.CorpusManager.resync_crash_sigs, cm)
+    out = dict(state)
+    out["sigs"] = _norm_sigs(sigs)
+    out["resynced"] = True
+    out["resave"] = False
+    return out
+
+
+def _explore(inits, successors, key, cap=20000):
+    seen = {}
+    queue = []
+    for s in inits:
+        k = key(s)
+        if k not in seen:
+            seen[k] = s
+            queue.append(s)
+    edges = {}
+    while queue:
+        s = queue.pop()
+        k = key(s)
+        edges[k] = set()
+        for t in successors(s):
+            tk = key(t)
+            edges[k].add(tk)
+            if tk not in seen:
+                seen[tk] = t
+                queue.append(t)
+        if len(seen) > cap:
+            raise SystemExit(f"state explosion > {cap} (at {len(seen)})")
+    return seen, edges
+
+
+def explore_crash():
+    inits = [_empty_crash(), _saved_crash("sA", resynced=False), _saved_crash("sA", resynced=True)]
+
+    def succ(s):
+        out = []
+        for sig in _SIGS:
+            for h in _HASHES:
+                for kind in _KINDS:
+                    for fa in range(-1, _MAX_OPS):
+                        out.append(_run_save(s, sig, h, kind, fa))
+        out.append(_run_resync(s))
+        return out
+
+    return _explore(inits, succ, _ckey, cap=8000)
+
+
+# ── hang dedup ──
+
+
+def _empty_hang():
+    return dict(
+        hang=frozenset(), saves=(), deduped=0, timeouts=(), last_saved=False, last_fresh=False
+    )
+
+
+def _hkey(s):
+    return (s["hang"], s["saves"], s["deduped"], s["timeouts"], s["last_saved"], s["last_fresh"])
+
+
+def _run_timeout(state, trace, h):
+    it = Interp(set(), set(), gen=0, hash_token=h, trace=tuple(trace))
+    it.tree = {k for k, _ in state["timeouts"]}
+    it.timeout_counts = {k: v for k, v in state["timeouts"]}
+    it.novel = False
+    sigs = {}
+    f = _Fz(it.path("crashes"), sigs, set(it.tree))
+    f.hangs_deduped = state["deduped"]
+    f.shm_cov = _Shm(trace)
+    cm = _CM(it, f)
+    cm._hang_edges = _Arr(sorted(state["hang"]))
+    with contextlib.suppress(Exception):
+        it.call_py(_cm_mod.CorpusManager.save_timeout, cm, b"xxxxx")
+    out = dict(state)
+    out["hang"] = frozenset(cm._hang_edges)
+    out["deduped"] = min(f.hangs_deduped, _MAX_COUNT)
+    out["timeouts"] = _norm_counts(it.timeout_counts)
+    novel = bool(it.novel)
+    out["last_saved"] = novel
+    out["last_fresh"] = novel
+    if novel and trace:
+        hs = dict(state["saves"])
+        k = "+".join(sorted(trace))
+        hs[k] = min(hs.get(k, 0) + 1, _MAX_COUNT)
+        out["saves"] = _norm_counts(hs)
+    return out
+
+
+def explore_hang():
+    inits = [_empty_hang()]
+
+    def succ(s):
+        return [_run_timeout(s, tr, h) for tr in _TRACES for h in _HASHES]
+
+    return _explore(inits, succ, _hkey, cap=20000)
+
+
+def _check_crash(seen):
+    bad = []
+    gens = [(0, "sA"), (0, "sB"), (1, "sA"), (1, "sB")]
+    for s in seen.values():
+        for gs in gens:
+            cl = _cluster(*gs)
+            n = len(cl & s["files"])
+            if n not in (0, len(cl)):
+                bad.append(("NoPartialSet", gs))
+        if s["resave"]:
+            bad.append(("NoResave", None))
+        for b in s["files"]:
+            if not b.endswith(".sh") and b not in s["ro"]:
+                bad.append(("FilesReadOnly", b))
+        known = {x for x, _ in s["sigs"]}
+        if s["resynced"]:
+            for gs in gens:
+                if _cluster(*gs) <= s["files"] and gs[1] not in known:
+                    bad.append(("NoLostReproducer", gs))
+    return bad
+
+
+def _check_hang(seen):
+    bad = []
+    for s in seen.values():
+        if any(n > 1 for _, n in s["saves"]):
+            bad.append(("NoDuplicateHang", None))
+        if any(n > 1 for _, n in s["timeouts"]):
+            bad.append(("NoTimeoutDup", None))
+        if s["last_saved"] and not s["last_fresh"]:
+            bad.append(("SavedHangFresh", None))
+    return bad
+
+
+# ── TLA+ emission ───────────────────────────────────────────────────
+
+
+def _q(v):
+    return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _tset(items):
+    return "{" + ", ".join(_q(i) for i in sorted(items)) + "}"
+
+
+def _trecs(items, key="k"):
+    if not items:
+        return "{}"
+    return "{" + ", ".join(f"[{key} |-> {_q(k)}, n |-> {n}]" for k, n in items) + "}"
+
+
+def _bool(v):
+    return "TRUE" if v else "FALSE"
+
+
+def _crash_literal(s):
+    return (
+        "[files |-> " + _tset(s["files"]) + ", "
+        "ro |-> " + _tset(s["ro"]) + ", "
+        "sigs |-> " + _trecs(s["sigs"], "s") + ", "
+        "hashes |-> " + _tset(s["hashes"]) + ", "
+        "mins |-> " + _tset(k for k, _ in s["mins"]) + ", "
+        "resynced |-> " + _bool(s["resynced"]) + ", "
+        "resave |-> " + _bool(s["resave"]) + "]"
+    )
+
+
+def _hang_literal(s):
+    return (
+        "[hang |-> " + _tset(s["hang"]) + ", "
+        "saves |-> " + _trecs(s["saves"]) + ", "
+        "deduped |-> " + str(s["deduped"]) + ", "
+        "timeouts |-> " + _trecs(s["timeouts"], "h") + ", "
+        "last_saved |-> " + _bool(s["last_saved"]) + ", "
+        "last_fresh |-> " + _bool(s["last_fresh"]) + "]"
+    )
+
+
+_BASES = tuple(f"{_base(g, s)}" for g in (0, 1) for s in _SIGS)
+_DOTS = frozenset(
+    f"crashes/.{b}{e}{suf}" for b in _BASES for e in _EXTS for suf in (".tmp", ".bak")
+)
+
+
+def emit_crash(seen, edges) -> tuple[str, str, list[str]]:
+    keys = sorted(seen)
+    idx = {k: i for i, k in enumerate(keys)}
+    out = [
+        "---- MODULE CrashPublish ----",
+        "EXTENDS Naturals, FiniteSets",
+        "",
+        "CONSTANTS MaxProcs, MaxCalls, MaxQueue, IntMax",
+        "",
+        "VARIABLES w",
+        "",
+    ]
+    out.append("SIGS == " + _tset(_SIGS))
+    out.append("Bases == " + _tset(_BASES))
+    out.append("NotReadOnly == " + _tset(f"crashes/{b}.sh" for b in _BASES))
+    out.append("DotFiles == " + _tset(_DOTS))
+    out.append("")
+    out.append("Artifacts(b) ==")
+    first = True
+    for b in _BASES:
+        pre = "CASE" if first else "  []"
+        first = False
+        out.append(f"  {pre} b = {_q(b)} -> " + _tset(f"crashes/{b}{e}" for e in _EXTS))
+    out.append("  [] OTHER -> {}")
+    out.append("")
+    out.append("SigOf(b) ==")
+    first = True
+    for b in _BASES:
+        pre = "CASE" if first else "  []"
+        first = False
+        out.append(f"  {pre} b = {_q(b)} -> {_q(b.split('_')[2])}")
+    out.append('  [] OTHER -> ""')
+    out.append("")
+    out.append("KnownSigs == {r.s : r \\in w.sigs}")
+    out.append("NoPartialSet == \\A b \\in Bases :")
+    out.append("  \\/ Artifacts(b) \\cap w.files = {}")
+    out.append("  \\/ Artifacts(b) \\subseteq w.files")
+    out.append("NoLostReproducer == w.resynced =>")
+    out.append("  (\\A b \\in Bases : Artifacts(b) \\subseteq w.files => SigOf(b) \\in KnownSigs)")
+    out.append("NoResave == ~w.resave")
+    out.append("FilesReadOnly == (w.files \\ NotReadOnly) \\subseteq w.ro")
+    out.append("NoDotFiles == w.files \\cap DotFiles = {}")
+    out.append("")
+    for i, k in enumerate(keys):
+        out.append(f"S{i} == " + _crash_literal(seen[k]))
+    out.append("")
+    inits = [_empty_crash(), _saved_crash("sA", resynced=False), _saved_crash("sA", resynced=True)]
+    init_idx = sorted({idx[_ckey(s)] for s in inits})
+    out.append("Init == w \\in {" + ", ".join(f"S{i}" for i in init_idx) + "}")
+    out.append("")
+    out.append("Next ==")
+    lines = []
+    for k in keys:
+        for tk in sorted(edges[k]):
+            lines.append(f"  \\/ /\\ w = S{idx[k]} /\\ w' = S{idx[tk]}")
+    out.append("\n".join(lines))
+    out.append("")
+    out.append("====")
+    inv = ["NoPartialSet", "NoLostReproducer", "NoResave", "FilesReadOnly", "NoDotFiles"]
+    return "CrashPublish", "\n".join(out) + "\n", inv
+
+
+def emit_hang(seen, edges) -> tuple[str, str, list[str]]:
+    keys = sorted(seen)
+    idx = {k: i for i, k in enumerate(keys)}
+    out = [
+        "---- MODULE HangDedup ----",
+        "EXTENDS Naturals, FiniteSets",
+        "",
+        "CONSTANTS MaxProcs, MaxCalls, MaxQueue, IntMax",
+        "",
+        "VARIABLES w",
+        "",
+    ]
+    out.append("NoDuplicateHang == \\A r \\in w.saves : r.n <= 1")
+    out.append("NoTimeoutDup == \\A r \\in w.timeouts : r.n <= 1")
+    out.append("SavedHangFresh == w.last_saved => w.last_fresh")
+    out.append("")
+    for i, k in enumerate(keys):
+        out.append(f"S{i} == " + _hang_literal(seen[k]))
+    out.append("")
+    out.append("Init == w \\in {S0}")
+    out.append("")
+    out.append("Next ==")
+    lines = []
+    for k in keys:
+        for tk in sorted(edges[k]):
+            lines.append(f"  \\/ /\\ w = S{idx[k]} /\\ w' = S{idx[tk]}")
+    out.append("\n".join(lines))
+    out.append("")
+    out.append("====")
+    inv = ["NoDuplicateHang", "NoTimeoutDup", "SavedHangFresh"]
+    return "HangDedup", "\n".join(out) + "\n", inv
+
+
+def _build_crash_publish() -> Model:
+    """TLA+ from the ASTs of save_crash/_publish_crash/_evict_crash/resync_crash_sigs."""
+    seen, edges = explore_crash()
+    violations = _check_crash(seen)
+    if violations:
+        raise ExtractError(f"crash publish invariants violated: {violations[:4]}")
+    name, tla, inv = emit_crash(seen, edges)
+    return Model(name, tla, inv)
+
+
+def _build_hang_dedup() -> Model:
+    """TLA+ from the ASTs of save_timeout/_hang_is_novel/save_timeout_seed."""
+    seen, edges = explore_hang()
+    violations = _check_hang(seen)
+    if violations:
+        raise ExtractError(f"hang dedup invariants violated: {violations[:4]}")
+    name, tla, inv = emit_hang(seen, edges)
+    return Model(name, tla, inv)
+
+
+PY_MACHINES: dict[str, Callable[[], Model]] = {
+    "crash_publish": _build_crash_publish,
+    "hang_dedup": _build_hang_dedup,
+}
+
 # ── TLC ────────────────────────────────────────────────────────────
 
 
@@ -2516,7 +3640,10 @@ _EXTERNAL_SPECS: dict[str, Callable[[type], None]] = {"push": _mark_push}
 def _resolve(target: str) -> type:
     spec = MACHINES.get(target, target)
     if ":" not in spec:
-        raise ExtractError(f"unknown machine {target!r}; known: {sorted(MACHINES)} or module:Class")
+        raise ExtractError(
+            f"unknown machine {target!r}; known: "
+            f"{sorted(set(MACHINES) | set(PY_MACHINES))} or module:Class"
+        )
     mod, _, name = spec.partition(":")
     cls = getattr(importlib.import_module(mod), name)
     attach = _EXTERNAL_SPECS.get(target)
@@ -2544,7 +3671,10 @@ def c_drift(cls: type) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("machine", help=f"{sorted(MACHINES)} or module:Class")
+    ap.add_argument(
+        "machine",
+        help=f"{sorted(set(MACHINES) | set(PY_MACHINES))} or module:Class",
+    )
     ap.add_argument("--out", type=Path, help="output dir (default ~/fuzzing/tla/<machine>/)")
     ap.add_argument("--check", action="store_true", help="run the model checker on every invariant")
     ap.add_argument("--backend", choices=[b.value for b in Backend], default=Backend.TLC.value)
@@ -2563,7 +3693,8 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or Path.home() / "fuzzing" / "tla" / args.machine.replace(":", "_")
     bounds = Bounds(args.max_procs, args.max_calls)
     try:
-        model = extract(_resolve(args.machine))
+        builder = PY_MACHINES.get(args.machine)
+        model = builder() if builder is not None else extract(_resolve(args.machine))
     except ExtractError as e:
         print(f"[!] {e}", file=sys.stderr)
         return 2

@@ -22,6 +22,7 @@ import subprocess
 
 import pytest
 
+from fuzzer_tool.services.runner import TargetRunner
 from tests.conftest import requires_clang
 from tests.test_regression_shim_audit import _build, _clean_env
 
@@ -31,6 +32,13 @@ EXIT_ROUNDS = 30
 BIG_SLOTS = 1 << 12  # __AFL_PH_BIG_SLOTS
 TOMB_FRACTION = 4  # compaction once tombs exceed BIG_SLOTS / TOMB_FRACTION
 PH_FLAGS = ("-D__AFL_PRIVATE_HEAP=1", "-fno-builtin", "-pthread")
+_EXIT_BASE = 128
+
+
+class _Fuzzer:
+    extra_crash_codes: set[int] = set()
+    last_report = None
+
 
 _SRC = r"""
 #include <err.h>
@@ -63,6 +71,7 @@ static double now_ms(void) {
 
 static int ok_entry(const uint8_t *d, size_t n) { (void)d; (void)n; return 0; }
 static int segv_entry(const uint8_t *d, size_t n) { (void)d; (void)n; raise(SIGSEGV); return 0; }
+static int trap_entry(const uint8_t *d, size_t n) { (void)d; (void)n; raise(SIGTRAP); return 0; }
 
 /* ── handlers ── */
 static volatile int host_hits;
@@ -272,6 +281,10 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(m, "nested_ok")) return nested(0);
     if (!strcmp(m, "nested_crash")) return nested(1);
+    if (!strcmp(m, "trap")) {
+        printf("rc=%d\n", __afl_guarded_call(trap_entry, 0, 0));
+        return 0;
+    }
 #if __AFL_PRIVATE_HEAP
     if (!strcmp(m, "lock_tick")) return lock_tick(0, 10000000);
     if (!strcmp(m, "lock_tick_spin")) return lock_tick(1, 200000);
@@ -434,3 +447,27 @@ def test_regression_crash_keeps_other_threads_lock(heap):
     f = _fields(r.stdout)
     assert r.returncode == 0, r.stderr[-500:]
     assert (f["cleared"], f["rc"], f["crash"]) == ("0", "0", str(-signal.SIGSEGV))
+
+
+# ── SIGTRAP caught by the guard ──────────────────────────────────────────
+
+
+@requires_clang
+def test_regression_sig_trap_caught_by_guard(plain):
+    """SIGTRAP inside a guarded call returns -SIGTRAP; fuzzer does not die with 'Trace/breakpoint trap (core dumped)'."""
+    r = _run(plain, "trap")
+    assert r.returncode == 0, r.stderr[-500:]
+    assert int(_fields(r.stdout)["rc"]) == -signal.SIGTRAP
+
+
+@pytest.fixture
+def runner() -> TargetRunner:
+    return TargetRunner(_Fuzzer())  # type: ignore[arg-type]
+
+
+@requires_clang
+def test_regression_sig_trap_is_crash_code(runner: TargetRunner) -> None:
+    """Adversarial: GStreamer/ffmpeg may raise SIGTRAP via __builtin_trap / int3;
+    without adding it to __afl_guard_signals the fuzzer dies with 'Trace/breakpoint trap (core dumped)'."""
+    assert runner.is_crash(_EXIT_BASE + signal.SIGTRAP, "")
+    assert runner.is_interesting(_EXIT_BASE + signal.SIGTRAP, "")

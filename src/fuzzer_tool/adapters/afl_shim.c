@@ -6954,7 +6954,7 @@ static struct sigaction __afl_old_handlers[8];
 /* No SIGPIPE: its default (and Python's SIG_IGN) is not a crash, and a
  * host interpreter writing to a closed pipe must get EPIPE, not a jump. */
 static int __afl_guard_signals[] = {
-    SIGSEGV, SIGABRT, SIGFPE, SIGBUS, SIGILL, SIGSYS,
+    SIGSEGV, SIGABRT, SIGFPE, SIGBUS, SIGILL, SIGSYS, SIGTRAP,
 };
 #define __afl_NUM_GUARD_SIGNALS \
     (int)(sizeof(__afl_guard_signals) / sizeof(__afl_guard_signals[0]))
