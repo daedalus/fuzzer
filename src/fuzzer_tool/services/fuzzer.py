@@ -7512,7 +7512,9 @@ class Fuzzer:
             # A silent skip hides why --save-core produced nothing (child did
             # not crash, or the shim failed to attach): always say why, with the
             # child log when it wrote one (a clean exit leaves stderr empty).
-            reason = note.strip() if note and note.strip() else "child exited without a signal death"
+            reason = (
+                note.strip() if note and note.strip() else "child exited without a signal death"
+            )
             print(f"[!coredump] no core for {crash_file}.bin: {reason}")
             return
         # crash_file is a base name string (e.g. "crash_12345_sig_signal11")
@@ -11205,6 +11207,7 @@ class Fuzzer:
                 )
         print(f"[*] Seed: {self.seed}")
         self._report_rng_health()
+        print(f"[*] Fuzzer PID: {os.getpid()}")
         # Target profile summary
         if self._profile.functions:
             profile_cache = Path(self.target).with_suffix(

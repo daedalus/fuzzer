@@ -72,6 +72,7 @@ static double now_ms(void) {
 static int ok_entry(const uint8_t *d, size_t n) { (void)d; (void)n; return 0; }
 static int segv_entry(const uint8_t *d, size_t n) { (void)d; (void)n; raise(SIGSEGV); return 0; }
 static int trap_entry(const uint8_t *d, size_t n) { (void)d; (void)n; raise(SIGTRAP); return 0; }
+static int int3_entry(const uint8_t *d, size_t n) { (void)d; (void)n; __builtin_debugtrap(); return 0; }
 
 /* ── handlers ── */
 static volatile int host_hits;
@@ -285,6 +286,11 @@ int main(int argc, char **argv) {
         printf("rc=%d\n", __afl_guarded_call(trap_entry, 0, 0));
         return 0;
     }
+    if (!strcmp(m, "int3")) {
+        int rc = __afl_guarded_call(int3_entry, 0, 0);
+        printf("rc=%d ok=%d\n", rc, __afl_guarded_call(ok_entry, 0, 0));
+        return 0;
+    }
 #if __AFL_PRIVATE_HEAP
     if (!strcmp(m, "lock_tick")) return lock_tick(0, 10000000);
     if (!strcmp(m, "lock_tick_spin")) return lock_tick(1, 200000);
@@ -458,6 +464,15 @@ def test_regression_sig_trap_caught_by_guard(plain):
     r = _run(plain, "trap")
     assert r.returncode == 0, r.stderr[-500:]
     assert int(_fields(r.stdout)["rc"]) == -signal.SIGTRAP
+
+
+@requires_clang
+def test_regression_sig_trap_int3_caught(plain):
+    """Breakpoint instruction (libglib G_BREAKPOINT), not raise(): kernel SIGTRAP is caught; next call runs clean."""
+    r = _run(plain, "int3")
+    assert r.returncode == 0, r.stderr[-500:]
+    f = _fields(r.stdout)
+    assert (int(f["rc"]), int(f["ok"])) == (-signal.SIGTRAP, 0)
 
 
 @pytest.fixture

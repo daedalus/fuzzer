@@ -14,6 +14,7 @@
 #include <gst/gst.h>
 #include <gst/base/gsttypefindhelper.h>
 #include <string.h>
+#include "glib_log_depth.h"
 
 extern void __afl_map_edge(unsigned int cur_loc);
 
@@ -76,6 +77,16 @@ static unsigned g_n_parsers, g_n_sinks;
 static void drop_gst_log(const gchar *domain, GLogLevelFlags level,
                          const gchar *msg, gpointer data) {
     (void)domain; (void)level; (void)msg; (void)data;
+}
+
+/* GLib fatal hook: keep CRITICAL/WARNING non-fatal. A guard siglongjmp out of
+ * g_logv leaks its per-thread depth, so every later g_log is "recursed" and
+ * aborts (subparse drain: gst_adapter_map 'size > 0' -> false SIGABRT).
+ * GLib never consults this for G_LOG_LEVEL_ERROR, which still aborts. */
+static gboolean keep_running(const gchar *domain, GLogLevelFlags level,
+                             const gchar *msg, gpointer data) {
+    (void)domain; (void)level; (void)msg; (void)data;
+    return FALSE;
 }
 
 static GstFlowReturn drop_chain(GstPad *pad, GstObject *parent, GstBuffer *buf) {
@@ -195,7 +206,9 @@ static void fuzz_gst_init(void) {
         g_log_set_default_handler(drop_gst_log, NULL);       /* any domain */
         g_log_set_handler(NULL, quiet, drop_gst_log, NULL);  /* NULL domain */
         g_log_set_handler("GStreamer", quiet, drop_gst_log, NULL);
+        g_test_log_set_fatal_handler(keep_running, NULL);
     }
+    log_depth_find();
     gst_init(NULL, NULL);
     GST_PLUGIN_STATIC_REGISTER(typefindfunctions);
     GST_PLUGIN_STATIC_REGISTER(isomp4);
@@ -225,6 +238,7 @@ int fuzz_gstreamer(const unsigned char *buf, size_t size) {
     __afl_map_edge(0x3000);
     if (size < 8) { __afl_map_edge(0x3001); return 0; }
     fuzz_gst_init();
+    log_depth_reset();   /* abandoned exec: else every log goes "(recursed)" to stderr */
 
     /* Leftovers mean the timeout guard abandoned the last exec mid-stream.
      * Its objects may sit under locks the interrupted stack held, so they
