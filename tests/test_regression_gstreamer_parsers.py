@@ -99,6 +99,7 @@ const gchar *g_getenv(const gchar *a) { (void)a; return NULL; }
 void g_log_set_default_handler(GLogFunc f, gpointer d) { (void)f; (void)d; }
 void g_log_set_handler(const gchar *a, GLogLevelFlags b, GLogFunc f, gpointer d)
 { (void)a; (void)b; (void)f; (void)d; }
+void g_test_log_set_fatal_handler(GTestLogFatalFunc f, gpointer d) { (void)f; (void)d; }
 void gst_init(int *a, char ***b) { (void)a; (void)b; }
 static GstCaps *tracked_caps(const char *name)
 {

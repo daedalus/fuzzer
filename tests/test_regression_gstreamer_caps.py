@@ -75,6 +75,8 @@ void g_setenv(const gchar *, const gchar *, gboolean);
 const gchar *g_getenv(const gchar *);
 void g_log_set_default_handler(GLogFunc, gpointer);
 void g_log_set_handler(const gchar *, GLogLevelFlags, GLogFunc, gpointer);
+typedef gboolean (*GTestLogFatalFunc)(const gchar *, GLogLevelFlags, const gchar *, gpointer);
+void g_test_log_set_fatal_handler(GTestLogFatalFunc, gpointer);
 void gst_init(int *, char ***);
 GstCaps *gst_type_find_helper_for_data(GstObject *, const guint8 *, gsize,
                                        GstTypeFindProbability *);
@@ -146,6 +148,7 @@ const gchar *g_getenv(const gchar *a) { (void)a; return NULL; }
 void g_log_set_default_handler(GLogFunc f, gpointer d) { (void)f; (void)d; }
 void g_log_set_handler(const gchar *a, GLogLevelFlags b, GLogFunc f, gpointer d)
 { (void)a; (void)b; (void)f; (void)d; }
+void g_test_log_set_fatal_handler(GTestLogFatalFunc f, gpointer d) { (void)f; (void)d; }
 void gst_init(int *a, char ***b) { (void)a; (void)b; }
 GstCaps *gst_type_find_helper_for_data(GstObject *o, const guint8 *d, gsize n,
                                        GstTypeFindProbability *p)
