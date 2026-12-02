@@ -16,8 +16,6 @@ against the real implementation (no shell-out, no luck — Hard Rule 39/46).
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -37,68 +35,73 @@ needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tool
 _MODELS = ("MutantRing", "OpGenetic", "MdlSwap", "FormatGate")
 
 
-def _tlc(model: str, spec: str | None = None) -> set[str]:
-    """Violated invariant names of *model* (empty: clean)."""
-    tmp = _TLA / f".{model}_run"
-    tmp.mkdir(exist_ok=True)
-    (tmp / f"{model}.tla").write_text(spec if spec is not None else (_TLA / f"{model}.tla").read_text())
+def _tlc(tmp: Path, model: str, spec: str | None = None) -> set[str]:
+    """Violated invariant names of *model* (empty: clean); a run with no verdict fails."""
+    (tmp / f"{model}.tla").write_text(
+        spec if spec is not None else (_TLA / f"{model}.tla").read_text()
+    )
     (tmp / f"{model}.cfg").write_text((_TLA / f"{model}.cfg").read_text())
-    out = subprocess.run(
-        ["java", "-cp", str(_JAR), "tlc2.TLC", "-nowarning", "-cleanup", "-metadir", str(tmp / "s"),
-         f"{model}.tla"],
-        cwd=tmp, capture_output=True, text=True, check=False,
-    ).stdout
-    assert "Error: Parsing" not in out and "Fatal" not in out, out[-500:]
-    import re
-
-    names = set(re.findall(r"Invariant (\w+) is violated", out))
-    shutil.rmtree(tmp, ignore_errors=True)
-    return names
+    res = tla_extract.run_spec(tmp, model, _JAR)
+    assert res.completed, res.violations
+    return set(res.violations)
 
 
 @needs_tlc
 @pytest.mark.parametrize("model", _MODELS)
-def test_model_invariants_hold(model):
-    assert _tlc(model) == set()
+def test_model_invariants_hold(tmp_path, model):
+    assert _tlc(tmp_path, model) == set()
 
 
 # ── mutated specs must fail named invariants ──────────────────────────
 
-_MUTANTS = {
+# (model, old, new, invariant): each mutant changes an action, never the invariant.
+_MUTANTS = [
     # the ring keyed by output alone: another parent's rejection answers
-    "MutantRing": (
-        "AnswerSound == ~fresh \/ ~lastA \/ (lastQ[2] \\in ring[lastQ[1]])",
-        "AnswerSound == ~fresh \/ ~lastA \/ (lastQ[2] \\in ring[3 - lastQ[1]])",
+    (
+        "MutantRing",
+        "/\\ lastA' = (o \\in ring[p])",
+        "/\\ lastA' = (\\E q \\in Parents : o \\in ring[q])",
         "AnswerSound",
     ),
-    # elite not preserved: evolution may replace the top slot
-    "OpGenetic": (
-        "PopBounded == /\\ Len(pop) = N",
-        "PopBounded == /\\ Len(pop) = 1",
-        "PopBounded",
+    # arming takes any plan, not the slot's own
+    ("OpGenetic", "/\\ armed' = pop[i]", "/\\ armed' \\in Plans", "ArmSuffix"),
+    # evolution may replace the elite slot
+    (
+        "OpGenetic",
+        "/\\ \\A i \\in 1..N : fit[i] > fit[j] \\/ (fit[i] = fit[j] /\\ i >= j)",
+        "/\\ TRUE",
+        "TopKept",
     ),
     # the swap drops the safety valve: an edge-losing swap passes
-    "MdlSwap": (
+    (
+        "MdlSwap",
         "Swap == /\\ ~swapped /\\ ~rejected /\\ Better /\\ held \\subseteq newbie",
         "Swap == /\\ ~swapped /\\ ~rejected /\\ Better",
         "NoEdgeLost",
     ),
+    # the swap ignores the compression oracle
+    (
+        "MdlSwap",
+        "Swap == /\\ ~swapped /\\ ~rejected /\\ Better /\\ held \\subseteq newbie",
+        "Swap == /\\ ~swapped /\\ ~rejected /\\ held \\subseteq newbie",
+        "OnlyBetter",
+    ),
     # the gate promotes on volume, not distinct seeds
-    "FormatGate": (
+    (
+        "FormatGate",
         "IF Cardinality(sup) >= K /\\ prom = FALSE",
         "IF Cardinality(sup) >= 1 /\\ prom = FALSE",
         "PromNeedsK",
     ),
-}
+]
 
 
 @needs_tlc
-@pytest.mark.parametrize("model", sorted(_MUTANTS))
-def test_mutated_spec_fails_its_invariant(model):
-    old, new, invariant = _MUTANTS[model]
+@pytest.mark.parametrize(("model", "old", "new", "invariant"), _MUTANTS)
+def test_mutated_spec_fails_its_invariant(tmp_path, model, old, new, invariant):
     text = (_TLA / f"{model}.tla").read_text()
     assert old in text, old
-    assert invariant in _tlc(model, spec=text.replace(old, new))
+    assert invariant in _tlc(tmp_path, model, spec=text.replace(old, new))
 
 
 # ── real code, same properties ────────────────────────────────────────

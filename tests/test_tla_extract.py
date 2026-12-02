@@ -215,6 +215,29 @@ def test_regression_thread_hang_flags(tmp_path):
         assert "NoHang" in res.violations, (hung.__name__, res.violations)
 
 
+_TINY = """---- MODULE Tiny ----
+EXTENDS Naturals
+VARIABLE x
+Init == x \\in {INIT}
+Next == x' = x
+Pos == x >= 0
+===="""
+
+
+@needs_tlc
+@pytest.mark.parametrize(
+    ("init", "inv", "completed"),
+    [("{0}", "Pos", True), ("{}", "Pos", False), ("{0}", "Undefined", False)],
+)
+def test_regression_run_spec_no_false_clean(tmp_path, init, inv, completed):
+    """An empty Init or an undefined invariant is no verdict, never clean (control: {0}/Pos)."""
+    (tmp_path / "Tiny.tla").write_text(_TINY.replace("{INIT}", init))
+    (tmp_path / "Tiny.cfg").write_text(f"INIT Init\nNEXT Next\nINVARIANT {inv}\n")
+    res = tla_extract.run_spec(tmp_path, "Tiny", _JAR)
+    assert res.completed is completed
+    assert (not res.violations) is completed
+
+
 def test_regression_thread_bare_raise_first_pass():
     """The handler's exception slot is known before its statements compile."""
     model = tla_extract.extract(fx.ReraiseThread)
@@ -301,9 +324,8 @@ def test_forkserver_entries():
 @needs_tlc
 def test_forkserver_check_runs(tmp_path):
     res = _check(ForkserverRunner, tmp_path)
-    assert res.completed
-    known = set(tla_extract.BUILTIN_INVARIANTS) | set(ForkserverRunner.__tla_machine__.invariants)
-    assert set(res.violations) <= known
+    assert res.completed and res.states > 0
+    assert not res.violations, sorted(res.violations)
 
 
 @pytest.mark.parametrize("name", sorted(tla_extract.MACHINES))
@@ -311,6 +333,20 @@ def test_machine_extracts(name):
     """Every registered machine stays inside the subset (no TLC needed)."""
     model = tla_extract.extract(tla_extract._resolve(name))
     assert "Init ==" in model.tla
+
+
+def _machine_model(name: str) -> tla_extract.Model:
+    builder = tla_extract.PY_MACHINES.get(name)
+    return builder() if builder is not None else tla_extract.extract(tla_extract._resolve(name))
+
+
+@needs_tlc
+@pytest.mark.parametrize("name", sorted(set(tla_extract.MACHINES) | set(tla_extract.PY_MACHINES)))
+def test_machine_checks_clean(tmp_path, name):
+    """Every registered machine is model-checked to a full, clean verdict."""
+    res = tla_extract.check(_machine_model(name), tmp_path, _JAR, tla_extract.Bounds())
+    assert res.completed and res.states > 0, name
+    assert not res.violations, (name, sorted(res.violations))
 
 
 @needs_tlc

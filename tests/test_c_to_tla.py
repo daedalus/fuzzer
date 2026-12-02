@@ -37,6 +37,11 @@ def _once(old: str, new: str, nth: int = 0) -> str:
     return old.join(parts[: nth + 1]) + new + old.join(parts[nth + 1 :])
 
 
+def _short_id(v) -> str:
+    """The mutated C is no test id: it lands in PYTEST_CURRENT_TEST and java's exec fails (E2BIG)."""
+    return v if len(str(v)) < 64 else "c"
+
+
 @pytest.mark.parametrize(
     ("name", "mutated", "expected"),
     [
@@ -50,6 +55,7 @@ def _once(old: str, new: str, nth: int = 0) -> str:
         # the landing path forgets to pop the frame
         ("landing_keeps_frame", _once("__afl_guard_jmp = prev;", "", 1), "NoDeadFrame"),
     ],
+    ids=_short_id,
 )
 def test_c_mutants_are_caught(tmp_path, name, mutated, expected):
     assert expected in _violations(mutated, tmp_path)

@@ -5,9 +5,15 @@
 # counterexample, otherwise the model stopped being able to see the bug.
 # Usage: tools/tla/run_shim_table.sh [path/to/tla2tools.jar]
 set -u
-cd "$(dirname "$0")"
-JAR="${1:-${TLA2TOOLS:-$HOME/fuzzing/vendoring/tla/tla2tools.jar}}"
+JAR="${1:-${TLA2TOOLS:-${FUZZ_VENDOR_ROOT:-$HOME/fuzzing/vendoring}/tla/tla2tools.jar}}"
 [ -f "$JAR" ] || { echo "tla2tools.jar not found: $JAR (run tools/vendor_tla.sh)"; exit 2; }
+JAR="$(cd "$(dirname "$JAR")" && pwd)/$(basename "$JAR")"
+# TLC writes states/ and traces next to the spec: run on a copy, never in the source tree.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+src="$(cd "$(dirname "$0")" && pwd)"
+(cd "$src" && cp ShimTable*.tla ShimTable*.cfg "$work"/)
+cd "$work"
 export JAVA_TOOL_OPTIONS=
 rc=0
 for m in ShimTable ShimTableRace; do
@@ -15,7 +21,7 @@ for m in ShimTable ShimTableRace; do
 done
 echo "SANY: ok"
 check() {  # config module expected-regex label
-  out=$(java -cp "$JAR" tlc2.TLC -config "$1.cfg" "$2" -workers 2 -nowarning 2>&1)
+  out=$(java -cp "$JAR" tlc2.TLC -metadir "$work/states" -config "$1.cfg" "$2" -workers 2 -nowarning 2>&1)
   if echo "$out" | grep -qE "$3"; then echo "ok   $1 ($4)"; else echo "FAIL $1: expected $4"; rc=1; fi
 }
 check ShimTable_current      ShimTable     "No error has been found"             "pass"
@@ -23,5 +29,4 @@ check ShimTable_no_reclaim   ShimTable     "Invariant NoDup is violated"        
 check ShimTable_no_wipe      ShimTable     "Invariant NoGhost is violated"       "negative control: no wipe on tag wrap"
 check ShimTableRace_cas      ShimTableRace "No error has been found"             "pass: CAS claim, the current code"
 check ShimTableRace_plain    ShimTableRace "Invariant LiveComplete is violated"  "negative control: pre-fix plain claim loses an edge"
-rm -rf states ./*_TTrace_*
 exit $rc

@@ -134,3 +134,31 @@ def test_persistent_loader_has_no_wedge(tmp_path):
     assert tla_extract.main(["persistent", "--check", "--out", str(tmp_path)]) == 0
 
     assert tla_recover.main(["--machine", "persistent", "--out", str(tmp_path)]) == 0
+
+
+def test_regression_no_start_state_exits_2(tmp_path):
+    """A --start that matches nothing is no verdict, not "0 wedged" (control: TRUE matches)."""
+    dot = tmp_path / "g.dot"
+    dot.write_text(_dot({1: ("TRUE", 0, True)}, []))
+
+    assert tla_recover.main([str(dot), "--start", r"ready \|-> TRUE", "--goal", "TRUE"]) == 0
+    assert tla_recover.main([str(dot), "--start", r"ready \|-> NOPE", "--goal", "TRUE"]) == 2
+
+
+def test_regression_bounds_read_from_cfg(tmp_path):
+    """--machine judging follows the cfg's MaxCalls / MaxProcs, not hard-coded 4 / 3."""
+    (tmp_path / "PersistentLoader.cfg").write_text(
+        "CONSTANTS MaxProcs = 4\n          MaxCalls = 6\n"
+    )
+
+    assert tla_recover.cfg_bounds(tmp_path / "PersistentLoader.cfg") == (4, 6)
+
+
+@needs_tlc
+def test_regression_partial_graph_exits_2(tmp_path):
+    """A TLC run with no verdict (here: a broken spec) leaves no graph to judge."""
+    assert tla_extract.main(["persistent", "--check", "--out", str(tmp_path)]) == 0
+    spec = tmp_path / "PersistentLoader.tla"
+    spec.write_text(spec.read_text().replace("Init ==", "Init == FALSE /\\", 1))
+
+    assert tla_recover.main(["--machine", "persistent", "--out", str(tmp_path)]) == 2

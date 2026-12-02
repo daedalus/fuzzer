@@ -4,34 +4,54 @@ The unmutated model must pass; each negative control must still produce its name
 counterexample, and the pre-fix plain-store claim must still lose an edge.
 """
 
-import os
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-_JAR = Path(os.environ.get("TLA2TOOLS", Path.home() / "fuzzing/vendoring/tla/tla2tools.jar"))
-_SCRIPT = Path(__file__).resolve().parent.parent / "tools/tla/run_shim_table.sh"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import tla_extract  # noqa: E402
 
-needs_tlc = pytest.mark.skipif(
-    not _JAR.exists() or shutil.which("java") is None,
-    reason="tla2tools.jar or java missing (tools/vendor_tla.sh)",
-)
+_JAR = tla_extract.find_jar()
+_TLA = Path(__file__).resolve().parent.parent / "tools/tla"
+_SCRIPT = _TLA / "run_shim_table.sh"
+
+needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tools/vendor_tla.sh)")
+
+
+def _run(script: Path) -> str:
+    """Run an expected-outcome script; it must pass and leave the source tree untouched."""
+    before = sorted(p.name for p in _TLA.iterdir())
+    r = subprocess.run(
+        ["bash", str(script), str(_JAR)], capture_output=True, text=True, timeout=600
+    )
+    assert r.returncode == 0, r.stdout + r.stderr[-800:]
+    assert sorted(p.name for p in _TLA.iterdir()) == before
+    return r.stdout
 
 
 @needs_tlc
 def test_shim_table_configs_behave_as_expected():
-    r = subprocess.run(
-        ["bash", str(_SCRIPT), str(_JAR)], capture_output=True, text=True, timeout=600
-    )
-    out = r.stdout
-    assert r.returncode == 0, out + r.stderr[-800:]
+    out = _run(_SCRIPT)
     for line in (
         "ok   ShimTable_current (pass)",
         "ok   ShimTable_no_reclaim (negative control: stale slot not reclaimed)",
         "ok   ShimTable_no_wipe (negative control: no wipe on tag wrap)",
         "ok   ShimTableRace_cas (pass: CAS claim, the current code)",
         "ok   ShimTableRace_plain (negative control: pre-fix plain claim loses an edge)",
+    ):
+        assert line in out, out
+
+
+@needs_tlc
+def test_kill_children_configs_behave_as_expected():
+    out = _run(_TLA / "run_kill_children.sh")
+    for line in (
+        "ok   rlock_guard (pass)",
+        "ok   plain_lockfree (pass)",
+        "ok   plain_guard (negative control: old Lock deadlocks)",
+        "ok   rlock_noguard (negative control: no own_pgid guard)",
+        "ok   leak_gap (negative control: pre-setsid child skipped)",
     ):
         assert line in out, out

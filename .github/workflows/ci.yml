@@ -38,15 +38,30 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,smt]"
+          pip install -e ".[dev,smt,tla]"
+
+      # TLC (tla2tools.jar) for the TLA+ model tests: without it ~100 tests
+      # skip silently (tests/test_tla_*.py, *_tla*.py, the model harnesses).
+      - name: Set up Java (TLC)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Vendor TLC
+        run: tools/vendor_tla.sh
 
       - name: Verify the toolchain-gated tests are not skipped
         run: |
           python - <<'PY'
           import importlib.util, os, shutil, subprocess, sys, tempfile
+          sys.path.insert(0, "tools")
+          import tla_extract
           missing = [n for n, ok in
                      (("clang", shutil.which("clang")),
-                      ("z3", importlib.util.find_spec("z3")))
+                      ("z3", importlib.util.find_spec("z3")),
+                      ("tla2tools.jar", tla_extract.find_jar()),
+                      ("tree_sitter_c", importlib.util.find_spec("tree_sitter_c")))
                      if not ok]
           if missing:
               sys.exit(f"toolchain missing: {', '.join(missing)} — "

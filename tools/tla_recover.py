@@ -52,11 +52,20 @@ RECOVERY = {
             "start": r"ready \|-> TRUE",
             "goal": r"ready \|-> TRUE",
             "skip": {"Call_stop"},
-            "unjudged": r"nproc \|-> 3",
+            "unjudged": r"nproc \|-> {max_procs}",
         },
     ),
 }
 _FIELDS = ("ready", "restarting", "proc", "last", "ret", "calls", "setup")
+
+
+_BOUND_RE = re.compile(r"\b(MaxProcs|MaxCalls)\s*=\s*(\d+)")
+
+
+def cfg_bounds(cfg: Path) -> tuple[int, int]:
+    """``(MaxProcs, MaxCalls)`` the spec was generated with (tla_extract writes them)."""
+    found = dict(_BOUND_RE.findall(cfg.read_text()))
+    return int(found["MaxProcs"]), int(found["MaxCalls"])
 
 
 def parse_dot(text: str):
@@ -154,14 +163,19 @@ def dump_graph(machine: str, out: Path | None, dot: Path) -> int:
             file=sys.stderr,
         )
         return 2
+    # -continue: a violation must not cut the graph short (unexpanded states read as wedges).
     with tempfile.TemporaryDirectory() as meta:
         cmd = [
             "java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC",
-            "-deadlock", "-workers", "1", "-cleanup", "-metadir", meta,
+            "-deadlock", "-continue", "-workers", "1", "-cleanup", "-metadir", meta,
             "-dump", "dot,actionlabels", str(dot), "-config", f"{module}.cfg", module,
         ]  # fmt: skip
-        subprocess.run(cmd, cwd=out, capture_output=True, text=True, check=False)
-    return 0 if dot.is_file() else 2
+        log = subprocess.run(cmd, cwd=out, capture_output=True, text=True, check=False).stdout
+    if tla_extract._DONE in log and dot.is_file():
+        return 0
+
+    print(f"[!] TLC gave no full graph:\n{log[-2000:]}", file=sys.stderr)
+    return 2
 
 
 def main(argv=None) -> int:
@@ -179,15 +193,34 @@ def main(argv=None) -> int:
     ap.add_argument("--unjudged", help="regex: states the bound makes undecidable")
     args = ap.parse_args(argv)
 
-    spec = dict(RECOVERY[args.machine][1]) if args.machine else {}
-    dot = args.dot
-    if args.machine and dot is None:
-        dot = Path(tempfile.mkdtemp()) / "graph.dot"
-        if (rc := dump_graph(args.machine, args.out, dot)) != 0:
-            return rc
-    if dot is None or not (args.machine or (args.start and args.goal)):
-        ap.error("give --machine, or a dot file with --start and --goal")
+    if not args.machine:
+        if args.dot is None or not (args.start and args.goal):
+            ap.error("give --machine, or a dot file with --start and --goal")
+        return _judge(args, args.dot, {}, None)
 
+    module, spec = RECOVERY[args.machine]
+    out = args.out or Path.home() / "fuzzing" / "tla" / args.machine
+    cfg = out / f"{module}.cfg"
+    if not cfg.is_file():
+        print(
+            f"[!] no {cfg}: run `python tools/tla_extract.py {args.machine} --check`",
+            file=sys.stderr,
+        )
+        return 2
+    max_procs, max_calls = cfg_bounds(cfg)
+    spec = {**spec, "unjudged": spec["unjudged"].format(max_procs=max_procs)}
+    if args.dot is not None:
+        return _judge(args, args.dot, spec, max_calls)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        dot = Path(tmp) / "graph.dot"
+        if (rc := dump_graph(args.machine, out, dot)) != 0:
+            return rc
+        return _judge(args, dot, spec, max_calls)
+
+
+def _judge(args, dot: Path, spec: dict, max_calls: int | None) -> int:
+    """Wedges of the graph in *dot*: 0 none, 1 found, 2 no start state (no verdict)."""
     labels, initial, edges = parse_dot(dot.read_text())
     wedges, parent, ok = find_wedges(
         labels,
@@ -196,10 +229,14 @@ def main(argv=None) -> int:
         start=args.start or spec["start"],
         goal=args.goal or spec["goal"],
         skip=set(args.skip_action) or spec.get("skip", set()),
-        max_calls=args.max_calls if args.max_calls is not None else (4 if args.machine else None),
+        max_calls=args.max_calls if args.max_calls is not None else max_calls,
         slack=args.slack,
         unjudged=args.unjudged or spec.get("unjudged"),
     )
+    if not parent:
+        print("[!] no initial state matches --start: nothing judged", file=sys.stderr)
+        return 2
+
     print(f"[*] {len(parent)} reachable, {len(ok)} can reach the goal, {len(wedges)} wedged")
     if not wedges:
         return 0

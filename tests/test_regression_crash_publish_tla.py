@@ -14,7 +14,6 @@ Two things keep them honest:
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,14 +41,9 @@ def _tlc(tmp: Path, model: tla_extract.Model, spec: str | None = None) -> set[st
     tmp.mkdir(exist_ok=True)
     (tmp / f"{model.name}.tla").write_text(spec if spec is not None else model.tla)
     (tmp / f"{model.name}.cfg").write_text(model.cfg(tla_extract.Bounds()))
-    out = subprocess.run(
-        ["java", "-XX:+UseParallelGC", "-cp", str(_JAR), "tlc2.TLC", "-deadlock", "-continue",
-         "-workers", "1", "-cleanup", "-metadir", str(tmp / "s"),
-         "-config", f"{model.name}.cfg", model.name],
-        cwd=tmp, capture_output=True, text=True, check=False,
-    ).stdout  # fmt: skip
-    assert "Error: Parsing" not in out and "Fatal" not in out, out[-600:]
-    return set(re.findall(r"Invariant (\w+) is violated", out))
+    res = tla_extract.run_spec(tmp, model.name, _JAR)
+    assert res.completed, res.violations
+    return set(res.violations)
 
 
 @pytest.fixture(scope="module")

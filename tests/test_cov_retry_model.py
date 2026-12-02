@@ -14,7 +14,6 @@ drops). Two things keep it honest:
 import itertools
 import random
 import re
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,14 +47,9 @@ def _tlc(tmp_path, *, cfg, nids, retry, spec=None):
     body = re.sub(r"NIds = \d+", f"NIds = {nids}", body)
     body = re.sub(r"MaxRetry = \d+", f"MaxRetry = {retry}", body)
     (tmp_path / "run.cfg").write_text(body)
-    out = subprocess.run(
-        ["java", "-XX:+UseParallelGC", "-cp", str(_JAR), "tlc2.TLC", "-deadlock", "-continue",
-         "-workers", "4", "-cleanup", "-metadir", str(tmp_path / "s"), "-config", "run.cfg",
-         "CovRetry"],
-        cwd=tmp_path, capture_output=True, text=True, check=False,
-    ).stdout  # fmt: skip
-    assert "Error: Parsing" not in out and "Fatal" not in out, out[-600:]
-    return set(re.findall(r"Invariant (\w+) is violated", out))
+    res = tla_extract.run_spec(tmp_path, "CovRetry", _JAR, cfg="run.cfg", workers=4)
+    assert res.completed, res.violations
+    return set(res.violations)
 
 
 @needs_tlc

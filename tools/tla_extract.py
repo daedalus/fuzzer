@@ -3825,6 +3825,7 @@ def write(model: Model, out: Path, bounds: Bounds) -> None:
 
 _STATES_RE = re.compile(r"(\d+) distinct states found")
 _DONE = "Model checking completed. No error has been found."
+_NO_VERDICT = "TLC_ERROR"
 # One report per violating state under -continue; the trace runs to the next "Error:"
 # line or the closing summary.
 _VIOLATION_RE = re.compile(
@@ -3847,35 +3848,51 @@ def _violations(log: str) -> dict[str, str]:
     return found
 
 
-def _run_tlc(model: Model, out: Path, jar: Path) -> tuple[str, str]:
+def _run_tlc(spec_dir: Path, module: str, cfg: str, jar: Path, workers: int) -> tuple[str, str]:
     # -continue: a violation does not stop the run, so every invariant gets its verdict.
     cmd = [
         "java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC",
-        "-deadlock", "-continue", "-workers", "1", "-cleanup",
-        "-metadir", str(out / "states"),
-        "-config", f"{model.name}.cfg", model.name,
+        "-deadlock", "-continue", "-workers", str(workers), "-cleanup",
+        "-metadir", str(spec_dir / "states"),
+        "-config", cfg, module,
     ]  # fmt: skip
     proc = subprocess.run(
-        cmd, cwd=out, capture_output=True, text=True, timeout=_TLC_TIMEOUT, check=False
+        cmd, cwd=spec_dir, capture_output=True, text=True, timeout=_TLC_TIMEOUT, check=False
     )
     return proc.stdout, proc.stderr
+
+
+def run_spec(
+    spec_dir: Path, module: str, jar: Path, cfg: str = "", workers: int = 1
+) -> CheckResult:
+    """TLC over a written ``<module>.tla`` (+ cfg) in *spec_dir*.
+
+    Completed only on TLC's clean finish over at least one state: an undefined
+    invariant, a parse error or an empty Init is no verdict, never "clean".
+    """
+    log, err = _run_tlc(spec_dir, module, cfg or f"{module}.cfg", jar, workers)
+    found = _STATES_RE.findall(log)
+    states = int(found[-1]) if found else 0
+    violations = _violations(log)
+    if _DONE in log and states > 0:
+        return CheckResult(True, violations, states)
+
+    violations[_NO_VERDICT] = "TLC error (no verdict):\n" + (log + err)[-4000:]
+    return CheckResult(False, violations, states)
 
 
 def check(model: Model, out: Path, jar: Path, bounds: Bounds) -> CheckResult:
     """Run TLC once over every invariant; collect each violated one's trace."""
     write(model, out, bounds)
-    log, err = _run_tlc(model, out, jar)
-    found = _STATES_RE.findall(log)
-    states = int(found[-1]) if found else 0
-    violations = _violations(log)
-    if _DONE in log:
-        return CheckResult(True, violations, states)
+    res = run_spec(out, model.name, jar)
+    if res.completed:
+        return res
 
     # A parse or runtime error is no verdict: never report an unviolated invariant as ok.
-    error = "TLC error (no verdict):\n" + (log + err)[-4000:]
+    error = res.violations.pop(_NO_VERDICT)
     for inv in model.invariants:
-        violations.setdefault(inv, error)
-    return CheckResult(False, violations, states)
+        res.violations.setdefault(inv, error)
+    return res
 
 
 class Backend(Enum):

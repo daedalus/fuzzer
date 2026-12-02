@@ -26,13 +26,13 @@ def _check(cls, out: Path) -> tla_extract.CheckResult:
     return tla_extract.check(tla_extract.extract(cls), out, _JAR, tla_extract.Bounds())
 
 
-def _mutant(tmp_path: Path, name: str, old: str, new: str):
+def _mutant(tmp_path: Path, name: str, old: str, new: str, monkeypatch):
     assert _SRC.count(old) == 1, old
     path = tmp_path / f"shim_mutant_{name}.py"
     path.write_text(_SRC.replace(old, new))
     spec = importlib.util.spec_from_file_location(path.stem, path)
     mod = importlib.util.module_from_spec(spec)
-    sys.modules[path.stem] = mod
+    monkeypatch.setitem(sys.modules, path.stem, mod)  # dropped after the test
     spec.loader.exec_module(mod)
     return mod.ShimGuard
 
@@ -55,8 +55,8 @@ def test_shim_guard_model_holds(tmp_path):
         ("no_hand_back", "        self._handed_back = True\n", "", "HandlersLiveInFrame"),
     ],
 )
-def test_shim_guard_mutants_are_caught(tmp_path, name, old, new, invariant):
-    res = _check(_mutant(tmp_path, name, old, new), tmp_path / name)
+def test_shim_guard_mutants_are_caught(tmp_path, monkeypatch, name, old, new, invariant):
+    res = _check(_mutant(tmp_path, name, old, new, monkeypatch), tmp_path / name)
     assert invariant in res.violations
 
 
