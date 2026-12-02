@@ -2175,16 +2175,17 @@ STUBEOF
     return 1
 }
 
-# $1 variant ("" or "_asan"), $2 wrapper flags, [$3 cc]
+# $1 variant ("" or "_asan"), $2 wrapper flags, [$3 cc], [$4 .so suffix override]
 build_gstreamer_versions() {
     [ "$WITH_GSTREAMER" -eq 1 ] || return 0
-    local variant="${1:-}" flags="$2" cc="${3:-$DEFAULT_CC}"
+    local variant="${1:-}" flags="$2" cc="${3:-$DEFAULT_CC}" suffix_override="${4:-}"
     build_vendored_gstreamer "$variant" || return 0
     local build_tag="noasan" name_suffix="_noasan"
     if [ "$variant" = "_asan" ]; then
         build_tag="asan"
         name_suffix="_asan"
     fi
+    [ -n "$suffix_override" ] && name_suffix="$suffix_override"
     local BUILD_DIR="$FUZZ_BUILD_ROOT/gstreamer-$GSTREAMER_VERSION-$build_tag"
     local so="$TARGETS/gstreamer_read_${GSTREAMER_VERSION}${name_suffix}.so"
 
@@ -2210,6 +2211,12 @@ build_gstreamer_versions() {
     local extra="-Wl,-Bsymbolic -Wl,-z,nodelete -Wl,--export-dynamic"
     mkdir -p "$(dirname "$so")"
     build_so_target "$TARGETS_SRC/gstreamer_read.c" "$so" "$link_libs" "$extra $flags" "$cc" "$inc"
+}
+
+# IJON_SET / IJON_STATE in gstreamer_read.c change coverage even without
+# --ijon, so they get their own .so on the noasan tree (as ffmpeg _ijon).
+build_gstreamer_version_ijon() {
+    build_gstreamer_versions "" "$GSTREAMER_COV_FLAGS -DFUZZ_IJON" "" "_ijon"
 }
 
 # ── Build simple .so targets ────────────────────────────────────
@@ -3464,7 +3471,7 @@ print_feature_matrix() {
     state=$([ -n "$ffvers" ] && [ $((BUILD_ASAN + BUILD_NOSAN)) -gt 0 ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "ffmpeg versions" "$state" "${ffvers:-none, run tools/vendor_ffmpeg.sh --top=3} (exe + .so, _asan/_noasan/_ubsan)"
     state=$([ "$WITH_GSTREAMER" -eq 1 ] && [ $((BUILD_ASAN + BUILD_NOSAN)) -gt 0 ] && echo "BUILD" || echo "SKIP")
-    printf '  %-20s %-12s %s\n' "gstreamer" "$state" "$([ "$WITH_GSTREAMER" -eq 1 ] && echo "$GSTREAMER_SRC" || echo "not vendored — run tools/vendor_gstreamer.sh") (_noasan/_asan .so)"
+    printf '  %-20s %-12s %s\n' "gstreamer" "$state" "$([ "$WITH_GSTREAMER" -eq 1 ] && echo "$GSTREAMER_SRC" || echo "not vendored — run tools/vendor_gstreamer.sh") (_noasan/_asan/_ijon .so)"
 
     state=$([ "$BUILD_ASAN" -eq 1 ] && echo "ON" || echo "OFF")
     printf '  %-20s %-12s %s\n' "ASAN variants" "$state" "executables + .so targets"
@@ -3602,6 +3609,7 @@ if [ "$BUILD_NOSAN" -eq 1 ]; then
     build_vendored_ffmpeg_sancov ""
     build_ffmpeg_versions "_noasan" ""
     build_gstreamer_versions "" "$GSTREAMER_COV_FLAGS"
+    build_gstreamer_version_ijon
     build_ffmpeg_version_ijon
     build_simple_so_targets "_nosan" "" "No-ASAN"
     build_standalone_so_targets "_nosan" "" "No-ASAN"
