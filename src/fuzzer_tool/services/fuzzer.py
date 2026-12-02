@@ -3247,6 +3247,11 @@ class Fuzzer:
         self.crash_count = 0
         self.coredump_count = 0
         self.save_core = save_core
+        # --save-core is armed only after seed calibration: RLIMIT_CORE stays
+        # untouched and no core is written while seeds are calibrated. Crashes
+        # found meanwhile are queued and dumped once armed.
+        self._core_armed = False
+        self._deferred_cores: list[tuple[bytes, str]] = []
         self.timeout_count = 0
         self.start_time = self._clock.time()
         # Host-clock start for the status line; start_time may be virtual.
@@ -7409,8 +7414,27 @@ class Fuzzer:
         """
         crash_file = self._corpus_manager.save_crash(data, returncode, stderr)
         if crash_file and getattr(self, "save_core", False):
-            self._dump_crash_core(data, crash_file)
+            if getattr(self, "_core_armed", True):
+                self._dump_crash_core(data, crash_file)
+            else:
+                # Seed calibration still running: queue, dump once armed.
+                self._deferred_cores.append((data, crash_file))
         return crash_file
+
+    def _arm_core_dumps(self) -> None:
+        """Enable OS core dumps and flush crashes queued during calibration."""
+        if self._core_armed:
+            return
+        self._core_armed = True
+        if not getattr(self, "save_core", False):
+            return
+        from fuzzer_tool.adapters.coredump import enable_core_dumps
+
+        enable_core_dumps()
+        print("[*] OS core dumps enabled (RLIMIT_CORE=unlimited)")
+        queued, self._deferred_cores = self._deferred_cores, []
+        for data, crash_file in queued:
+            self._dump_crash_core(data, crash_file)
 
     def _prune_crash_data(self) -> None:
         """Trim crash structures when they exceed MAX_CRASH_SIGS.
@@ -11404,6 +11428,7 @@ class Fuzzer:
                 print("[*] WFC: enabled — structural chunk reordering and pixel generation active")
 
             self._calibrate_seed_baselines()
+            self._arm_core_dumps()
 
             self._print_enabled_features()
             print("[*] Starting fuzzing...\n")

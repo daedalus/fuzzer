@@ -679,13 +679,10 @@ def cmd_fuzz(args):
         set_kill_children_enabled(False)
         print("[*] Child process groups will NOT be killed on exit")
 
-    # --save-core: raise RLIMIT_CORE before any child spawns so a crash outside
-    # the in-process guard (fork targets, --abort-is-crash) leaves a core dump.
+    # --save-core: RLIMIT_CORE is raised by Fuzzer._arm_core_dumps() once seed
+    # calibration has finished, not here; calibration crashes are queued.
     if getattr(args, "save_core", False):
-        from fuzzer_tool.adapters.coredump import enable_core_dumps
-
-        enable_core_dumps()
-        print("[*] OS core dumps enabled (RLIMIT_CORE=unlimited)")
+        print("[*] --save-core: OS core dumps will be enabled after seed calibration")
 
     # A1 — alignment cost limits. The Myers path itself is unconditional (it
     # fixes an OOM, not a benchmark); these only tune where it gives up.

@@ -1,9 +1,10 @@
 """Regression: a novel crash dumps its core whatever pass found it.
 
-The initial seed replay and the calibration pass run before/outside the main
-loop, so any gate on a "calibration finished" flag silently drops cores for
-exactly the crash-on-load corpora ``--save-core`` exists to explain. The dump
-must hang off the single choke point every crash path goes through:
+Cores are armed only after seed calibration (RLIMIT_CORE untouched and no
+core written while seeds calibrate). A crash found earlier, by the initial
+seed replay or the calibration pass, is queued, not dropped, and dumped when
+``_arm_core_dumps`` runs, so crash-on-load corpora still get their cores. The
+dump hangs off the single choke point every crash path goes through:
 ``Fuzzer.save_crash``.
 """
 
@@ -30,7 +31,8 @@ def _fuzzer(name: str | None, *, save_core: bool, calibration_complete: bool) ->
     f = SimpleNamespace(
         _corpus_manager=_CorpusManager(name),
         save_core=save_core,
-        calibration_complete=calibration_complete,
+        _core_armed=calibration_complete,
+        _deferred_cores=[],
         dumped=[],
     )
     f._dump_crash_core = lambda seed, crash_file: f.dumped.append((seed, crash_file))
@@ -47,11 +49,33 @@ def test_novel_crash_dumps_core():
     assert f.dumped == [(b"\x00seed", _CRASH_NAME)]
 
 
-def test_dumps_core_before_calibration_completes():
-    """The initial seed replay runs with the flag still False; it must dump."""
+def test_no_core_dump_during_calibration_then_flushed_when_armed(monkeypatch):
+    """Calibration crash: no dump, no RLIMIT_CORE; armed later it dumps once."""
+    import fuzzer_tool.adapters.coredump as cd
+
+    enabled: list[bool] = []
+    monkeypatch.setattr(cd, "enable_core_dumps", lambda: enabled.append(True))
     f = _fuzzer(_CRASH_NAME, save_core=True, calibration_complete=False)
     assert _save(f) == _CRASH_NAME
+    assert f.dumped == []
+    assert enabled == []
+    assert f._deferred_cores == [(b"\x00seed", _CRASH_NAME)]
+    Fuzzer._arm_core_dumps(f)
+    assert enabled == [True]
     assert f.dumped == [(b"\x00seed", _CRASH_NAME)]
+    assert f._deferred_cores == []
+    assert f._core_armed is True
+
+
+def test_arm_without_save_core_never_enables(monkeypatch):
+    import fuzzer_tool.adapters.coredump as cd
+
+    enabled: list[bool] = []
+    monkeypatch.setattr(cd, "enable_core_dumps", lambda: enabled.append(True))
+    f = _fuzzer(_CRASH_NAME, save_core=False, calibration_complete=False)
+    Fuzzer._arm_core_dumps(f)
+    assert enabled == []
+    assert f._core_armed is True
 
 
 def test_no_dump_when_save_core_off():
