@@ -501,6 +501,8 @@ class CorpusManager:
 
     # Variable edge ids of the seed being trimmed (--cov-retry); empty outside a trim.
     _trim_variable: frozenset[int] = frozenset()
+    # Crash alerts (push, email); OFF during startup calibration.
+    _alerts: Switch = Switch.ON
 
     def __init__(self, fuzzer):
         self.f = fuzzer
@@ -1038,8 +1040,8 @@ class CorpusManager:
                 gdb_queue.enqueue(meta, data, returncode, str(result))
         else:
             f._last_crash_signature = None
-        # A smaller trigger of a known bug is no news.
-        alert = result and not verdict.replaces
+        # A smaller trigger of a known bug is no news; nor is a calibration crash.
+        alert = result and not verdict.replaces and self._alerts is Switch.ON
         if alert and getattr(f, "email_on_crash", None) is not None:
             self._mail_crash(result, returncode, stderr)
         if alert and getattr(f, "_push", None) is not None:
@@ -1381,6 +1383,10 @@ class CorpusManager:
             )
         except Exception as exc:  # never let mail failure kill the campaign
             print(f"[!] crash email failed: {exc}")
+
+    def set_alerts(self, mode: Switch) -> None:
+        """Gate crash push/email; crashes are saved either way."""
+        self._alerts = mode
 
     def _push_crash(self, result, returncode: int, stderr: str) -> None:
         """Queue the crash push; never blocks, a spawn failure never kills the campaign."""

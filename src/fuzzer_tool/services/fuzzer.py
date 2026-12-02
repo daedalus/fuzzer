@@ -11267,6 +11267,9 @@ class Fuzzer:
 
         i = 0
         try:
+            # Calibration runs known seeds: save their crashes, don't alert.
+            self._corpus_manager.set_alerts(Switch.OFF)
+
             # Run each seed as-is before mutating — catches crashes in the
             # initial corpus and gathers baseline coverage.
             for seed in list(self.corpus):
@@ -11431,6 +11434,7 @@ class Fuzzer:
                 print("[*] WFC: enabled — structural chunk reordering and pixel generation active")
 
             self._calibrate_seed_baselines()
+            self._corpus_manager.set_alerts(Switch.ON)
             self._arm_core_dumps()
 
             self._print_enabled_features()
