@@ -619,7 +619,7 @@ class TestCmdReplayExtended:
 
         args = argparse.Namespace(
             target=str(target),
-            crash_file=str(tmp_path / "nonexistent.bin"),
+            crash_file=[str(tmp_path / "nonexistent.bin")],
             timeout=5,
             file_mode=False,
             target_args=None,

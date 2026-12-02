@@ -2822,27 +2822,27 @@ class _ReplayTally:
 
 
 def cmd_replay(args):
-    """Replay a crash input (or every input in a dir) against the target, ``--repeat`` times."""
+    """Replay crash inputs (files, or every input in a dir) against the target, ``--repeat`` times."""
     _validate_target(args.target)
 
-    crash_path = Path(args.crash_file)
-    shown = _printable(args.crash_file)
-    # Before exists(): it follows the link.
-    if crash_path.is_symlink():
-        print(f"[-] Crash path is a symlink: {shown}", file=sys.stderr)
-        return 1
-    if not crash_path.exists():
-        print(f"[-] Crash file not found: {shown}", file=sys.stderr)
-        return 1
+    # Validate every path before building the runner.
+    crash_paths = [Path(p) for p in args.crash_file]
+    for crash_path in crash_paths:
+        if not _replay_path_ok(crash_path):
+            return 1
     if args.repeat < 1:
         print(f"[-] -N/--repeat must be >= 1, got {args.repeat}", file=sys.stderr)
         return 1
 
     tally = _ReplayTally()
-    is_dir = crash_path.is_dir()
-    inputs = _replay_inputs(crash_path, tally.scan_failed) if is_dir else iter((crash_path,))
+    # Tally line for dirs and multi-path globs; a lone file keeps the plain verdict.
+    is_dir = len(crash_paths) > 1 or crash_paths[0].is_dir()
+    inputs = itertools.chain.from_iterable(
+        _replay_inputs(p, tally.scan_failed) if p.is_dir() else (p,) for p in crash_paths
+    )
     first = next(inputs, None)
     if first is None:
+        shown = " ".join(_printable(str(p)) for p in crash_paths)
         print(f"[-] No crash inputs in {shown}", file=sys.stderr)
         return 1
 
@@ -2867,6 +2867,19 @@ def cmd_replay(args):
     if is_dir:
         print(tally.summary())
     return 0 if tally.hits else 1
+
+
+def _replay_path_ok(crash_path: Path) -> bool:
+    """False (reported) for a symlinked or missing crash path."""
+    shown = _printable(str(crash_path))
+    # Before exists(): it follows the link.
+    if crash_path.is_symlink():
+        print(f"[-] Crash path is a symlink: {shown}", file=sys.stderr)
+        return False
+    if not crash_path.exists():
+        print(f"[-] Crash file not found: {shown}", file=sys.stderr)
+        return False
+    return True
 
 
 class _Verdict(Enum):
@@ -9378,7 +9391,9 @@ def _build_parser() -> _Parsers:
     replay_parser.add_argument("target", help="Path to target binary")
     replay_parser.add_argument(
         "crash_file",
-        help="Crash input file, or a dir: replays every input below it (skips .json/.txt/.log)",
+        nargs="+",
+        help="Crash input files or dirs: a dir replays every input below it "
+        "(skips .json/.txt/.log)",
     )
     replay_parser.add_argument("-t", "--timeout", type=float, default=1, help="Timeout in seconds")
     replay_parser.add_argument(

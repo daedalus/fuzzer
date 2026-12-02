@@ -461,6 +461,50 @@ class TestReplayDir:
         assert self.resets == len(inputs)
         assert "not isolated" not in capsys.readouterr().err
 
+    def _files(self, tmp_path, datas: list[bytes]) -> list[str]:
+        paths = []
+        for i, data in enumerate(datas):
+            p = tmp_path / f"f{i}.bin"
+            p.write_bytes(data)
+            paths.append(str(p))
+        return paths
+
+    def test_regression_many_paths(self, monkeypatch, tmp_path, scripted, capsys):
+        # Shell-expanded glob: every path replays, in argv order, on one runner.
+        datas = [BENIGN, CRASH, BENIGN]
+        d = self._dir(tmp_path, {"x.bin": CRASH})
+        exe = shutil.which("true")
+        assert exe is not None
+
+        assert _main(monkeypatch, exe, *self._files(tmp_path, datas), str(d)) == REPRODUCED
+        assert self.seen == [*datas, CRASH]
+        assert (self.builds, self.stops) == (1, 1)
+        assert f"2/{len(datas) + 1} files reproduced" in capsys.readouterr().out
+
+    def test_regression_many_paths_clean(self, monkeypatch, tmp_path, scripted, capsys):
+        # Falsification: several clean files must not read as a crash.
+        datas = [BENIGN, BENIGN]
+        exe = shutil.which("true")
+        assert exe is not None
+        assert _main(monkeypatch, exe, *self._files(tmp_path, datas)) == NOT_REPRODUCED
+        assert f"0/{len(datas)} files reproduced" in capsys.readouterr().out
+
+    def test_regression_many_paths_one_missing(self, monkeypatch, tmp_path, scripted, capsys):
+        # Adversarial: one bad path fails before any runner is built.
+        paths = [*self._files(tmp_path, [CRASH]), str(tmp_path / "nope.bin")]
+        exe = shutil.which("true")
+        assert exe is not None
+        assert _main(monkeypatch, exe, *paths) == NOT_REPRODUCED
+        assert (self.builds, self.seen) == (0, [])
+        assert "nope.bin" in capsys.readouterr().err
+
+    def test_regression_one_file_no_summary(self, monkeypatch, tmp_path, scripted, capsys):
+        # Control: a single file keeps the old output, no tally line.
+        exe = shutil.which("true")
+        assert exe is not None
+        assert _main(monkeypatch, exe, *self._files(tmp_path, [CRASH])) == REPRODUCED
+        assert "files reproduced" not in capsys.readouterr().out
+
     def test_regression_no_isolation_warns(self, monkeypatch, tmp_path, scripted, capsys):
         # No snapshot (e.g. shared registry): warn once, verdicts may be order-dependent.
         self.isolates = False
