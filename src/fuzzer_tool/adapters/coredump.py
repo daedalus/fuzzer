@@ -233,11 +233,19 @@ class CoredumpCrosscheck:
         "_attempted": tla.Kind.BOOL,  # ghost: _dump_crash_core ran for it
         "_core": tla.Kind.BOOL,  # a core was copied beside the crash file
         "_told": tla.Kind.BOOL,  # a [!coredump] line said why there is no core
+        "_armed": tla.Kind.BOOL,  # Fuzzer._core_armed: seed calibration finished
+        "_queued": tla.Kind.BOOL,  # Fuzzer._deferred_cores is not empty
+        "_ended": tla.Kind.BOOL,  # run() left its main try (done, Ctrl-C or an error)
     },
     invariants={
         # A novel crash with --save-core on always reaches the dump, whichever pass found it
         # (the gate on a "calibration finished" flag lost the seed-replay and calibration ones).
-        "NoCrashWithoutAttempt": "not (self._novel and self._enabled and not self._attempted)",
+        # A crash found before arming waits in the queue instead.
+        "NoCrashWithoutAttempt": (
+            "not (self._novel and self._enabled and not self._attempted and not self._queued)"
+        ),
+        # A run that ends before arming still says why its queued crashes have no core.
+        "NoLostDeferred": "not (self._ended and self._queued)",
         "NoDumpWhenDisabled": "not (self._attempted and not self._enabled)",
         "NoDumpForKnownCrash": "not (self._attempted and not self._novel)",
         # An attempt ends in a core or a printed reason, never silently.
@@ -253,6 +261,9 @@ class CoreDumpTrigger:
         self._attempted = False
         self._core = False
         self._told = False
+        self._armed = False
+        self._queued = False
+        self._ended = False
 
     @tla.opaque(True, False)
     def _choice(self):
@@ -276,42 +287,68 @@ class CoreDumpTrigger:
             self._told = True
 
     def save_crash(self):
-        """Fuzzer.save_crash: dump for a novel crash only."""
+        """Fuzzer.save_crash: dump for a novel crash only; queue it before arming."""
         self._novel = self._choice()  # corpus_manager.save_crash returned a name
         if self._novel and self._enabled:
+            if self._armed:
+                self._dump()
+            else:
+                self._queued = True
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured and not self._armed and not self._ended")
+    def arm(self):
+        """Fuzzer._arm_core_dumps: after seed calibration, dump the queued crashes."""
+        self._armed = True
+        if self._enabled and self._queued:
+            self._reset()  # the ghosts now follow the queued crash, which was novel
+            self._novel = True
             self._dump()
+        self._queued = False
+
+    @tla.entry(tla.Phase.CALL, requires="self._configured and not self._ended")
+    def end(self):
+        """run() leaves its main try: finished, Ctrl-C, or an error mid-calibration."""
+        self._ended = True
+        self._drop_deferred()
+
+    def _drop_deferred(self):
+        """Fuzzer._drop_deferred_cores: a queued crash says why it has no core."""
+        if self._queued:
+            self._reset()
+            self._told = True
+        self._queued = False
 
     @tla.entry(tla.Phase.CALL, requires="not self._configured")
     def configure(self):
         self._enabled = self._choice()
         self._configured = True
 
-    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    @tla.entry(tla.Phase.CALL, requires="self._configured and not self._armed and not self._ended")
     def crash_seed_replay(self):
         self._reset()
         self.save_crash()
 
-    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    @tla.entry(tla.Phase.CALL, requires="self._configured and not self._armed and not self._ended")
     def crash_calibration(self):
         self._reset()
         self.save_crash()
 
-    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
     def crash_mutation(self):
         self._reset()
         self.save_crash()
 
-    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
     def crash_tcp_ingest(self):
         self._reset()
         self.save_crash()
 
-    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
     def crash_trim(self):
         self._reset()
         self.save_crash()
 
-    @tla.entry(tla.Phase.CALL, requires="self._configured")
+    @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
     def crash_lite(self):
         self._reset()
         self.save_crash()

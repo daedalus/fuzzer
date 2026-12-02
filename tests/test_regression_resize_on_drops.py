@@ -42,13 +42,21 @@ class _FakeShm:
     def read_dropped_edges(self) -> int:
         return self._dropped
 
-    def resize(self, new_size: int) -> None:
+    def resize(self, new_size: int) -> bool:
         self.resized_to.append(new_size)
         self._size = new_size
+        return True
 
     def reset_dropped_edges(self) -> None:
         self.reset_calls += 1
         self._dropped = 0
+
+
+class _NoSegmentShm(_FakeShm):
+    """resize() whose allocation fails: the table stays as it was."""
+
+    def resize(self, new_size: int) -> bool:
+        return False
 
 
 def _make_fuzzer(**kwargs):
@@ -100,6 +108,16 @@ class TestResizeOnDrops:
         f._maybe_resize_on_drops()
         assert shm.reset_calls == 1
         assert shm.read_dropped_edges() == 0
+
+    def test_regression_failed_resize_changes_nothing(self):
+        """shmget failing (resize returns False) leaves map size and drops alone."""
+        shm = _NoSegmentShm(size=8192, dropped=20_000)
+        f = _wire(_make_fuzzer(), shm, observed_edges=6000)
+        before = f.map_size
+        f._maybe_resize_on_drops()
+        assert shm.resized_to == []
+        assert f.map_size == before
+        assert shm.reset_calls == 0
 
     def test_rate_limited_between_checks(self):
         """One resize must not be re-proposed on every tick while the new

@@ -90,3 +90,19 @@ def test_no_dump_for_duplicate_crash():
         f = _fuzzer(name, save_core=True, calibration_complete=True)
         assert _save(f) in (None, False, "")
         assert f.dumped == [], name
+
+
+def test_regression_run_ended_before_arming_says_why(capsys):
+    """A run that ends mid-calibration (Ctrl-C, an error) still names each queued
+    crash and why it has no core (they were dropped silently); control: nothing
+    queued, nothing printed."""
+    f = _fuzzer(_CRASH_NAME, save_core=True, calibration_complete=False)
+    Fuzzer._drop_deferred_cores(f)
+    assert capsys.readouterr().out == ""
+
+    assert _save(f) == _CRASH_NAME
+    Fuzzer._drop_deferred_cores(f)
+    out = capsys.readouterr().out
+    assert "[!coredump]" in out and _CRASH_NAME in out
+    assert f._deferred_cores == []
+    assert f.dumped == []  # no target runs during shutdown

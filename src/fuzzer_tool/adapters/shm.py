@@ -1790,23 +1790,34 @@ class ShmCoverage:
 
     # ── Resize ───────────────────────────────────────────────────────────
 
-    @tla.entry(raises=("OSError",))  # allocation failure: the caller keeps the old table
-    def resize(self, new_num_entries: int) -> None:
+    @tla.entry()
+    def resize(self, new_num_entries: int) -> bool:
         """Resize the hash table (allocates new SHM, copies entries).
 
         Args:
             new_num_entries: New table size (must be > current).
+
+        Returns:
+            True when the table was replaced; False when it was not (no growth,
+            or the allocation failed: the current table stays, coverage goes on).
         """
         new_table_bytes = new_num_entries * SIZEOF_ENTRY
         new_total_bytes = new_table_bytes + SHM_METADATA_SIZE + SHM_TAIL_SIZE
         if self.touched_enabled:
             new_total_bytes += touched_region_bytes(new_num_entries)
         if new_table_bytes <= self.table_bytes:
-            return
+            return False
+
+        # A transient shmget/shmat failure (shmmax, shmall) used to escape into
+        # run() and end the campaign: keep the working table instead.
+        try:
+            new_shm_id, new_ptr = _alloc_segment(new_total_bytes, what="resize")
+        except OSError as exc:
+            print(f"[!] SHM resize skipped, keeping {self.num_entries:,} entries: {exc}")
+            return False
 
         # The old table is not carried over (see below): fold its tags first.
         self._notify_table_loss()
-        new_shm_id, new_ptr = _alloc_segment(new_total_bytes, what="resize")
 
         ctypes.memset(new_ptr, 0, new_total_bytes)
         # Copy the HEADER only, not the table.
@@ -1872,6 +1883,7 @@ class ShmCoverage:
         # and removes any dependence on that being true.
         self._last_edge_count = 0
         self._forget_paths()
+        return True
 
     # ── Lifecycle ────────────────────────────────────────────────────────
 

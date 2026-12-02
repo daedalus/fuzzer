@@ -1752,3 +1752,383 @@ class PipeReader:
 
     def read_exact(self, n, deadline):
         return None
+
+
+_LOCK_PROC = {"_lock": tla.Kind.LOCK, "_proc": tla.Kind.PROC}
+
+
+@tla.machine(state=_LOCK_PROC, model=_SPAWN)
+class WaitLiveThreaded:
+    """Thread model: stop() waits on a live proc without a kill, so it may hang."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = subprocess.Popen(["true"])
+
+    @tla.entry()
+    def stop(self):
+        with self._lock:
+            proc = self._proc
+        if proc is None:
+            return
+        proc.wait()
+        self._proc = None
+
+
+@tla.machine(state=_LOCK_PROC, model=_SPAWN)
+class KillWaitThreaded:
+    """WaitLiveThreaded with the kill before the wait: never hangs."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = subprocess.Popen(["true"])
+
+    @tla.entry()
+    def stop(self):
+        with self._lock:
+            proc = self._proc
+        if proc is None:
+            return
+        proc.kill()
+        proc.wait()
+        self._proc = None
+
+
+_WORKER_PROC = {"_proc": tla.Kind.PROC, "_thread": tla.Kind.THREAD}
+
+
+@tla.machine(state=_WORKER_PROC, model=_SPAWN)
+class WaitLiveWorker:
+    """A worker thread waits on a live proc with no kill: the thread may hang."""
+
+    def __init__(self):
+        self._proc = subprocess.Popen(["true"])
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    @tla.entry()
+    def poke(self):
+        return None
+
+    def _loop(self):
+        self._proc.wait()
+        self._proc = None
+
+
+@tla.machine(state=_WORKER_PROC, model=_SPAWN)
+class KillWaitWorker:
+    """WaitLiveWorker with the kill: the worker always finishes."""
+
+    def __init__(self):
+        self._proc = subprocess.Popen(["true"])
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    @tla.entry()
+    def poke(self):
+        return None
+
+    def _loop(self):
+        self._proc.kill()
+        self._proc.wait()
+        self._proc = None
+
+
+# ── Extractor soundness (review 2026-12-02): bug fixture + fixed twin ──
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class FinallyStaleLocal:
+    """The try drops `p` before returning: the finally must see None and orphan the proc."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def stop(self):
+        p = self._proc
+        try:
+            p = None
+            return 1
+        finally:
+            self._proc = None
+            if p is not None:
+                p.kill()
+                p.wait()
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class FinallyLiveLocal:
+    """FinallyStaleLocal without the drop: the finally reaps the proc."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def stop(self):
+        p = self._proc
+        try:
+            return 1
+        finally:
+            self._proc = None
+            if p is not None:
+                p.kill()
+                p.wait()
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class ZeroIsFalsy:
+    """`n = 0` is falsy: `if not n` drops the live proc."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def stop(self):
+        n = 0
+        if not n:
+            self._proc = None
+        return True
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class OneIsTruthy:
+    """ZeroIsFalsy with `n = 1`: the drop is unreachable."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def stop(self):
+        n = 1
+        if not n:
+            self._proc = None
+        return True
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class BoolNoneJoin:
+    """`ok` stays None when not ready: `ok is None` drops the live proc."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def stop(self):
+        ok = None
+        if self._ready:
+            ok = True
+        if ok is None:
+            self._proc = None
+        return True
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class BoolFalseJoin:
+    """BoolNoneJoin starting from False: `ok` is never None, the drop is unreachable."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def stop(self):
+        ok = False
+        if self._ready:
+            ok = True
+        if ok is None:
+            self._proc = None
+        return True
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class IfExpWrite:
+    """`p` picked by an if-expression is the live proc: its write may raise."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def send(self):
+        p = self._proc if self._proc is not None else None
+        if p is not None:
+            p.stdin.write(b"x")
+        return True
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class IfExpWriteCaught:
+    """IfExpWrite with the write's OSError handled."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry(tla.Phase.SETUP)
+    def start(self):
+        self._proc = subprocess.Popen(["true"])
+        return True
+
+    @tla.entry()
+    def send(self):
+        p = self._proc if self._proc is not None else None
+        if p is not None:
+            with contextlib.suppress(OSError):
+                p.stdin.write(b"x")
+        return True
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN)
+class OrLocalKill:
+    """`p = self._proc or None` is untracked: its kill must not vanish silently."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry()
+    def stop(self):
+        p = self._proc or None
+        p.kill()
+
+
+_HANDLER_STATE = {"_old": tla.Kind.HANDLER, "_ready": tla.Kind.BOOL}
+
+
+@tla.machine(state=_HANDLER_STATE, ignore=("time.sleep",))
+class HandlerAfterJoin:
+    """A join between `def on_alarm` and signal.signal must keep the handler: it raises."""
+
+    def __init__(self):
+        self._ready = False
+
+    @tla.entry()
+    def run(self):
+        def on_alarm(signum, frame):
+            raise RuntimeError("t")
+
+        if self._ready:
+            self._ready = False
+        self._old = signal.signal(signal.SIGALRM, on_alarm)
+        signal.setitimer(signal.ITIMER_REAL, 1)
+        time.sleep(1)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        return True
+
+
+@tla.machine(state=_HANDLER_STATE, ignore=("time.sleep",))
+class QuietHandlerAfterJoin:
+    """HandlerAfterJoin whose handler does nothing."""
+
+    def __init__(self):
+        self._ready = False
+
+    @tla.entry()
+    def run(self):
+        def on_alarm(signum, frame):
+            return None
+
+        if self._ready:
+            self._ready = False
+        self._old = signal.signal(signal.SIGALRM, on_alarm)
+        signal.setitimer(signal.ITIMER_REAL, 1)
+        time.sleep(1)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        return True
+
+
+@tla.machine(state=_PROC_STATE, model=_SPAWN, ignore=("time.sleep",))
+class ClosureProcHandler:
+    """The handler captures a modeled local: compiled once, it cannot see it."""
+
+    def __init__(self):
+        self._proc = None
+        self._ready = False
+
+    @tla.entry()
+    def run(self):
+        proc = self._proc
+
+        def on_alarm(signum, frame):
+            proc.kill()
+
+        signal.signal(signal.SIGALRM, on_alarm)
+        signal.setitimer(signal.ITIMER_REAL, 1)
+        time.sleep(1)
+
+
+_SENDERS = {"_senders": tla.Kind.PROCSET}
+
+
+@tla.machine(state=_SENDERS, model=_SPAWN)
+class SetRebindEmptyCall:
+    """`self._senders = list()` forgets every live sender."""
+
+    def __init__(self):
+        self._senders = []
+
+    @tla.entry(raises=("OSError",))
+    def add(self):
+        self._senders.append(subprocess.Popen(["true"]))
+
+    @tla.entry()
+    def forget(self):
+        self._senders = list()
+
+
+@tla.machine(state=_SENDERS, model=_SPAWN)
+class SetRebindFiltered:
+    """The reap-filter idiom: a computed list keeps the unreaped senders."""
+
+    def __init__(self):
+        self._senders = []
+
+    @tla.entry(raises=("OSError",))
+    def add(self):
+        self._senders.append(subprocess.Popen(["true"]))
+
+    @tla.entry()
+    def forget(self):
+        alive = list(self._senders)
+        self._senders = alive

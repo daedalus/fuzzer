@@ -67,6 +67,11 @@ _LAND_RELOCK = (
 )
 
 
+def _short_id(v) -> str:
+    """The mutated C is no test id: it lands in PYTEST_CURRENT_TEST and java's exec fails (E2BIG)."""
+    return v if len(str(v)) < 64 else "c"
+
+
 @needs_tlc
 @pytest.mark.parametrize(
     ("name", "mutated", "expected"),
@@ -110,6 +115,7 @@ _LAND_RELOCK = (
             "WritableIffOpen",
         ),
     ],
+    ids=_short_id,
 )
 def test_c_mutants_are_caught(tmp_path, name, mutated, expected):
     assert mutated != _C

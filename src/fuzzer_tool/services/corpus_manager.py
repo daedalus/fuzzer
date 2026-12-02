@@ -170,19 +170,22 @@ class PoissonDiskAdmission:
         similar_neighbors = self.similar_admitted(seed_key)
         if not similar_neighbors:
             # Disk empty — admit normally and track this seed's LSH occupancy.
-            self._fuzzer._admitted_keys.add(seed_key)
-            self._track_occupancy(seed_key, self._minhash())
+            self.admit(seed_key)
             return PoissonAdmissionDecision.ADMIT
 
         # Step 2: Similar neighbors exist.  Check rare-edge safety valve:
         # admit if this seed owns any edge not already covered by neighbors.
         if self._has_unique_edges(seed_key, similar_neighbors):
-            self._fuzzer._admitted_keys.add(seed_key)
-            self._track_occupancy(seed_key, self._minhash())
+            self.admit(seed_key)
             return PoissonAdmissionDecision.ADMIT_NEAR_DUP
 
         # No unique edges and within disk radius of admitted members → reject.
         return PoissonAdmissionDecision.REJECT_NEAR_DUP
+
+    def admit(self, seed_key: str) -> None:
+        """Record *seed_key* as an admitted cluster member (and its LSH occupancy)."""
+        self._fuzzer._admitted_keys.add(seed_key)
+        self._track_occupancy(seed_key, self._minhash())
 
     def _has_unique_edges(self, seed_key: str, neighbor_keys: set[str]) -> bool:
         """Return True if *seed_key* owns at least one edge no neighbor covers."""
@@ -1617,6 +1620,7 @@ class CorpusManager:
             if not tiebreak.prefers(data, incumbent):
                 continue
             self._evict_incumbent(incumbent, nk)
+            gate.admit(seed_key)  # the newcomer is now the cluster member similar_admitted() sees
             return True
         return False
 

@@ -20,25 +20,32 @@ L == 1        \* plan length bound (kept 1 so the space is checkable)
 
 Plans == {x \in {<<y>> : y \in Ops} : TRUE}
 
-VARIABLES pop, fit, armed, slot, gen
-vars == <<pop, fit, armed, slot, gen>>
+VARIABLES pop, fit, armed, slot, gen, top, evolved
+vars == <<pop, fit, armed, slot, gen, top, evolved>>
+
+\* top/evolved: ghost, the best fitness before the last Evolve (TopKept).
+Max(f) == CHOOSE m \in {f[i] : i \in 1..N} : \A i \in 1..N : f[i] <= m
 
 Init == /\ pop \in [1..N -> Plans]
         /\ fit \in [1..N -> 0..1]
         /\ armed = <<>>
         /\ slot = 0
         /\ gen = 0
+        /\ top = 0
+        /\ evolved = FALSE
 
 \* _arm: pick a population slot; its plan becomes the armed queue.
 Arm == \E i \in 1..N :
         /\ slot' = i
         /\ armed' = pop[i]
-        /\ UNCHANGED <<pop, fit, gen>>
+        /\ evolved' = FALSE
+        /\ UNCHANGED <<pop, fit, gen, top>>
 
 \* select_op pops the armed plan's next op.
 Pop == /\ slot >= 1 /\ Len(armed) >= 1
        /\ armed' = Tail(armed)
-       /\ UNCHANGED <<pop, fit, slot, gen>>
+       /\ evolved' = FALSE
+       /\ UNCHANGED <<pop, fit, slot, gen, top>>
 
 \* _retire: the armed plan's windowed fitness lands; generation ticks.
 Retire == /\ slot >= 1 /\ armed = <<>> /\ gen < GenMax
@@ -47,21 +54,21 @@ Retire == /\ slot >= 1 /\ armed = <<>> /\ gen < GenMax
              /\ gen' = gen + 1
              /\ slot' = 0
              /\ armed' = <<>>
-          /\ UNCHANGED <<pop>>
+          /\ evolved' = FALSE
+          /\ UNCHANGED <<pop, top>>
 
-\* _evolve: children (any valid plan) replace the strictly-lowest-fitness
-\* slots; the top-Elite slot is never a replacement target. Elite
-\* preservation itself is checked by the code replay (state predicates
-\* cannot reference the pre-state); the model keeps the slot bound.
+\* _evolve: with N = 2 and elite = 1 one child replaces the lowest-fitness
+\* slot (the first on a tie: a stable sort) at fitness 0; the elite slot is
+\* never touched. TopKept checks the best fitness survives.
 Evolve == /\ slot = 0 /\ armed = <<>>
-          /\ \E c1, c2 \in Plans :
-             \E j1, j2 \in 1..N :
-                /\ j1 # j2
-                /\ \E lo \in 0..1 :
-                    /\ fit[j1] = lo /\ fit[j2] = lo
-                    /\ \A i \in 1..N : fit[i] >= lo
-                    /\ pop' = [pop EXCEPT ![j1] = c1, ![j2] = c2]
-          /\ UNCHANGED <<fit, armed, slot, gen>>
+          /\ \E c \in Plans :
+             \E j \in 1..N :
+                /\ \A i \in 1..N : fit[i] > fit[j] \/ (fit[i] = fit[j] /\ i >= j)
+                /\ pop' = [pop EXCEPT ![j] = c]
+                /\ fit' = [fit EXCEPT ![j] = 0]
+          /\ top' = Max(fit)
+          /\ evolved' = TRUE
+          /\ UNCHANGED <<armed, slot, gen>>
 
 Next == Arm \/ Pop \/ Retire \/ Evolve
 Spec == Init /\ [][Next]_vars
@@ -71,7 +78,9 @@ PopBounded == /\ Len(pop) = N
                /\ \A i \in 1..N : pop[i] \in Plans
 FitDomain == \A i \in 1..N : fit[i] \in 0..1
 GenBound == gen <= GenMax
-\* The armed queue is a suffix of the armed slot's plan.
-ArmSuffix == slot = 0 \/ \E i \in 1..L : armed = <<>> \/ (Len(armed) <= L /\ \A j \in 1..Len(armed) : armed[j] \in Ops)
+\* The armed queue is a suffix of the armed slot's plan (L = 1: all or nothing).
+ArmSuffix == slot = 0 \/ armed = <<>> \/ armed = pop[slot]
+\* Evolution never lowers the best fitness (the elite slot survives).
+TopKept == ~evolved \/ Max(fit) = top
 
 ====

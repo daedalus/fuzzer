@@ -38,7 +38,8 @@ EXTENDS Naturals
 CONSTANT MaxProcs
 
 NONE == 0
-Truthy(v) == v \notin {"None", ""}
+\* Python falsy values as the extractor spells them: None, "", int 0 ("0"), False.
+Truthy(v) == v \notin {"None", "", "0", "False"}
 Status(w, p) == IF p = NONE THEN "none" ELSE w.procs[p]
 
 \* subprocess.Popen(...): a fresh live loader. Beyond MaxProcs the path is pruned.

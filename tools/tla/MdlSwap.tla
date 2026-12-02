@@ -40,7 +40,7 @@ Swap == /\ ~swapped /\ ~rejected /\ Better /\ held \subseteq newbie
         /\ had' = held
         /\ held' = newbie
         /\ swapped' = TRUE
-        /\ choseBetter' = TRUE
+        /\ choseBetter' = Better
         /\ UNCHANGED <<newbie, rejected>>
 
 \* The REJECT branch with the swap declined.
