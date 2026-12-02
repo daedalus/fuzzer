@@ -2735,9 +2735,11 @@ def _replay_hit(returncode: int, stderr: str) -> bool:
     return returncode in SIGNAL_CRASH_CODES or returncode < 0
 
 
-# Files fuzz writes beside each crash input (save_crash, GDB .trace): never inputs.
-# .min (shrunk reproducer) is an input.
-_REPLAY_SKIP_SUFFIXES = frozenset((".json", ".txt", ".log", ".sh", ".hex", ".trace"))
+# Files fuzz writes beside each crash input (save_crash, GDB .trace, --save-core): never
+# inputs. .min (shrunk reproducer) is an input.
+_REPLAY_SKIP_SUFFIXES = frozenset((".json", ".txt", ".log", ".sh", ".hex", ".trace", ".core"))
+# Seed extracted from a core: a copy of its crash input, skipped as verify does.
+_CORE_SEED_SUFFIX = ".core_extracted.bin"
 
 
 def _printable(text: str) -> str:
@@ -2783,7 +2785,9 @@ def _replay_inputs(root: Path, on_error) -> Iterator[Path]:
             continue
 
         path = Path(entry.path)
-        if entry.is_file() and path.suffix not in _REPLAY_SKIP_SUFFIXES:
+        if path.suffix in _REPLAY_SKIP_SUFFIXES or path.name.endswith(_CORE_SEED_SUFFIX):
+            continue
+        if entry.is_file():
             yield path
 
 

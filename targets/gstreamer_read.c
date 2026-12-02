@@ -14,6 +14,7 @@
 #include <gst/gst.h>
 #include <gst/base/gsttypefindhelper.h>
 #include <string.h>
+#include "glib_log_depth.h"
 
 extern void __afl_map_edge(unsigned int cur_loc);
 
@@ -207,6 +208,7 @@ static void fuzz_gst_init(void) {
         g_log_set_handler("GStreamer", quiet, drop_gst_log, NULL);
         g_test_log_set_fatal_handler(keep_running, NULL);
     }
+    log_depth_find();
     gst_init(NULL, NULL);
     GST_PLUGIN_STATIC_REGISTER(typefindfunctions);
     GST_PLUGIN_STATIC_REGISTER(isomp4);
@@ -236,6 +238,7 @@ int fuzz_gstreamer(const unsigned char *buf, size_t size) {
     __afl_map_edge(0x3000);
     if (size < 8) { __afl_map_edge(0x3001); return 0; }
     fuzz_gst_init();
+    log_depth_reset();   /* abandoned exec: else every log goes "(recursed)" to stderr */
 
     /* Leftovers mean the timeout guard abandoned the last exec mid-stream.
      * Its objects may sit under locks the interrupted stack held, so they
