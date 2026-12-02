@@ -46,6 +46,7 @@ import argparse
 import ast
 import builtins
 import contextlib
+import functools
 import importlib
 import inspect
 import os
@@ -2366,7 +2367,7 @@ def extract(cls: type) -> Model:
         sys.setrecursionlimit(limit)
 
 
-# ── Python-AST front end: crash publish / hang dedup ────────────────
+# ── Python-AST front end: crash publish / hang dedup / trim retire ──
 # Executes the real functions over an abstract filesystem, enumerates the finite
 # state space, and emits an explicit-state TLA+ module. No hand-written model.
 
@@ -2397,6 +2398,7 @@ _BUILTINS = {
         "sum",
         "any",
         "all",
+        "frozenset",
     )
 }
 
@@ -2467,6 +2469,9 @@ class _Path:
 
     def exists(self):
         return self.fs._exists(self)
+
+    def is_file(self):
+        return self.full in self.fs.files
 
     def is_dir(self):
         return self.full in self.fs.dirs
@@ -2566,6 +2571,8 @@ _CALLS = {
     "sorted": lambda it, a: sorted(a[0]),
     "reversed": lambda it, a: list(reversed(a[0])),
     "set": lambda it, a: set(a[0]) if a else set(),
+    "frozenset": lambda it, a: frozenset(a[0]) if a else frozenset(),
+    "bytearray": lambda it, a: bytearray(*a),
     "list": lambda it, a: list(a[0]),
     "dict": lambda it, a: dict(a[0]) if a else {},
     "tuple": lambda it, a: tuple(a[0]) if a else (),
@@ -2675,7 +2682,22 @@ class Interp:
 
     def call_py(self, fn, *args, **kwargs):
         node = self.fn_ast(fn)
-        env = dict(zip((a.arg for a in node.args.args), args, strict=False))
+        # Defaults first (positional tail, then keyword-only), then the passed args.
+        sig = node.args
+        env = {
+            p.arg: self.eval(d, {})
+            for p, d in zip(
+                sig.args[len(sig.args) - len(sig.defaults) :], sig.defaults, strict=True
+            )
+        }
+        env.update(
+            {
+                p.arg: self.eval(d, {})
+                for p, d in zip(sig.kwonlyargs, sig.kw_defaults, strict=True)
+                if d
+            }
+        )
+        env.update(zip((a.arg for a in node.args.args), args, strict=False))
         env.update(kwargs)
         ctrl = self.block(node.body, env)
         if ctrl[0] == "raise":
@@ -2717,7 +2739,15 @@ class Interp:
     def s_Import(self, st, env):
         return ("fall", None)
 
-    s_ImportFrom = s_Import
+    def s_ImportFrom(self, st, env):
+        # `import f as g`: calls to g route to f (interpreted or modeled).
+        for a in st.names:
+            if a.asname and a.asname != a.name:
+                env[a.asname] = functools.partial(self._call_alias, a.name)
+        return ("fall", None)
+
+    def _call_alias(self, name, *args, **kwargs):
+        return self.call_name(name, list(args), kwargs)
 
     def s_AnnAssign(self, st, env):
         if st.value is not None:
@@ -2792,6 +2822,14 @@ class Interp:
         return ("fall", None)
 
     def s_Try(self, st, env):
+        ctrl = self._try_body(st, env)
+        if not st.finalbody:
+            return ctrl
+        # A non-fall finally (return/raise) overrides the body's outcome, as in Python.
+        fin = self.block(st.finalbody, env)
+        return ctrl if fin[0] == "fall" else fin
+
+    def _try_body(self, st, env):
         ctrl = self.block(st.body, env)
         if ctrl[0] != "raise":
             return ctrl
@@ -2984,6 +3022,12 @@ class Interp:
     def e_Subscript(self, n, env):
         return self.eval(n.value, env)[self.eval(n.slice, env)]
 
+    def e_Slice(self, n, env):
+        lo, hi, step = (
+            None if x is None else self.eval(x, env) for x in (n.lower, n.upper, n.step)
+        )
+        return slice(lo, hi, step)
+
     def e_Call(self, n, env):
         f = n.func
         if (
@@ -3003,12 +3047,15 @@ class Interp:
             return meth(*args, **kwargs)
         if isinstance(f, ast.Name):
             name = f.id
-            if name in env:
-                return env[name](*[self.eval(a, env) for a in n.args])
             args = [self.eval(a, env) for a in n.args]
             kwargs = {k.arg: self.eval(k.value, env) for k in n.keywords}
+            if name in env:
+                return env[name](*args, **kwargs)
             return self.call_name(name, args, kwargs)
-        raise _Exc("call")
+        # Call of a call, e.g. `self._trim_strategy()(data, edges)`.
+        fn = self.eval(f, env)
+        args = [self.eval(a, env) for a in n.args]
+        return fn(*args, **{k.arg: self.eval(k.value, env) for k in n.keywords})
 
     def call_name(self, name, args, kwargs):
         builtin = _CALLS.get(name)
@@ -3480,9 +3527,279 @@ def _build_hang_dedup() -> Model:
     return Model(name, tla, inv)
 
 
+# ── trim / retire / resume ──────────────────────────────────────────
+# Interprets trim_new_coverage -> save_to_corpus -> _put_seed -> _retire_seed_file
+# and _prune_files over an abstract disk. The process may die before any disk op
+# (or between actions); Resume reloads the live seeds, as load_corpus does.
+#
+#   alive --Trim(kill@k)--> alive | dead     dead --Resume--> alive
+#   alive --Prune(kill@k)-> alive | dead
+#   alive --Crash---------> dead
+
+_ORIG, _TRIM_H = "ho", "ht"
+_ORIG_BYTES, _TRIM_BYTES = b"O" * 32, b"T" * 4  # > 16 B: trim_new_coverage skips shorter
+_TRIM_HASH = {_ORIG_BYTES: _ORIG, _TRIM_BYTES: _TRIM_H}
+_BYTES_OF = {h: b for b, h in _TRIM_HASH.items()}
+_CORPUS = "c"
+_ORIG_LIVE = f"{_CORPUS}/seeds/{_ORIG[:2]}/id_{_ORIG}"
+_ORIG_PRUNED = f"{_CORPUS}/seeds/{_cm_mod._PRUNED}/{_ORIG[:2]}/id_{_ORIG}"
+_TRIM_LIVE = f"{_CORPUS}/seeds/{_TRIM_H[:2]}/id_{_TRIM_H}"
+_MAX_DISK_OPS = 3  # kill points per action: trim writes + moves (2), prune moves (<= 2)
+
+
+class _Killed(SystemExit):
+    """Process killed before a disk op; SystemExit escapes the interpreted handlers."""
+
+
+class _Clock:
+    def time(self):
+        return 0
+
+
+class _TrimFz:
+    """Fuzzer fields trim_new_coverage / _prune_files read."""
+
+    def __init__(self, corpus_dir, corpus, seen):
+        self.corpus_dir = corpus_dir
+        self.corpus = list(corpus)
+        self.seed_meta = {s: {} for s in self.corpus}
+        self.seen_hashes = set(seen)
+        self.irreplaceable_hashes = set()
+        self._agg_cache_valid = True
+        self._use_lineage = False
+        self._edge_tracker = self
+
+    def get_seed_edge_count(self, key):
+        return 1
+
+
+class _TrimCM:
+    """CorpusManager stand-in: the trim walk always cuts _ORIG to _TRIM, nothing else."""
+
+    def __init__(self, f):
+        self.f = f
+        self._seed_by_key = None
+        self._trim_variable = frozenset()
+
+    def _edge_snapshot(self):
+        return {1}
+
+    def _stable_base(self, data, edges):
+        return edges, frozenset()
+
+    def _trim_strategy(self):
+        return lambda d, e: (_TRIM_BYTES, None) if d == _ORIG_BYTES else (d, None)
+
+    def seed_key(self, data):
+        return _TRIM_HASH[data]
+
+    def _entropy_remove(self, data):
+        return None
+
+    _entropy_add = _entropy_remove
+
+
+def _live_files(files, seeds_dir, fs=None):
+    """Model of _live_seed_files: id_* under *seeds_dir*, minus top pruned/ and protected trees."""
+    pre = seeds_dir + "/"
+    out = []
+    for f in sorted(files):
+        if not f.startswith(pre):
+            continue
+        rel = f[len(pre) :].split("/")
+        if not rel[-1].startswith("id_"):
+            continue
+        if rel[0] == _cm_mod._PRUNED or any(d in _cm_mod._PROTECTED for d in rel[:-1]):
+            continue
+        out.append(_Path(f, fs))
+    return out
+
+
+def _live(disk):
+    """Hashes a Resume loads: id_* under seeds/, pruned/ skipped at every level."""
+    pre = f"{_CORPUS}/seeds/"
+    return frozenset(
+        f.rsplit("/id_", 1)[1]
+        for f in disk
+        if f.startswith(pre) and "/id_" in f and _cm_mod._PRUNED not in f[len(pre) :].split("/")
+    )
+
+
+class _TrimInterp(Interp):
+    def __init__(self, disk, kill_at):
+        super().__init__(disk, (), gen=0, hash_token="", trace=())
+        self.dirs = set()
+        self.fail_at = kill_at
+
+    def _tick(self):
+        if super()._tick():
+            raise _Killed()
+        return False
+
+    def _move(self, src, dst):
+        self._tick()
+        if src not in self.files:
+            raise FileNotFoundError(src)
+        self.files.discard(src)
+        self.files.add(dst)
+
+    def call_name(self, name, args, kwargs):
+        prim = _TRIM_CALLS.get(name)
+        if prim is not None:
+            return prim(self, args)
+        if name == "_put_seed":
+            return self.call_py(_fs_mod._put_seed, *args, **kwargs)
+        return super().call_name(name, args, kwargs)
+
+
+_TRIM_CALLS = {
+    "hash_data": lambda it, a: _TRIM_HASH[a[0]],
+    "seed_zip.lookup": lambda it, a: None,
+    "seed_zip.peek": lambda it, a: None,
+    "clock_of": lambda it, a: _Clock(),
+    "shutil.move": lambda it, a: it._move(str(a[0]), str(a[1])),
+    "safe_subdir": lambda it, a: it.path("/".join([a[0].full, *a[1:]])),
+    "_live_seed_files": lambda it, a: _live_files(it.files, a[0].full, it),
+}
+
+
+def _empty_trim():
+    o = frozenset({_ORIG})
+    return dict(disk=frozenset({_ORIG_LIVE}), corpus=o, seen=o, hist=o, alive=True)
+
+
+def _tkey(s):
+    return (s["disk"], s["corpus"], s["seen"], s["hist"], s["alive"])
+
+
+def _dead(disk):
+    e = frozenset()
+    return dict(disk=frozenset(disk), corpus=e, seen=e, hist=e, alive=False)
+
+
+def _trim_step(state, kill_at, run):
+    """Run *run(it, cm)* on a fresh interpreter; a kill leaves only the disk."""
+    it = _TrimInterp(state["disk"], kill_at)
+    f = _TrimFz(it.path(_CORPUS), [_BYTES_OF[h] for h in sorted(state["corpus"])], state["seen"])
+    try:
+        run(it, _TrimCM(f))
+    except _Killed:
+        return _dead(it.files)
+    corpus = frozenset(_TRIM_HASH[d] for d in f.corpus)
+    return dict(
+        disk=frozenset(it.files),
+        corpus=corpus,
+        seen=frozenset(f.seen_hashes),
+        hist=state["hist"] | corpus,
+        alive=True,
+    )
+
+
+def _run_trim(state, kill_at):
+    trim = _cm_mod.CorpusManager.trim_new_coverage
+    return _trim_step(state, kill_at, lambda it, cm: it.call_py(trim, cm, _ORIG_BYTES, _ORIG_BYTES))
+
+
+def _run_prune(state, kill_at):
+    # auto_minimize_corpus builds the kept-set from the in-memory corpus.
+    prune = _cm_mod.CorpusManager._prune_files
+    return _trim_step(state, kill_at, lambda it, cm: it.call_py(prune, cm, set(state["corpus"])))
+
+
+def _run_resume(state):
+    live = _live(state["disk"])
+    return dict(disk=state["disk"], corpus=live, seen=live, hist=live, alive=True)
+
+
+def explore_trim():
+    kills = range(-1, _MAX_DISK_OPS)
+
+    def succ(s):
+        if not s["alive"]:
+            return [_run_resume(s)]
+        out = [_dead(s["disk"])]
+        if _ORIG in s["corpus"]:
+            out += [_run_trim(s, k) for k in kills]
+        out += [_run_prune(s, k) for k in kills]
+        return out
+
+    return _explore([_empty_trim()], succ, _tkey)
+
+
+def _check_trim(seen):
+    bad = []
+    for s in seen.values():
+        if not _live(s["disk"]) & {_ORIG, _TRIM_H}:
+            bad.append(("NoLostSeed", s["disk"]))
+        if not {_ORIG_LIVE, _ORIG_PRUNED} & s["disk"]:
+            bad.append(("OrigRecoverable", s["disk"]))
+        if s["alive"] and not s["hist"] <= s["seen"]:
+            bad.append(("SeenKept", s["seen"]))
+    return bad
+
+
+def _trim_literal(s):
+    return (
+        "[disk |-> " + _tset(s["disk"]) + ", "
+        "corpus |-> " + _tset(s["corpus"]) + ", "
+        "seen |-> " + _tset(s["seen"]) + ", "
+        "hist |-> " + _tset(s["hist"]) + ", "
+        "alive |-> " + _bool(s["alive"]) + "]"
+    )
+
+
+def emit_trim(seen, edges) -> tuple[str, str, list[str]]:
+    keys = sorted(seen, key=repr)
+    idx = {k: i for i, k in enumerate(keys)}
+    out = [
+        "---- MODULE TrimRetire ----",
+        "EXTENDS Naturals, FiniteSets",
+        "",
+        "CONSTANTS MaxProcs, MaxCalls, MaxQueue, IntMax",
+        "",
+        "VARIABLES w",
+        "",
+        f"OrigLive == {_q(_ORIG_LIVE)}",
+        f"OrigPruned == {_q(_ORIG_PRUNED)}",
+        f"TrimLive == {_q(_TRIM_LIVE)}",
+        "",
+        "\\* A Resume loads at least one of {original, trimmed}.",
+        "NoLostSeed == OrigLive \\in w.disk \\/ TrimLive \\in w.disk",
+        "\\* The original stays rehydratable: live, or retired under pruned/.",
+        "OrigRecoverable == OrigLive \\in w.disk \\/ OrigPruned \\in w.disk",
+        "\\* Every hash this process held in its corpus stays in the seen set.",
+        "SeenKept == w.alive => w.hist \\subseteq w.seen",
+        "",
+    ]
+    for i, k in enumerate(keys):
+        out.append(f"S{i} == " + _trim_literal(seen[k]))
+    out.append("")
+    out.append(f"Init == w \\in {{S{idx[_tkey(_empty_trim())]}}}")
+    out.append("")
+    out.append("Next ==")
+    out.extend(
+        f"  \\/ /\\ w = S{idx[k]} /\\ w' = S{idx[tk]}"
+        for k in keys
+        for tk in sorted(edges[k], key=repr)
+    )
+    out += ["", "===="]
+    return "TrimRetire", "\n".join(out) + "\n", ["NoLostSeed", "OrigRecoverable", "SeenKept"]
+
+
+def _build_trim_retire() -> Model:
+    """TLA+ from the ASTs of trim_new_coverage/save_to_corpus/_retire_seed_file/_prune_files."""
+    seen, edges = explore_trim()
+    violations = _check_trim(seen)
+    if violations:
+        raise ExtractError(f"trim retire invariants violated: {violations[:4]}")
+    name, tla, inv = emit_trim(seen, edges)
+    return Model(name, tla, inv)
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
     "crash_publish": _build_crash_publish,
     "hang_dedup": _build_hang_dedup,
+    "trim_retire": _build_trim_retire,
 }
 
 # ── TLC ────────────────────────────────────────────────────────────
