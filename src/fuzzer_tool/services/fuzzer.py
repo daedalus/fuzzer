@@ -100,6 +100,7 @@ from fuzzer_tool.core.markov import MARKOV_SECTION, MarkovChain, MarkovEnsemble
 from fuzzer_tool.core.metropolis import accept_prob, path_energy
 from fuzzer_tool.core.mi import MI_MAX_POSITIONS, MutualInformationTracker
 from fuzzer_tool.core.multiple_testing import collect_and_correct
+from fuzzer_tool.core.mutant_dedup import MutantDedup
 from fuzzer_tool.core.nb_gate import (
     DEFAULT_EPS,
     DEFAULT_LIFT,
@@ -112,7 +113,6 @@ from fuzzer_tool.core.novelty_hist import NoveltyHist
 from fuzzer_tool.core.one_fifth import DEFAULT_TARGET as ONE_FIFTH_TARGET
 from fuzzer_tool.core.one_fifth import OneFifthRule
 from fuzzer_tool.core.operator_registry import REGISTRY
-from fuzzer_tool.core.mutant_dedup import MutantDedup
 from fuzzer_tool.core.orbit_dedup import DEFAULT_PROBE_PERIOD, OrbitProbe, canonical
 from fuzzer_tool.core.percolation import CoverageRegime
 from fuzzer_tool.core.plateau import PlateauGroups
@@ -7503,7 +7503,9 @@ class Fuzzer:
             # A silent skip hides why --save-core produced nothing (child did
             # not crash, or the shim failed to attach): always say why, with the
             # child log when it wrote one (a clean exit leaves stderr empty).
-            reason = note.strip() if note and note.strip() else "child exited without a signal death"
+            reason = (
+                note.strip() if note and note.strip() else "child exited without a signal death"
+            )
             print(f"[!coredump] no core for {crash_file}.bin: {reason}")
             return
         # crash_file is a base name string (e.g. "crash_12345_sig_signal11")
@@ -11194,6 +11196,7 @@ class Fuzzer:
                 )
         print(f"[*] Seed: {self.seed}")
         self._report_rng_health()
+        print(f"[*] Fuzzer PID: {os.getpid()}")
         # Target profile summary
         if self._profile.functions:
             profile_cache = Path(self.target).with_suffix(
