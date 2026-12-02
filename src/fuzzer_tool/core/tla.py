@@ -42,6 +42,7 @@ class Kind(Enum):
     SEGMENT = "segment"  # SysV shm segment (its id or attach address), or None / -1
     FD = "fd"  # raw fd from os.open (os.read / select / os.close), or None / -1
     EVENT = "event"  # threading.Event: set / clear / is_set (wait is not modeled)
+    INT = "int"  # counter in 0..IntMax: + / - / compare, exact (a store outside the range is an invariant violation)
 
 
 class Op(Enum):

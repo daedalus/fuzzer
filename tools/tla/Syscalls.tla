@@ -235,6 +235,7 @@ SetItimer(w, s, arm, per, Ok(_, _), Raise(_, _)) ==
 \* ── threads (tools/tla_threads.py) ──────────────────────────────────────
 
 CONSTANT MaxQueue
+CONSTANT IntMax  \* upper bound of INT fields (tla.Kind.INT)
 
 \* Work that may fail (e.g. a coverage measurement).
 \* libc_shm wrappers: failures return None / False, never raise.

@@ -107,6 +107,7 @@ _TLC_TIMEOUT = 600
 _UNCATCHABLE = ('"Hang"', '"Overflow"', '"Killed"', '"LoopBound"')
 _LOOP_UNROLL = 3  # while-loop iterations explored before the bound
 _UNREAPED = '{"live", "dead", "stopped"}'
+_INT_CMP = {ast.Eq: "=", ast.NotEq: "#", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
 # signal.ITIMER_* -> the signal it delivers.
 _ITIMER_SIG = {"ITIMER_REAL": "SIGALRM", "ITIMER_PROF": "SIGPROF", "ITIMER_VIRTUAL": "SIGVTALRM"}
 _SIG_CONST = {"SIG_DFL": "default", "SIG_IGN": "ignore"}
@@ -170,6 +171,7 @@ class VKind(Enum):
     STR = "str"  # TLA string
     NONE = "none"  # the None literal, coerced on use
     HAVOC = "havoc"  # not modeled
+    INT = "int"  # bounded counter value: TLA integer text
 
 
 class HType(Enum):
@@ -340,6 +342,7 @@ class Model:
             "INIT Init\nNEXT Next\n"
             f"CONSTANTS MaxProcs = {bounds.max_procs}\n          MaxCalls = {bounds.max_calls}\n"
             f"          MaxQueue = {bounds.max_queue}\n"
+            f"          IntMax = {bounds.max_int}\n"
             f"INVARIANT {' '.join(self.invariants)}\n"
         )
 
@@ -351,6 +354,7 @@ class Bounds:
     max_procs: int = 3
     max_calls: int = 4
     max_queue: int = 2
+    max_int: int = 3  # IntMax: upper bound of every INT field
 
 
 @dataclass
@@ -629,6 +633,21 @@ class Compiler:
         return self._assign(node.target, node.value, w, env, k)
 
     def _s_augassign(self, node: ast.AugAssign, w: str, env: Env, k: Cont) -> str:
+        fld = self._modeled_field(node.target)
+        if fld is not None and self.spec.state[fld] is tla.Kind.INT:
+            if not isinstance(node.op, ast.Add | ast.Sub):
+                raise self.fail(node, "only += and -= on an int field")
+            sym = "+" if isinstance(node.op, ast.Add) else "-"
+
+            def apply(w2: str, v: Val) -> str:
+                n = self._as_int(v)
+                if n is None:
+                    raise self.fail(node, "augmented assignment of an unmodeled value to an int field")
+                cur = self._field_val(fld, w2)
+                new = Val(f"({cur.tla} {sym} {n})", VKind.INT)
+                return self._store(node, fld, new, w2, lambda w3: k.nxt(w3, env))
+
+            return self.expr(node.value, w, env, apply, self._raise_to(k, env))
         if self._modeled_field(node.target):
             raise self.fail(node, "augmented assignment to a modeled field")
         self._assert_pure(node.value, env)
@@ -734,6 +753,15 @@ class Compiler:
             return self._let(f"[{w} EXCEPT !.s.{name} = {self._handler_val(v)}]", then)
         if kind is tla.Kind.BOOL and v.kind is VKind.BOOL:
             return self._let(f"[{w} EXCEPT !.s.{name} = {v.tla}]", then)
+        if kind is tla.Kind.INT:
+            n = self._as_int(v)
+            if n is not None:
+                return self._let(f"[{w} EXCEPT !.s.{name} = {n}]", then)
+            if v.kind is VKind.HAVOC:
+                self._note_havoc(node)
+                i = self.fresh("n")
+                return f"\\E {i} \\in 0..IntMax :\n" + self._let(f"[{w} EXCEPT !.s.{name} = {i}]", then)
+            raise self.fail(node, f"cannot store {v.kind.value} into int field")
         # A str (e.g. a tuple literal) carries no truth the field means: unknown.
         if kind is tla.Kind.BOOL and v.kind in (VKind.HAVOC, VKind.STR):
             self._note_havoc(node)
@@ -1138,6 +1166,8 @@ class Compiler:
             return f"Truthy({v.tla})"
         if v.kind is VKind.NONE:
             return "FALSE"
+        if v.kind is VKind.INT:
+            return f"({v.tla} # 0)"
         return None
 
     # ── expressions ────────────────────────────────────────────────
@@ -1163,7 +1193,34 @@ class Compiler:
             return kv(w, view)
         if isinstance(node, ast.Tuple) and node.elts:
             return self._tuple(node, w, env, kv, kx)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub):
+            return self._arith(node, w, env, kv, kx)
         return kv(w, Val(None, VKind.HAVOC, tags=self._tags(node, env)))
+
+    @staticmethod
+    def _as_int(v: Val) -> str | None:
+        """TLA integer text for an INT value or an integer constant (carried as a STR), else None."""
+        if v.kind is VKind.INT:
+            return v.tla
+        if v.kind is VKind.STR and v.tla and re.fullmatch(r'"-?\d+"', v.tla):
+            n = v.tla.strip('"')
+            return f"({n})" if n.startswith("-") else n
+        return None
+
+    def _arith(self, node: ast.BinOp, w: str, env: Env, kv: ValK, kx: RaiseK) -> str:
+        """``a + b`` / ``a - b`` over INT values and integer constants (exact: no wrap)."""
+        sym = "+" if isinstance(node.op, ast.Add) else "-"
+
+        def right(w2: str, a: Val) -> str:
+            def done(w3: str, b: Val) -> str:
+                x, y = self._as_int(a), self._as_int(b)
+                if x is None or y is None:
+                    return kv(w3, HAVOC)
+                return kv(w3, Val(f"({x} {sym} {y})", VKind.INT))
+
+            return self.expr(node.right, w2, env, done, kx)
+
+        return self.expr(node.left, w, env, right, kx)
 
     def _tuple(self, node: ast.Tuple, w: str, env: Env, kv: ValK, kx: RaiseK) -> str:
         """A tuple is never None. Led by a proc it stands for that proc, like Op.WRAP:
@@ -1274,6 +1331,8 @@ class Compiler:
         ref = f"{w}.s.{self._fields[fld]}"
         if kind is tla.Kind.BOOL:
             return Val(ref, VKind.BOOL)
+        if kind is tla.Kind.INT:
+            return Val(ref, VKind.INT)
         if kind is tla.Kind.HANDLER:
             # Reading an unassigned attribute raises AttributeError in Python.
             return Val(ref, VKind.STR, HType.HANDLER)
@@ -1336,6 +1395,12 @@ class Compiler:
             if res is None:
                 return HAVOC
             return Val(res if isinstance(op, ast.Is) else f"~{res}", VKind.BOOL)
+        if a.kind is VKind.INT or b.kind is VKind.INT:
+            x, y = self._as_int(a), self._as_int(b)
+            sym = _INT_CMP.get(type(op))
+            if x is None or y is None or sym is None:
+                return HAVOC
+            return Val(f"({x} {sym} {y})", VKind.BOOL)
         sentinel = isinstance(op, ast.GtE | ast.Lt) and a.kind is VKind.HANDLE and b.tla == '"0"'
         if sentinel:  # `seg_id >= 0`: the -1 sentinel is stored as the None handle
             sym = "#" if isinstance(op, ast.GtE) else "="
@@ -2038,6 +2103,8 @@ class Emitter:
         value = self.spec.assume[fld]
         if kind is tla.Kind.BOOL and isinstance(value, bool):
             return "TRUE" if value else "FALSE"
+        if kind is tla.Kind.INT and isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
         if kind is tla.Kind.HANDLER and isinstance(value, str):
             return f'"{value}"'
         if value is None:
@@ -2048,7 +2115,7 @@ class Emitter:
     def _render(v: Val) -> str:
         if v.kind is VKind.STR:
             return v.tla or '"?"'
-        if v.kind in (VKind.BOOL, VKind.HANDLE):
+        if v.kind in (VKind.BOOL, VKind.HANDLE, VKind.INT):
             return f"ToString({v.tla})"
         return _NONE_STR if v.kind is VKind.NONE else '"?"'
 
@@ -2218,6 +2285,13 @@ class Emitter:
             # A segment that exists or is mapped but no field names it is never freed.
             f"NoShmLeak == \\A g \\in 1..MaxProcs : w.segs[g] \\in {_SEG_LIVE} => g \\in {self._segs()}",
         ]
+        ints = [self.comp._fields[f] for f, k in self.spec.state.items() if k is tla.Kind.INT]
+        if ints:
+            # A counter stored outside 0..IntMax: below 0 is an unsigned underflow in the C,
+            # above IntMax means the bound is smaller than what the run can reach.
+            lo = " /\\ ".join(f"w.s.{n} >= 0" for n in ints)
+            hi = " /\\ ".join(f"w.s.{n} <= IntMax" for n in ints)
+            out += [f"IntNoUnderflow == {lo}", f"IntBound == {hi}"]
         segs = self._seg_fields()
         if segs:
             # A held segment is mapped and not removed: a view into it is valid memory.
@@ -2231,6 +2305,8 @@ class Emitter:
 
     def emit(self) -> Model:
         if any(k in _THREAD_KINDS for k in self.spec.state.values()):
+            if tla.Kind.INT in self.spec.state.values():
+                raise ExtractError("int fields are not supported in thread models yet")
             import tla_threads  # noqa: PLC0415  (tools/ sibling; only thread models need it)
 
             return tla_threads.ThreadModel(self).emit()
@@ -2375,6 +2451,7 @@ def check_lean(model: Model, out: Path, lean_bin: Path, bounds: Bounds) -> Check
         "MaxProcs": bounds.max_procs,
         "MaxCalls": bounds.max_calls,
         "MaxQueue": bounds.max_queue,
+        "IntMax": bounds.max_int,
     }
     src = tla_lean.translate([_SYSCALLS.read_text(), model.tla], consts, model.invariants)
     res = tla_lean.check(model.name, src, out / "lean", lean_bin)
