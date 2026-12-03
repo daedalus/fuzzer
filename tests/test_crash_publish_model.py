@@ -23,6 +23,7 @@ import tla_extract  # noqa: E402
 
 from fuzzer_tool.adapters import filesystem  # noqa: E402
 from fuzzer_tool.adapters.filesystem import save_crash  # noqa: E402
+from tests.support import tla_live as live  # noqa: E402
 from tests.support import tla_reach as reach  # noqa: E402
 
 _TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
@@ -101,6 +102,37 @@ def test_unreached_witness_is_not_reported(tmp_path):
     res = tla_extract.run_spec(tmp_path, "CrashPublish", _JAR, cfg="One.cfg", workers=4)
     assert res.completed, res.violations
     assert set(res.violations) == set()
+
+
+# ── liveness: every started save ends ──────────────────────────────
+
+
+@needs_tlc
+def test_save_ends_under_fairness(tmp_path):
+    assert live.check(tmp_path, "CrashPublish", "CrashPublishLive.cfg", _JAR) is live.Verdict.HOLDS
+
+
+@needs_tlc
+def test_save_ends_needs_exit_fairness(tmp_path):
+    """Falsification: fair on the working steps only, a save can stall before SetMin /
+    Cleanup. SaveEnds rests on those exit steps being taken."""
+    assert (
+        live.check(tmp_path, "CrashPublish", "CrashPublishLiveWorkOnly.cfg", _JAR)
+        is live.Verdict.VIOLATED
+    )
+
+
+@needs_tlc
+def test_save_ends_catches_livelock(tmp_path):
+    """Adversarial: an eviction that never unlinks loops forever even under full fairness."""
+    text = (_TLA / "CrashPublish.tla").read_text()
+    old = "THEN \\E s \\in E : (disk' = [disk EXCEPT ![s] = NONE])"
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, "THEN \\E s \\in E : (disk' = disk)")
+    assert (
+        live.check(tmp_path, "CrashPublish", "CrashPublishLive.cfg", _JAR, mutant)
+        is live.Verdict.VIOLATED
+    )
 
 
 _MUTANTS = [

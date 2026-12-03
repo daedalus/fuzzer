@@ -61,6 +61,11 @@ Cut == /\ phase = "rerun" /\ Len(runs) = n
 Next == Rerun \/ Cut \/ (phase = "done" /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 
+\* Liveness (CovRetryLive.cfg / CovRetryLiveWorkOnly.cfg): Terminates rests on Cut being taken.
+WorkOnlySpec == Spec /\ WF_vars(Rerun)
+LiveSpec     == WorkOnlySpec /\ WF_vars(Cut)
+Terminates   == <>(phase = "done")
+
 Complete == Len(runs) = n
 
 \* confirm_runs adopts only ids the original and every rerun hit

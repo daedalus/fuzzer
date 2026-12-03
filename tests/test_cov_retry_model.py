@@ -27,6 +27,7 @@ import tla_extract  # noqa: E402
 from fuzzer_tool.core.novelty_confirm import confirm_runs, stable_split  # noqa: E402
 from fuzzer_tool.services.corpus_manager import CorpusManager, _Cut  # noqa: E402
 from fuzzer_tool.services.fuzzer import Fuzzer  # noqa: E402
+from tests.support import tla_live as live  # noqa: E402
 from tests.support import tla_reach as reach  # noqa: E402
 
 _TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
@@ -81,6 +82,35 @@ def test_invariant_guard_is_reached(tmp_path, witness):
     """Each guarded invariant is entered in the case that matters: its witness ~(case)
     is violated at the claim's bounds (NIds 3, MaxRetry 2)."""
     assert reach.violated(tmp_path, "CovRetry", "CovRetryReach.cfg", witness, _JAR) == {witness}
+
+
+# ── liveness: the reruns and the cut finish ────────────────────────
+
+
+@needs_tlc
+def test_terminates_under_fairness(tmp_path):
+    assert live.check(tmp_path, "CovRetry", "CovRetryLive.cfg", _JAR) is live.Verdict.HOLDS
+
+
+@needs_tlc
+def test_terminates_needs_cut_fairness(tmp_path):
+    """Falsification: fair on Rerun only, the cut may never run."""
+    assert (
+        live.check(tmp_path, "CovRetry", "CovRetryLiveWorkOnly.cfg", _JAR) is live.Verdict.VIOLATED
+    )
+
+
+@needs_tlc
+def test_terminates_catches_retry_loop(tmp_path):
+    """Adversarial: a cut that sends the input back to rerun loops forever under full fairness."""
+    old = '/\\ phase\' = "done"\n       /\\ UNCHANGED <<stable, first, new, oldb, primed, n, runs>>'
+    new = "/\\ phase' = \"rerun\" /\\ runs' = <<>>\n       /\\ UNCHANGED <<stable, first, new, oldb, primed, n>>"
+    text = (_TLA / "CovRetry.tla").read_text()
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, new)
+    assert (
+        live.check(tmp_path, "CovRetry", "CovRetryLive.cfg", _JAR, mutant) is live.Verdict.VIOLATED
+    )
 
 
 _MUTANTS = {

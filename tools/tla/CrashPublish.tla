@@ -193,12 +193,25 @@ Restart ==
     /\ pc = "dead" /\ pc' = "idle"
     /\ UNCHANGED <<disk, tmp, bak, tb, ver, k, d, j, rep, prevKnown, sigKnown, minSz, snap, saves, sz>>
 
+\* The MaxSaves bound is spent: idle may stutter (a model bound, not a halt of the code).
+Exhausted == pc = "idle" /\ saves = MaxSaves /\ UNCHANGED vars
+
 Next == \/ \E s \in Sizes, b \in Bases : Save(s, b)
         \/ Stage \/ StageExc \/ RenameA \/ RenameAExc \/ RenameB \/ RenameBExc \/ Chmod
         \/ Rollback \/ RollbackDone \/ Cleanup \/ Continue \/ Drop \/ Evict \/ SetMin
-        \/ Prune \/ Die \/ Restart
+        \/ Prune \/ Die \/ Restart \/ Exhausted
 
 Spec == Init /\ [][Next]_vars
+
+\* Liveness (CrashPublishLive.cfg / CrashPublishLiveWorkOnly.cfg). Fairness per action, so
+\* the pair names the steps SaveEnds rests on: the work, then the exits SetMin / Cleanup.
+WorkFair == /\ WF_vars(Stage) /\ WF_vars(RenameA) /\ WF_vars(RenameB) /\ WF_vars(Chmod)
+            /\ WF_vars(Drop) /\ WF_vars(Evict) /\ WF_vars(Rollback) /\ WF_vars(RollbackDone)
+WorkOnlySpec == Spec /\ WorkFair
+LiveSpec     == WorkOnlySpec /\ WF_vars(SetMin) /\ WF_vars(Cleanup)
+
+\* a started save ends: published (idle) or rolled back (failed). Kill = FALSE only.
+SaveEnds == (pc \notin {"idle", "failed", "dead"}) ~> (pc \in {"idle", "failed"})
 
 TypeOK == /\ disk \in [Slots -> Files] /\ tmp \in [Slots -> Files] /\ bak \in [Slots -> Files]
           /\ sigKnown \in BOOLEAN /\ minSz \in 0..2
