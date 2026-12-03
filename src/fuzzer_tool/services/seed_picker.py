@@ -155,6 +155,7 @@ _FALLBACK_ARMS = (
     ("_seed_drr", "_pick_seed_drr_seed", None),
     ("_seed_round_robin", "_pick_seed_round_robin_seed", None),
     ("_seed_uniform", "_pick_seed_uniform_seed", None),
+    ("_seed_diverse", "_pick_seed_diverse_seed", None),
 )
 _FALLBACK_ATTRS = tuple(attr for attr, _m, _n in _FALLBACK_ARMS)
 
@@ -716,6 +717,8 @@ class SeedPicker:
             available.append("round_robin")
         if getattr(f, "_use_seed_uniform", False) and f._seed_uniform and f.corpus:
             available.append("uniform")
+        if getattr(f, "_use_seed_diverse", False) and f._seed_diverse and f.corpus:
+            available.append("diverse")
         if getattr(f, "_use_seed_drr", False) and f._seed_drr and f.corpus:
             available.append("drr")
         for name, attr in _OS_SEED_ARMS.items():
@@ -763,6 +766,7 @@ class SeedPicker:
             "canary": lambda: self._pick_seed_canary_seed(),
             "round_robin": lambda: self._pick_seed_round_robin_seed(),
             "uniform": lambda: self._pick_seed_uniform_seed(),
+            "diverse": lambda: self._pick_seed_diverse_seed(),
             "drr": lambda: self._pick_seed_drr_seed(),
             **{name: functools.partial(self._pick_os_seed, name) for name in _OS_SEED_ARMS},
         }
@@ -1689,29 +1693,22 @@ class SeedPicker:
         # for it hashed the whole corpus a second time on every pick.
         return f.corpus[f._seed_quality.select_index(seed_ids)]
 
-    def _pick_by_similarity(self) -> bytes:
-        """Pick a seed diverse from recently fuzzed ones using byte-level similarity.
+    def _pick_seed_diverse_seed(self) -> bytes | None:
+        """Byte-diversity seed picker -- the seed-arena 'diverse' arm.
 
-        Uses find_nearest_bytes to avoid picking seeds that are similar to
-        recently selected seeds, promoting exploration diversity.
+        Picks the seed least recently touched by a byte-similar pick
+        (``core/schedulers/seed_diverse.py``): one N x 16 band compare per
+        pick, replacing the old corpus x recent Levenshtein scan.
+
+        Returns None on an empty corpus, same as every other arm here.
         """
         f = self.f
-        if len(f.corpus) < 2:
-            return f._rng.choice(f.corpus) if f.corpus else b""
-        from fuzzer_tool.core.similarity import find_nearest_bytes
-
-        recent = getattr(f, "_recent_seeds", [])
-        if not recent:
-            return f._rng.choice(f.corpus)
-        # Pick the seed least similar to any recently fuzzed seed
-        worst_sim = 1.0
-        worst_idx = 0
-        for idx, seed in enumerate(f.corpus):
-            idx_candidate, sim = find_nearest_bytes(seed, recent)
-            if sim < worst_sim:
-                worst_sim = sim
-                worst_idx = idx
-        return f.corpus[worst_idx]
+        scheduler = getattr(f, "_seed_diverse", None)
+        if scheduler is None or not f.corpus:
+            return None
+        key_to_seed, keys = self._corpus_keys()
+        selected = scheduler.select_seed(keys, list(key_to_seed.values()))
+        return key_to_seed.get(selected)
 
     # Formats whose cold-start seed comes from a shipped ``_generate_random_<fmt>``
     # rather than a constant. (module, class, method) resolved lazily so a

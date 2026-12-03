@@ -231,6 +231,7 @@ ARMS: dict[str, list[str]] = {
     # Growing Tree seed arms (see SEED_NEWEST_PCTS). No --elo: the arm is the
     # sole seed strategy, so each differs from `baseline` by that one picker.
     "seed-round-robin": ["--seed-round-robin-scheduler"],
+    "seed-diverse": ["--seed-diverse-scheduler"],
     # DPP seed arm (docs/handover/handover_dpp_seed_selector_2026-10-22.md):
     # sole seed strategy without --elo, same single-knob pairing as above.
     "seed-dpp": ["--seed-dpp-scheduler"],

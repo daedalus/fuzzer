@@ -143,15 +143,16 @@ class SketchIndex:
         if not corpus:
             return -1, 0.0
 
-        hits = np.count_nonzero(self._matrix(corpus) == self._sk.sketch(data), axis=1)
+        hits = np.count_nonzero(self.signatures(corpus) == self._sk.sketch(data), axis=1)
         idx = int(hits.argmax())
         return idx, float(hits[idx]) / PERMS
 
-    def _matrix(self, corpus: list[bytes]) -> np.ndarray:
+    def signatures(self, corpus: list[bytes]) -> np.ndarray:
         """(N, PERMS) signatures, row i for corpus[i]; rebuilt only on change.
 
         List equality short-circuits on identity per element, so an unchanged
-        corpus costs a pointer scan; any add, remove or replacement misses.
+        corpus costs a pointer scan; any add, remove or replacement misses. The
+        same array object comes back until the corpus changes.
         """
         if self._snap == corpus:
             return self._mat
