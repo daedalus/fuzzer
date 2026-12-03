@@ -3,7 +3,8 @@
 Date: 2026-12-03. Repo states surveyed: fuzzer `60373e0`, God (`daedalus/God`)
 `7187a32` (Gödel, Spinoza, Descartes). Updated the same day for God `c2ef9be`, which
 adds Epicurus (`epicurus/`); that update touches the God table (section 2), F2, F5 and
-section 7.
+section 7. Updated again for God `9b21d93`, which adds Buddhism (`buddhism/`); that
+update touches the God table, F1 and section 7.
 
 Status: **survey only**. No spec was written, TLC and Lean were not run in either
 repo. Claims about God come from reading its specs, configs, `check.py` and READMEs.
@@ -15,7 +16,8 @@ TLC-bound tests and `AGENTS.md`. Verify before relying on them (section 7).
 "What logic applies directly from the God repo to the fuzzer repo?"
 
 Short answer: none of the subject matter. The ontological axioms, modal collapse,
-Spinoza's attributes, Descartes' arguments and Epicurus' theology have no counterpart here, and no God
+Spinoza's attributes, Descartes' arguments, Epicurus' theology and the Buddhist
+no-creator theorem have no counterpart here, and no God
 code can be reused as-is. What transfers is the **verification method**: how God
 states claims, how it shows they are not vacuous, how it shows each assumption is
 needed, how it checks liveness, and how it cross-checks TLC. About half of that the
@@ -35,6 +37,8 @@ fuzzer already does. The gaps are listed below, ranked.
 | `descartes/tla/Meditations.tla` | **Liveness**: `Completes == <>("ExternalWorld" \in known)` under `WF_vars(Next)`, `CHECK_DEADLOCK FALSE`. The Arnauld mode has a circular dependency (two steps each waiting on the other), and TLC reports it as a `Completes` violation. |
 | `epicurus/tla/Epicurus.tla` + `MC.tla` | The theory is a constant module with `Axioms` as an **operator**, not `ASSUME`. A separate harness `MC.tla` `INSTANCE`s it with variables and lets `Init` range over every interpretation (65,536 states). |
 | `epicurus/tla/MC.tla` | Witnesses for the **interesting case**, not only for satisfiability: besides `AxiomsInconsistent == ~E!Axioms`, `NoGodInAnyModel == E!Axioms => E!Gods = {}` and `NobodyIntervenes` must each be violated, so `Sound` is not passing over models that lack a god. |
+| `buddhism/tla/Paticcasamuppada.tla` + `Samsara.cfg` / `Liberation.cfg` | **Paired fairness**: one spec, two fairness assumptions. `Samsara` has `WF_vars(Arise)` only (the action that keeps the cycle going), and TLC finds a behaviour that loops forever, violating `Nibbana == <>(~avijja)`. `Liberation` adds `WF_vars(Cease)` (the exit action), and the property holds. The pair shows exactly which fairness assumption the liveness result rests on. |
+| `buddhism/README.md` | States **why** deadlock checking is off: once the cycle stops no action is enabled, and that halt is the intended end state. |
 | `*/lean/*.lean` | Hand proofs in core Lean 4 (no Mathlib) for the unbounded claims TLC cannot reach; frame conditions added only where a proof needs them; a concrete model proves consistency. |
 
 ## 3. What the fuzzer already has (do not redo)
@@ -75,6 +79,24 @@ fuzzer already does. The gaps are listed below, ranked.
     entry call eventually returns"), so the liveness half of Rule 64 is automatic.
 - Negative control, God-style: a config that adds a circular wait (two actions each
   enabled only after the other) must violate the property.
+- Paired fairness, from Buddhism (`Samsara.cfg` / `Liberation.cfg`): for each liveness
+  property, two configs over the same spec.
+  - Fairness only on the actions that keep the machine working (retry, rerun, write
+    step): must **violate** the property, with a lasso counterexample that loops.
+  - The same plus fairness on the exit action (CovRetry giving up or confirming,
+    CrashPublish finishing or failing, a claim dropping): must **hold**.
+  - Together they show the property needs the exit to be taken and does not hold by
+    accident; the failing one is the negative control. Prefer fairness on named
+    actions (`WF_vars(Exit)`) over a blanket `WF_vars(Next)`, which hides which
+    action the result rests on.
+- Deadlock checking is off for every spec run through `tla_extract`, and nobody says why. `tools/tla_extract.py`
+  `_run_tlc` (l. 3915) passes `-deadlock` to every TLC run, which **disables** the
+  check, and with no liveness either, a model that gets stuck early in a non-final
+  state is never reported. Buddhism's README shows the alternative: turn it off only
+  per config, with a stated reason (the halt is the intended end state). Action: drop
+  the global `-deadlock`, make intended end states explicit (a `Done` stutter step,
+  as `FormatGate.tla` and `MdlSwap.tla` already do) or set `CHECK_DEADLOCK FALSE` in
+  that cfg with a comment, and let any other halt fail.
 - Caveat: liveness checking in TLC is much slower than safety checking and does not
   support symmetry sets. Keep the bounds small.
 
@@ -199,6 +221,14 @@ fuzzer already does. The gaps are listed below, ranked.
   general reasoning; individual mutations may in fact leave the guard path unchanged.
 - God results quoted here are from its READMEs; I did not re-run TLC, `check.py`
   or Lean in God. That includes the Epicurus figure of 65,536 states.
+- The `-deadlock` finding in F1 is from reading `_run_tlc`, and covers what runs through
+  it. `run_kill_children.sh` calls TLC itself with deadlock checking **on** (its
+  `plain_guard` control expects "Error: Deadlock reached"), so KillChildren is the
+  exception. I did not check `run_shim_table.sh`, nor how many specs would newly fail
+  without the flag.
+- I have not checked how TLC's `-continue` (also passed by `_run_tlc`) interacts with
+  temporal properties; confirm liveness verdicts are reported under it before relying
+  on them.
 - The two `KnownImpliesReproducer` cases named in F2 are inferred from the spec's
   header comment (one signature, two base names, smaller trigger); check them against
   the actual actions before writing the witnesses.
