@@ -1,7 +1,9 @@
 # Handover: what the God repo's verification method offers the fuzzer
 
 Date: 2026-12-03. Repo states surveyed: fuzzer `60373e0`, God (`daedalus/God`)
-`7187a32` (Gödel, Spinoza, Descartes).
+`7187a32` (Gödel, Spinoza, Descartes). Updated the same day for God `c2ef9be`, which
+adds Epicurus (`epicurus/`); that update touches the God table (section 2), F2, F5 and
+section 7.
 
 Status: **survey only**. No spec was written, TLC and Lean were not run in either
 repo. Claims about God come from reading its specs, configs, `check.py` and READMEs.
@@ -13,7 +15,7 @@ TLC-bound tests and `AGENTS.md`. Verify before relying on them (section 7).
 "What logic applies directly from the God repo to the fuzzer repo?"
 
 Short answer: none of the subject matter. The ontological axioms, modal collapse,
-Spinoza's attributes and Descartes' arguments have no counterpart here, and no God
+Spinoza's attributes, Descartes' arguments and Epicurus' theology have no counterpart here, and no God
 code can be reused as-is. What transfers is the **verification method**: how God
 states claims, how it shows they are not vacuous, how it shows each assumption is
 needed, how it checks liveness, and how it cross-checks TLC. About half of that the
@@ -31,6 +33,8 @@ fuzzer already does. The gaps are listed below, ranked.
 | `spinoza/tla/Deus.tla` | `Faithful`: injective projections, so each view's dynamics is a function. |
 | `descartes/tla/*_Leibniz.cfg`, `*_Kant.cfg`, `Trademark_NoAdequacy.cfg` | **One config per assumption, with that assumption dropped**; each must fail. |
 | `descartes/tla/Meditations.tla` | **Liveness**: `Completes == <>("ExternalWorld" \in known)` under `WF_vars(Next)`, `CHECK_DEADLOCK FALSE`. The Arnauld mode has a circular dependency (two steps each waiting on the other), and TLC reports it as a `Completes` violation. |
+| `epicurus/tla/Epicurus.tla` + `MC.tla` | The theory is a constant module with `Axioms` as an **operator**, not `ASSUME`. A separate harness `MC.tla` `INSTANCE`s it with variables and lets `Init` range over every interpretation (65,536 states). |
+| `epicurus/tla/MC.tla` | Witnesses for the **interesting case**, not only for satisfiability: besides `AxiomsInconsistent == ~E!Axioms`, `NoGodInAnyModel == E!Axioms => E!Gods = {}` and `NobodyIntervenes` must each be violated, so `Sound` is not passing over models that lack a god. |
 | `*/lean/*.lean` | Hand proofs in core Lean 4 (no Mathlib) for the unbounded claims TLC cannot reach; frame conditions added only where a proof needs them; a concrete model proves consistency. |
 
 ## 3. What the fuzzer already has (do not redo)
@@ -88,6 +92,14 @@ fuzzer already does. The gaps are listed below, ranked.
 - Action: for each such invariant add `Reach_<Name> == ~(Guard)` and a
   `<Spec>Reach.cfg` listing them; the test asserts TLC reports **every** one as
   violated. Cheap: one cfg and a few lines per spec, reusing the existing `_tlc` helpers.
+- Go one step further, as Epicurus does (`NoGodInAnyModel`, `NobodyIntervenes`):
+  reachability of the guard alone can be met by a dull state. Also add a witness for
+  each **interesting case** inside it. For `KnownImpliesReproducer`, show a reachable
+  quiet state with `sigKnown` *and* a cluster on disk, and one reached after a
+  smaller trigger replaced an older cluster, not only some state where the guard holds.
+- Assert these in tests. Epicurus leaves its must-fail checks commented out in
+  `MC.cfg`, to be enabled one at a time by hand; the fuzzer's practice of asserting the
+  named violation automatically is stronger and should be kept.
 
 ### F3. One failing config per assumption
 
@@ -121,6 +133,10 @@ fuzzer already does. The gaps are listed below, ranked.
 - Fuzzer fit: settings that never change at runtime: CLI flag compatibility,
   scheduler/strategy combinations, operator registry rules. These are currently tested
   case by case. Rule 64 exempts pure functions, so this is optional, not required.
+- Structure, from Epicurus: write the rules as one constant module whose constraints
+  are an operator (`Rules == ...`), not `ASSUME`s, and keep a separate harness module
+  that `INSTANCE`s it with variables and enumerates them in `Init`. The rules module
+  can then also be used by a TLAPS proof or a Lean translation without the harness.
 
 ### F6. Write down why each simplification is safe
 
@@ -182,4 +198,7 @@ fuzzer already does. The gaps are listed below, ranked.
 - The claim that mutated specs show reachability only in the mutated spec (F2) is
   general reasoning; individual mutations may in fact leave the guard path unchanged.
 - God results quoted here are from its READMEs; I did not re-run TLC, `check.py`
-  or Lean in God.
+  or Lean in God. That includes the Epicurus figure of 65,536 states.
+- The two `KnownImpliesReproducer` cases named in F2 are inferred from the spec's
+  header comment (one signature, two base names, smaller trigger); check them against
+  the actual actions before writing the witnesses.
