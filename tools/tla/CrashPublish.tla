@@ -225,4 +225,20 @@ NoLeftovers == Quiet => (tmp = EmptyF /\ bak = EmptyF)
 \* a reader never sees a half-published set (holds only where renames are atomic as a group)
 AtomicVisibility == \A x \in Bases : Complete(x) \/ Empty(x)
 
+\* ---- reachability witnesses (CrashPublishReach.cfg) ----
+\* Each must be VIOLATED: the violation proves the guard of an invariant above is entered,
+\* in the case that matters, so that invariant is not passing vacuously.
+\*   FailureLeavesOld        -> Reach_Failed, Reach_FailedOverOld, Reach_RollbackRestores
+\*   KnownImpliesReproducer  -> Reach_KnownQuiet
+\*   OneClusterOnDisk        -> Reach_ReplacedNewBase, Reach_ReplacedSameBase
+\*   QuiescentNoPartial / QuiescentCoherent / NoLeftovers: guard Quiet is Init, so the
+\*   witnesses above (all quiet states) cover them.
+OtherBase(b) == 3 - b
+Reach_Failed           == ~(pc = "failed")
+Reach_FailedOverOld    == ~(pc = "failed" /\ Present(snap))
+Reach_RollbackRestores == ~(pc = "rollback" /\ j >= 1 /\ bak[<<tb, j>>] # NONE)
+Reach_KnownQuiet       == ~(Quiet /\ sigKnown /\ saves >= 1)
+Reach_ReplacedNewBase  == ~(pc = "idle" /\ rep /\ \E i \in Idx : snap[<<OtherBase(tb), i>>] # NONE)
+Reach_ReplacedSameBase == ~(pc = "idle" /\ rep /\ \E i \in Idx : snap[<<tb, i>>] # NONE)
+
 ====

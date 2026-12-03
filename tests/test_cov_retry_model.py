@@ -27,6 +27,7 @@ import tla_extract  # noqa: E402
 from fuzzer_tool.core.novelty_confirm import confirm_runs, stable_split  # noqa: E402
 from fuzzer_tool.services.corpus_manager import CorpusManager, _Cut  # noqa: E402
 from fuzzer_tool.services.fuzzer import Fuzzer  # noqa: E402
+from tests.support import tla_reach as reach  # noqa: E402
 
 _TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
 _JAR = tla_extract.find_jar()
@@ -64,6 +65,22 @@ def test_documented_divergences_are_reachable(tmp_path):
         "EarlyExitSameIds",
         "NoFalseReject",
     }
+
+
+_REACH = reach.cfg_witnesses("CovRetryReach.cfg")
+
+
+def test_reach_cfg_matches_spec():
+    """Every Reach_* in the spec is checked, and the cfg names nothing else."""
+    assert sorted(_REACH) == sorted(reach.spec_witnesses("CovRetry"))
+
+
+@needs_tlc
+@pytest.mark.parametrize("witness", _REACH)
+def test_invariant_guard_is_reached(tmp_path, witness):
+    """Each guarded invariant is entered in the case that matters: its witness ~(case)
+    is violated at the claim's bounds (NIds 3, MaxRetry 2)."""
+    assert reach.violated(tmp_path, "CovRetry", "CovRetryReach.cfg", witness, _JAR) == {witness}
 
 
 _MUTANTS = {

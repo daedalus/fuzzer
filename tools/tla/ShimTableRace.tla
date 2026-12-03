@@ -78,4 +78,13 @@ Spec == Init /\ [][Next]_vars
 Quiescent == \A t \in Threads : pc[t] = "idle"
 LiveComplete == Quiescent => \A e \in fired : dropped \/ \E s \in Slots : tab[s].e = e
 NoDup == \A s1, s2 \in Slots : (s1 # s2 /\ tab[s1].e # 0) => tab[s1].e # tab[s2].e
+
+\* Reachability witnesses (ShimTableRaceReach.cfg): each must be VIOLATED.
+\*   LiveComplete -> Reach_QuiescentFired, Reach_QuiescentCollided (colliding edges fired)
+\*   NoDup        -> Reach_TwoOccupied
+\*   CAS branch   -> Reach_CasRetry: a thread acts on a stale copy (the race happens)
+Reach_QuiescentFired    == ~(Quiescent /\ fired # {})
+Reach_QuiescentCollided == ~(Quiescent /\ \E e1, e2 \in fired : e1 # e2 /\ Home[e1] = Home[e2])
+Reach_TwoOccupied       == ~(\E s1, s2 \in Slots : s1 # s2 /\ tab[s1].e # 0 /\ tab[s2].e # 0)
+Reach_CasRetry          == ~(\E t \in Threads : pc[t] = "act" /\ tab[Slot(t)] # snap[t])
 ====

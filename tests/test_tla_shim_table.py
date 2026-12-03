@@ -13,6 +13,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import tla_extract  # noqa: E402
 
+from tests.support import tla_reach as reach  # noqa: E402
+
 _JAR = tla_extract.find_jar()
 _TLA = Path(__file__).resolve().parent.parent / "tools/tla"
 _SCRIPT = _TLA / "run_shim_table.sh"
@@ -55,3 +57,27 @@ def test_kill_children_configs_behave_as_expected():
         "ok   leak_gap (negative control: pre-setsid child skipped)",
     ):
         assert line in out, out
+
+
+# ── reachability witnesses: no guarded invariant passes vacuously ───
+
+_REACH_SPECS = {
+    "ShimTable": "ShimTableReach.cfg",
+    "ShimTableRace": "ShimTableRaceReach.cfg",
+    "KillChildren": "KillChildrenReach.cfg",
+}
+_REACH = [(m, cfg, w) for m, cfg in _REACH_SPECS.items() for w in reach.cfg_witnesses(cfg)]
+
+
+@pytest.mark.parametrize(("module", "cfg"), sorted(_REACH_SPECS.items()))
+def test_reach_cfg_matches_spec(module, cfg):
+    """Every Reach_* in the spec is checked, and the cfg names nothing else."""
+    assert sorted(reach.cfg_witnesses(cfg)) == sorted(reach.spec_witnesses(module))
+
+
+@needs_tlc
+@pytest.mark.parametrize(("module", "cfg", "witness"), _REACH)
+def test_invariant_guard_is_reached(tmp_path, module, cfg, witness):
+    """Each guarded invariant is entered in the case that matters under the current
+    code's constants: its witness ~(case) is violated."""
+    assert reach.violated(tmp_path, module, cfg, witness, _JAR) == {witness}

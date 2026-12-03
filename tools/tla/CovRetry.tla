@@ -86,4 +86,17 @@ EarlyExitSameIds == Complete => Reproduced(ExitK) = Reproduced(n)
 \* A cut that keeps the stable ids is rejected when it hits a flaky id no base run showed.
 NoFalseReject == phase = "done" => ~(cs = Inter(n) /\ ~Judged)
 
+\* Reachability witnesses (CovRetryReach.cfg): each must be VIOLATED, proving the guard of
+\* an invariant above is entered in the case that matters (not vacuous).
+\*   Sound / Monotone / Partition -> Reach_Complete, Reach_FlakyIds
+\*   EarlyExitVerdict / Rejects   -> Reach_EarlyExit
+\*   KeepsStable                  -> Reach_PrimedAndStable
+\*   NoBadAccept                  -> Reach_AcceptWithFlaky, Reach_Reject
+Reach_Complete        == ~Complete
+Reach_FlakyIds        == ~(Complete /\ Variable(n) # {})
+Reach_EarlyExit       == ~(Complete /\ ExitK < n)
+Reach_PrimedAndStable == ~(Complete /\ primed # {} /\ stable \ primed # {})
+Reach_AcceptWithFlaky == ~(phase = "done" /\ Judged /\ Variable(n) # {})
+Reach_Reject          == ~(phase = "done" /\ ~Judged)
+
 ====

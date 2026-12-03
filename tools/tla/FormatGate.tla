@@ -78,4 +78,11 @@ KillClears == ~justKilled \/ sup = {}
 \* cadence; the model caps at a small constant).
 ResegBound == reseg <= 2
 
+\* Reachability witnesses (FormatGateReach.cfg): each must be VIOLATED.
+\*   PromNeedsK -> Reach_Promoted, Reach_PromotedAfterKill (support re-earned after a kill)
+\*   KillClears -> Reach_JustKilled
+Reach_Promoted          == ~prom
+Reach_PromotedAfterKill == ~(prom /\ killed # {})
+Reach_JustKilled        == ~justKilled
+
 ====

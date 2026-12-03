@@ -10,6 +10,7 @@ fault at every write and rename, and checks the model's invariants on disk.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import sys
@@ -22,6 +23,7 @@ import tla_extract  # noqa: E402
 
 from fuzzer_tool.adapters import filesystem  # noqa: E402
 from fuzzer_tool.adapters.filesystem import save_crash  # noqa: E402
+from tests.support import tla_reach as reach  # noqa: E402
 
 _TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
 _JAR = tla_extract.find_jar()
@@ -62,6 +64,43 @@ def test_kill_witness(tmp_path):
         "QuiescentCoherent",
         "QuiescentNoPartial",
     }
+
+
+_REACH = reach.cfg_witnesses("CrashPublishReach.cfg")
+
+
+def test_reach_cfg_matches_spec():
+    """Every Reach_* in the spec is checked, and the cfg names nothing else."""
+    assert sorted(_REACH) == sorted(reach.spec_witnesses("CrashPublish"))
+
+
+@needs_tlc
+@pytest.mark.parametrize("witness", _REACH)
+def test_invariant_guard_is_reached(tmp_path, witness):
+    """Under the claim (Kill = FALSE) each guarded invariant is entered in the case that
+    matters: its witness ~(case) is violated."""
+    assert reach.violated(tmp_path, "CrashPublish", "CrashPublishReach.cfg", witness, _JAR) == {
+        witness
+    }
+
+
+@needs_tlc
+def test_unreached_witness_is_not_reported(tmp_path):
+    """Adversarial: a case no state enters (a negative save count) yields no violation,
+    so the test above cannot pass for a witness whose case is never reached."""
+    body = (_TLA / "CrashPublish.tla").read_text().rsplit("====", 1)[0]
+    (tmp_path / "CrashPublish.tla").write_text(body + "Reach_Never == ~(saves < 0)\n====\n")
+    (tmp_path / "One.cfg").write_text(
+        re.sub(
+            r"^INVARIANT .*$",
+            "INVARIANT Reach_Never",
+            (_TLA / "CrashPublishReach.cfg").read_text(),
+            flags=re.M,
+        )
+    )
+    res = tla_extract.run_spec(tmp_path, "CrashPublish", _JAR, cfg="One.cfg", workers=4)
+    assert res.completed, res.violations
+    assert set(res.violations) == set()
 
 
 _MUTANTS = [

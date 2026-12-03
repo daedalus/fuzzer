@@ -27,6 +27,7 @@ import tla_extract  # noqa: E402
 from fuzzer_tool.core.mutant_dedup import MutantDedup  # noqa: E402
 from fuzzer_tool.core.rand_pool import RandPool  # noqa: E402
 from fuzzer_tool.core.schedulers.op_genetic import OpGeneticScheduler  # noqa: E402
+from tests.support import tla_reach as reach  # noqa: E402
 
 _TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
 _JAR = tla_extract.find_jar()
@@ -50,6 +51,22 @@ def _tlc(tmp: Path, model: str, spec: str | None = None) -> set[str]:
 @pytest.mark.parametrize("model", _MODELS)
 def test_model_invariants_hold(tmp_path, model):
     assert _tlc(tmp_path, model) == set()
+
+
+_REACH = reach.cfg_witnesses("FormatGateReach.cfg")
+
+
+def test_reach_cfg_matches_spec():
+    """Every Reach_* in FormatGate.tla is checked, and the cfg names nothing else."""
+    assert sorted(_REACH) == sorted(reach.spec_witnesses("FormatGate"))
+
+
+@needs_tlc
+@pytest.mark.parametrize("witness", _REACH)
+def test_formatgate_guard_is_reached(tmp_path, witness):
+    """PromNeedsK and KillClears are entered: promotion happens (also after a kill),
+    and the kill step is taken."""
+    assert reach.violated(tmp_path, "FormatGate", "FormatGateReach.cfg", witness, _JAR) == {witness}
 
 
 # ── mutated specs must fail named invariants ──────────────────────────
