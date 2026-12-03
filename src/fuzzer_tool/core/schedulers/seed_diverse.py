@@ -17,6 +17,8 @@ uint64 plus one stamp per live seed.
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
 
 from fuzzer_tool.core.byte_sketch import PERMS, SketchIndex
@@ -42,7 +44,7 @@ class SeedDiverseScheduler:
         self._rng = rng or RandPool()
         self._index = SketchIndex()
         self._sigs: np.ndarray | None = None  # signatures the arrays below align to
-        self._bands = np.empty((0, BANDS), dtype=np.uint64)
+        self._bands: np.ndarray = np.empty((0, BANDS), dtype=np.uint64)
         self._touched = np.empty(0, dtype=np.int64)
         self._seeds: list[bytes] = []  # corpus order _touched is aligned to
         self._clock = 0
@@ -61,7 +63,7 @@ class SeedDiverseScheduler:
 
         self._align(seeds)
         low = np.flatnonzero(self._touched == self._touched.min())
-        i = int(low[0]) if low.size == 1 else int(self._rng.choice(low.tolist()))
+        i = int(low[0]) if low.size == 1 else cast("int", self._rng.choice(low.tolist()))
 
         # Touch the pick and every seed sharing a band with it.
         mates = (self._bands == self._bands[i]).any(axis=1)
