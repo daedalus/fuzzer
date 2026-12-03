@@ -20,6 +20,7 @@ from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
+from fuzzer_tool.adapters.campaign_log import CampaignLog, note_exit, note_start
 from fuzzer_tool.adapters.coredump import (
     CoreStatus,
     core_pattern_warning,
@@ -321,6 +322,23 @@ def _detect_asan_static(target: str) -> bool:
         except (FileNotFoundError, subprocess.TimeoutExpired):
             pass
     return False
+
+
+def _open_campaign_log(fuzzer, path: str | None) -> CampaignLog | None:
+    """Open ``--log`` and record where this run reads and writes; None when unset."""
+    if not path:
+        return None
+
+    campaign = CampaignLog(path)
+    campaign.open()
+    store = getattr(fuzzer, "_state_store", None)
+    note_start(
+        getattr(fuzzer, "invocation", ""),
+        fuzzer.corpus_dir,
+        fuzzer.crashes_dir,
+        store.path if store is not None else None,
+    )
+    return campaign
 
 
 def _get_dirs(args, target):
@@ -1625,9 +1643,16 @@ def cmd_fuzz(args):
     if output_graph_path:
         fuzzer._campaign_graph_history = []
 
+    # --log: crash-pipeline events (adapters/campaign_log.py), closed below.
+    campaign = _open_campaign_log(fuzzer, getattr(args, "log", None))
+
     try:
         _run_fuzzer(fuzzer, args)
     finally:
+        if campaign is not None:
+            note_exit(fuzzer.crash_sigs, fuzzer.crashes_dir)
+            campaign.close()
+
         fh = getattr(fuzzer, "_log_json_fh", None)
         if fh is not None and fh is not sys.stderr:
             fh.close()
@@ -7681,6 +7706,14 @@ def _build_parser() -> _Parsers:
         default=None,
         help="Write one JSON object per stats interval to FILE ('-' for stderr) "
         "for machine-parseable output. Appends, so --resume extends the series.",
+    )
+    fuzz_parser.add_argument(
+        "--log",
+        metavar="FILE",
+        default=None,
+        help="Append a crash-pipeline event log to FILE for post-mortem: dirs, "
+        "per-crash verdicts, save errors with tracebacks, core copies, warnings, "
+        "and an exit audit of signatures missing from the crashes dir.",
     )
     fuzz_parser.add_argument(
         "--no-save-state",

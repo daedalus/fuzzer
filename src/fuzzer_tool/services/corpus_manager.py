@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from fuzzer_tool.adapters import seed_zip
+from fuzzer_tool.adapters import campaign_log, seed_zip
 from fuzzer_tool.adapters.filesystem import (
     NO_REPRO_DIR,
     load_corpus,
@@ -1001,20 +1001,26 @@ class CorpusManager:
         if verdict.novel:
             meta = self._novel_crash_meta(data, returncode, fault_addr, shim_sym)
 
-        result = save_crash(
-            data,
-            returncode,
-            stderr,
-            f.crashes_dir,
-            f.crash_hashes,
-            f.crash_sigs,
-            metadata=meta,
-            fault_addr=fault_addr,
-            crash_blocklist=f.crash_blocklist if f.crash_blocklist else None,
-            crash_allowlist=f.crash_allowlist if f.crash_allowlist else None,
-            crash_min_sizes=f.crash_min_sizes if f.save_smaller else None,
-            verdict=verdict,
-        )
+        # --log: a raise here can leave the signature counted with no files.
+        try:
+            result = save_crash(
+                data,
+                returncode,
+                stderr,
+                f.crashes_dir,
+                f.crash_hashes,
+                f.crash_sigs,
+                metadata=meta,
+                fault_addr=fault_addr,
+                crash_blocklist=f.crash_blocklist if f.crash_blocklist else None,
+                crash_allowlist=f.crash_allowlist if f.crash_allowlist else None,
+                crash_min_sizes=f.crash_min_sizes if f.save_smaller else None,
+                verdict=verdict,
+            )
+        except Exception:
+            campaign_log.note_crash_error(verdict.signature)
+            raise
+        campaign_log.note_crash(verdict, counted_sig, result)
         # Novel crashes return a base name string; duplicates return False.
         #
         # Publish the signature this crash was counted under, and the base

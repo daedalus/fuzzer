@@ -1569,6 +1569,11 @@ def save_crash(
     return base_name
 
 
+def crash_saved(crashes_dir: Path, sig: str) -> bool:
+    """Whether signature *sig* has crash files in *crashes_dir* (``--log`` exit audit)."""
+    return bool(_cluster_files(crashes_dir, CrashMetadata().build_cluster_id(sig)))
+
+
 def crash_exists(crashes_dir: Path, base_name: str) -> bool:
     """Whether the crash *base_name* is still saved (not evicted)."""
     return (crashes_dir / f"{base_name}.bin").exists()
