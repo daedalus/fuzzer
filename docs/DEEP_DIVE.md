@@ -3192,6 +3192,21 @@ print(_clean_env(os.environ).get('LD_PRELOAD', '(stripped)'))
 
 If this prints `(stripped)`, the environment is clean.
 
+### Crash count vs files (`--log FILE`)
+
+The status line's `crashes: N(Ksigs)` counts every crashing exec and the in-memory signatures; files exist per saved signature only. With `-d` and no `--crashes`, crashes go to `~/fuzzing/<target basename>/crashes`, not `<corpus>/crashes`. `--log FILE` (append) records what a post-mortem needs (`adapters/campaign_log.py`):
+
+```
+start  invocation; corpus / crashes / state paths
+crash  novel|known|dup-input|blocked  sig=...  counted=...  file=...
+ERROR  save_crash failed sig=...  + traceback
+core   <crash> -> <crash>.core [OVERWRITES]
+WARNING+ from every fuzzer_tool logger
+exit   saved|MISSING <sig> xN;  "K of N signatures have no files"
+```
+
+Off by default: the `fuzzer_tool.campaign` logger has no handler, so per-crash calls cost one `isEnabledFor` miss.
+
 ## Findings
 
 Bugs discovered by fuzzing with this tool are documented in `docs/FINDINGS/`:
