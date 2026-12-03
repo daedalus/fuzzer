@@ -7582,8 +7582,8 @@ extern int __asan_report_present(void) __attribute__((weak));
 
 /* Same deferral inside the private heap's lock. glibc's own locks (arenas,
  * stdio FILE locks) and a shared sanitizer runtime's (ASAN's allocator) are
- * covered below by pc and FILE-lock ownership; not covered: locks in other libraries, and a runtime
- * linked statically into the target. A jump from inside them leaves them held. */
+ * covered below by pc and FILE-lock ownership, as are other shared libraries'
+ * (GLib); not covered: a library or runtime linked statically into the target. A jump from inside them leaves them held. */
 #if __AFL_PRIVATE_HEAP
 __AFL_GCC_NO_COV static int __afl_ph_held(void);
 #else
@@ -7663,6 +7663,45 @@ __AFL_GCC_NO_COV static int __afl_libc_phdr(struct dl_phdr_info *info, size_t si
     return 1;
 }
 
+/* Every other shared object mapped at timer setup (GLib, ld.so, libstdc++)
+ * is a runtime too: GLib's own locks (signal, type, param-spec pool) leaked
+ * the same way, and every later call blocked on them (gstreamer_read on
+ * system GStreamer: param-spec pool mutex). Not the executable or this
+ * object: target code lives there. Objects dlopened later are not mapped. */
+#define __AFL_RT_MAX_LIBS 256u
+static uintptr_t __afl_lib_lo[__AFL_RT_MAX_LIBS];
+static uintptr_t __afl_lib_hi[__AFL_RT_MAX_LIBS];
+static unsigned __afl_n_libs;
+
+/* dl_iterate_phdr callback: append the executable span of each shared object. */
+__AFL_GCC_NO_COV static int __afl_lib_phdr(struct dl_phdr_info *info, size_t size, void *arg) {
+    (void)size;
+    (void)arg;
+    if (!info->dlpi_name[0] || __afl_n_libs >= __AFL_RT_MAX_LIBS) return 0;
+
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_X)) continue;
+
+        uintptr_t s = info->dlpi_addr + ph->p_vaddr, e = s + ph->p_memsz;
+        if (s < lo) lo = s;
+        if (e > hi) hi = e;
+    }
+
+    uintptr_t self = (uintptr_t)&__afl_lib_phdr;
+    if (hi <= lo || (self >= lo && self < hi)) return 0;
+    __afl_lib_lo[__afl_n_libs] = lo;
+    __afl_lib_hi[__afl_n_libs] = hi;
+    __afl_n_libs++;
+    return 0;
+}
+
+__AFL_GCC_NO_COV static void __afl_map_lib_spans(void) {
+    __afl_n_libs = 0;
+    dl_iterate_phdr(__afl_lib_phdr, NULL);
+}
+
 /* Located once, outside signal context. gnu_get_libc_version: defined only
  * by glibc, never interposed (malloc may be, e.g. by an LD_PRELOAD shim).
  * __asan_report_present: defined only by the ASAN runtime (weak, above). */
@@ -7679,6 +7718,7 @@ __AFL_GCC_NO_COV static void __afl_map_libc_range(void) {
         if (!spans[i].fn) continue;   /* no vDSO, no ASAN, or not glibc */
         dl_iterate_phdr(__afl_libc_phdr, &spans[i]);
     }
+    __afl_map_lib_spans();
 }
 
 /* Start of the runtime span holding pc; 0 = target code. */
@@ -7686,6 +7726,10 @@ __AFL_GCC_NO_COV static uintptr_t __afl_rt_lo(uintptr_t pc) {
     for (int i = 0; i < __AFL_RT_SPANS; i++) {
         uintptr_t lo = __afl_rt_lo_of[i];
         if (pc - lo < __afl_rt_hi_of[i] - lo) return lo;
+    }
+    for (unsigned i = 0; i < __afl_n_libs; i++) {
+        uintptr_t lo = __afl_lib_lo[i];
+        if (pc - lo < __afl_lib_hi[i] - lo) return lo;
     }
     return 0;
 }
