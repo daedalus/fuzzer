@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fuzzer_tool.adapters.filesystem import crash_saved
+from fuzzer_tool.adapters.filesystem import CrashVerdict, crash_saved
 
 LOGGER = "fuzzer_tool.campaign"
 PACKAGE_LOGGER = "fuzzer_tool"
@@ -74,13 +74,15 @@ class CampaignLog:
             self._warn = None
 
 
-def note_start(invocation: str, corpus_dir, crashes_dir, state_path) -> None:
+def note_start(
+    invocation: str, corpus_dir: str | Path, crashes_dir: str | Path, state_path: str | Path | None
+) -> None:
     """Where this run reads and writes: the first thing a post-mortem needs."""
     _log.info("start %s", invocation)
     _log.info("dirs corpus=%s crashes=%s state=%s", corpus_dir, crashes_dir, state_path)
 
 
-def note_crash(verdict, counted_sig: str, result) -> None:
+def note_crash(verdict: CrashVerdict, counted_sig: str, result: str | bool) -> None:
     """One crashing exec: its verdict and the file written, if any."""
     if not _log.isEnabledFor(logging.INFO):
         return
@@ -107,7 +109,7 @@ def note_core(crash_file: str, core_file: Path) -> None:
     _log.info("core %s -> %s%s", crash_file, core_file.name, clash)
 
 
-def note_exit(crash_sigs: dict[str, int], crashes_dir) -> None:
+def note_exit(crash_sigs: dict[str, int], crashes_dir: str | Path) -> None:
     """Audit every in-memory signature against the crash files on disk."""
     if not _log.isEnabledFor(logging.INFO):
         return
