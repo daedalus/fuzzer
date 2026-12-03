@@ -58,12 +58,12 @@ def test_claim_holds(tmp_path):
 def test_kill_witness(tmp_path):
     """SIGKILL mid-publish: a reader can see a half set and dot-files survive.
     AtomicVisibility fails even without a kill (renames are not atomic as a group).
-    KnownImpliesReproducer: after the restart the same crash finds the half set,
-    save_crash's on-disk check counts it as saved, and the set stays incomplete
-    (was masked behind the invariants above until run_spec reran)."""
+    KnownImpliesReproducer holds: a half set is not "on disk" (test below).
+    FailureLeavesOld: a later failed save rolls back, but a .bak a kill left is still
+    there (the NoLeftovers dot-files, reached since half sets are republished)."""
     assert _tlc(tmp_path, "CrashPublishWitness.cfg") == {
         "AtomicVisibility",
-        "KnownImpliesReproducer",
+        "FailureLeavesOld",
         "NoLeftovers",
         "OneClusterOnDisk",
         "QuiescentCoherent",
@@ -162,6 +162,21 @@ def test_flag_mutant_fails_its_invariant(tmp_path, flag, invariant):
     old = f"{flag:<18}== TRUE"
     assert text.count(old) == 1, old
     assert invariant in _tlc(tmp_path, "CrashPublish.cfg", text.replace(old, f"{flag:<18}== FALSE"))
+
+
+@needs_tlc
+def test_regression_any_file_counts_as_saved(tmp_path):
+    """Mutant: save_crash's on-disk check takes any file of the cluster. After a kill
+    mid-publish the recurring crash is skipped and its set stays half written. Only a
+    kill leaves a half set at rest, so the claim config cannot show it."""
+    text = (_TLA / "CrashPublish.tla").read_text()
+    old = f"{'FullSetCheck':<18}== TRUE"
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, f"{'FullSetCheck':<18}== FALSE")
+    (tmp_path / "w").mkdir()
+    (tmp_path / "c").mkdir()
+    assert "KnownImpliesReproducer" in _tlc(tmp_path / "w", "CrashPublishWitness.cfg", mutant)
+    assert "KnownImpliesReproducer" not in _tlc(tmp_path / "c", "CrashPublish.cfg", mutant)
 
 
 # ── assumptions: each one is load-bearing ──────────────────────────

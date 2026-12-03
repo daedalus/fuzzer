@@ -246,8 +246,9 @@ Not done:
 
 ## 6b. Effect on the fuzzer
 
-The fuzzer itself behaves as before. Nothing under `src/` changed except type
-annotations on three `campaign_log.py` methods, which Python ignores at runtime. The
+The fuzzer itself behaves as before with one exception: the `save_crash` fix in the
+first-catch row below. Otherwise nothing under `src/` changed except type annotations on
+three `campaign_log.py` methods, which Python ignores at runtime. The
 `src/` files only point at the models in comments (for example `forkserver.py:153`).
 The work changes what the checks catch and what fails CI:
 
@@ -258,7 +259,7 @@ The work changes what the checks catch and what fails CI:
 | F2 reachability witnesses | Each `Guard => Claim` invariant is shown reachable, so it cannot pass only because its guard is never entered. | More confidence in the crash-publish, coverage-retry, shim-table and kill-children models. |
 | F1 liveness, deadlock on | Crash publish must finish its save, and coverage retry must terminate, under fairness. The claim cfgs are also checked with deadlock detection on. | The models now cover "eventually finishes", not only "never does a bad thing". `Exhausted` changes the model only. |
 | F3/F4 assumption checks, state count | Each modelling assumption has a mutant that must break it. CovRetry's state count must equal the replay's 16,380 configs. | CI fails if a change quietly drops an assumption, or if the model and the replay code drift apart. |
-| Masking fix, first catch | Under SIGKILL (`CrashPublishWitness.cfg`), `KnownImpliesReproducer` is violated. A kill mid-rename leaves a half cluster. After the restart the same crash recurs, and `save_crash`'s check (`adapters/filesystem.py:1507`, any `_cluster_files` present means already saved) returns early. That crash's reproducer set stays incomplete for good. It was masked behind `AtomicVisibility` and the others. | Real fuzzer behaviour after a SIGKILL, OOM kill or power loss, not caused by this work. Not fixed: the code makes no claim for the kill case (`Kill = TRUE` is the witness config). A fix would check for a complete set rather than any file, and republish otherwise. Now pinned in `test_kill_witness`. |
+| Masking fix, first catch (now fixed) | Under SIGKILL (`CrashPublishWitness.cfg`), `KnownImpliesReproducer` was violated. A kill mid-rename left a half cluster. After the restart the same crash recurred, and `save_crash`'s check (any `_cluster_files` present means already saved) returned early, so that crash's reproducer set stayed incomplete for good. It was masked behind `AtomicVisibility` and the others. | **Fuzzer behaviour change.** `save_crash` now counts a signature as on disk only when one base has the full `.bin/.txt/.json/.sh/.hex` set. Otherwise it publishes again and evicts the half set; the `--log` exit audit (`crash_saved`) reports a half set as MISSING. The model mirrors it (`FullSetCheck`); `KnownImpliesReproducer` now holds under kill. Side effect: the model now reaches a failed save after two kills, where a stale `.bak` breaks `FailureLeavesOld` (the known `NoLeftovers` dot-file problem; no reproducer is lost). Tests: `test_regression_crash_partial_after_kill.py`, `test_regression_any_file_counts_as_saved`. |
 | F6/F7 | Comments on bound choices, and on which `Syscalls.tla` abstractions remove real outcomes. | None (documentation). |
 
 ## 7. Verify before relying on this

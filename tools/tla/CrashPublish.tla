@@ -47,6 +47,7 @@ MemRollback       == TRUE
 EvictSparesKeep   == TRUE
 ChmodBeforeRename == TRUE
 RollbackRestores  == TRUE
+FullSetCheck      == TRUE
 
 WantMode(k) == IF k = ShIdx THEN "x" ELSE "ro"
 EmptyF == [s \in Slots |-> NONE]
@@ -62,6 +63,9 @@ Coherent(x) == \A i1, i2 \in Idx :
                       disk[<<x, i1>>][1] = disk[<<x, i2>>][1]
 Quiet == pc \in {"idle", "failed"}
 
+\* save_crash's on-disk check (_has_full_set); a mutant flips it back to "any file"
+FullOnDisk(x) == IF FullSetCheck THEN Complete(x) ELSE ~Empty(x)
+
 AfterPublish == IF rep /\ PublishFirst THEN "evict" ELSE "setmin"
 
 Init == /\ disk = EmptyF /\ tmp = EmptyF /\ bak = EmptyF /\ snap = EmptyF
@@ -75,12 +79,14 @@ Save(s, b) ==
     /\ LET r == sigKnown /\ minSz # 0 /\ s < minSz IN
        /\ (~sigKnown \/ r)
        /\ prevKnown' = sigKnown /\ sigKnown' = TRUE
-       /\ IF ~r /\ Present(disk)
+       /\ IF ~r /\ \E x \in Bases : FullOnDisk(x)
           THEN \* "pruned from memory but on disk": return False, the signature stays known
                UNCHANGED <<disk, tmp, bak, pc, tb, ver, k, d, j, rep, minSz, snap, saves, sz>>
-          ELSE /\ tb' = b /\ ver' = saves + 1 /\ saves' = saves + 1 /\ sz' = s /\ rep' = r
+          ELSE \* a half set (killed mid-publish) is replaced, then evicted like an old one
+               /\ tb' = b /\ ver' = saves + 1 /\ saves' = saves + 1 /\ sz' = s
+               /\ rep' = (r \/ Present(disk))
                /\ snap' = disk /\ k' = 1 /\ d' = 0
-               /\ pc' = (IF r /\ ~PublishFirst THEN "evict" ELSE "stage")
+               /\ pc' = (IF (r \/ Present(disk)) /\ ~PublishFirst THEN "evict" ELSE "stage")
                /\ UNCHANGED <<disk, tmp, bak, j, minSz>>
 
 \* _publish_crash, first loop: write a temp, chmod it
