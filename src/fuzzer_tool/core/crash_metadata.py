@@ -9,6 +9,7 @@ import shlex
 from collections import Counter
 from dataclasses import dataclass, field
 
+from fuzzer_tool.core.byte_sketch import SketchIndex
 from fuzzer_tool.core.dsu import DisjointSet
 from fuzzer_tool.core.elf import is_so_path
 from fuzzer_tool.core.similarity import (
@@ -579,16 +580,25 @@ class CrashMetadata:
 
 
 def find_nearest_corpus(
-    crash_data: bytes, corpus: list[bytes], max_check: int = 100
+    crash_data: bytes,
+    corpus: list[bytes],
+    max_check: int | None = None,
+    index: SketchIndex | None = None,
 ) -> tuple[str, float, list[int], str]:
     """Find the corpus entry most similar to the crash input.
 
-    Architecture: cheap 4-gram Jaccard scan to find the candidate, then
-    one expensive Levenshtein alignment against the winner to produce the
-    actual diff. Neither technique does both jobs.
+    Architecture: 4-gram MinHash scan over the whole corpus to find the
+    candidate, then one edit-distance alignment against the winner to
+    produce the actual diff. Neither technique does both jobs.
 
-    Jaccard picks the target (O(n) per entry, length-agnostic);
+    MinHash picks the target (O(P) per entry once sketched, length-agnostic);
     Levenshtein describes what actually changed (exact edit positions).
+
+    Args:
+        crash_data: The crashing input.
+        corpus: Candidate seeds; label ``seed_<i>`` indexes this list.
+        max_check: Scan only ``corpus[:max_check]``; None scans everything.
+        index: Sketch cache reused across calls (a fresh one if None).
 
     Returns:
         Tuple of (nearest_label, similarity, diff_byte_offsets, edit_summary).
@@ -596,30 +606,11 @@ def find_nearest_corpus(
     if not corpus:
         return "", 0.0, [], ""
 
-    # Phase 1: cheap Jaccard scan to find nearest candidate
-    best_jaccard = 0.0
-    best_idx = 0
-    checked = corpus[:max_check]
-
-    for idx, seed in enumerate(checked):
-        crash_4grams = set()
-        for i in range(max(0, len(crash_data) - 3)):
-            crash_4grams.add(crash_data[i : i + 4])
-        seed_4grams = set()
-        for i in range(max(0, len(seed) - 3)):
-            seed_4grams.add(seed[i : i + 4])
-        if not crash_4grams and not seed_4grams:
-            jaccard = 1.0
-        elif not crash_4grams or not seed_4grams:
-            jaccard = 0.0
-        else:
-            intersection = len(crash_4grams & seed_4grams)
-            union = len(crash_4grams | seed_4grams)
-            jaccard = intersection / union if union else 0.0
-
-        if jaccard > best_jaccard:
-            best_jaccard = jaccard
-            best_idx = idx
+    # Phase 1: MinHash scan to find nearest candidate
+    checked = corpus if max_check is None else corpus[:max_check]
+    if index is None:
+        index = SketchIndex()
+    best_idx, best_jaccard = index.nearest(crash_data, checked)
 
     # Phase 2: one Levenshtein alignment against the winner for the diff
     nearest = checked[best_idx]
