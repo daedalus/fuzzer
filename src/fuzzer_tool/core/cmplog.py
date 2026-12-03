@@ -30,10 +30,10 @@ import hashlib
 import itertools
 import logging
 import os
-import select
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Iterable
 
 import numpy as np
@@ -45,6 +45,7 @@ from fuzzer_tool.adapters.cmplog_rec_shm import (
     RecDrops,
     site_slots_for,
 )
+from fuzzer_tool.adapters.fd_wait import wait_readable
 from fuzzer_tool.adapters.track_parser import (
     CondStmt,
     cond_tuples_from_cmplog_text,
@@ -288,6 +289,10 @@ def _lines_end(data: bytes, n: int, stop: int) -> int:
     return pos
 
 
+# Drain thread wake-up period (ms): bounds how long close() waits for it.
+_POLL_MS = 200
+
+
 # TLA+ model boundary (thread model): python tools/tla_extract.py fifo_drain --check
 @tla.machine(
     state={
@@ -374,8 +379,9 @@ class _FifoDrain:
 
     def _poll(self):
         while not self._stop.is_set():
+            # Not select(): it raises ValueError for fd >= 1024.
             try:
-                ready, _, _ = select.select([self._rfd], [], [], 0.2)
+                ready = wait_readable(self._rfd, _POLL_MS)
             except OSError:
                 return
             if not ready:
@@ -420,6 +426,16 @@ class _FifoDrain:
             data = bytes(self._buf)
             self._buf.clear()
         return data
+
+    @tla.entry()
+    def release(self):
+        """close() without the join: the thread closes its fds on its next wake.
+
+        For a finalizer, which must not block the code that triggered gc.
+        """
+        self._stop.set()
+        with contextlib.suppress(OSError):
+            os.unlink(self.path)
 
     @tla.entry()
     def close(self):
@@ -861,6 +877,8 @@ class CmplogCollector:
         self.prune_const = bool(prune_const)
         self._knobs = _record_knobs(site_cap, dedup_scope)
         self._fifo: _FifoDrain | None = None
+        # Releases _fifo if this collector is collected without stop().
+        self._fifo_release: weakref.finalize | None = None
         # Trailing bytes from the last drain with no terminating '\n' yet
         # -- carried over so a line split across two drains isn't parsed
         # (and discarded) as two partial records.
@@ -1112,6 +1130,9 @@ class CmplogCollector:
             self._fifo = _FifoDrain(
                 self.log_path, max_buffered=self.fifo_max_buffered, debug=self.debug
             )
+            # The drain thread pins the drain, not this collector: a collector
+            # dropped without stop() must still release its fds and thread.
+            self._fifo_release = weakref.finalize(self, self._fifo.release)
             print(f"[*] Cmplog: open fifo file {self.log_path}")
         else:
             # For file sink, create a regular file
@@ -2322,6 +2343,8 @@ class CmplogCollector:
         self.sites_path = None
         # Stop the drain thread and close its fds; it also unlinks the FIFO.
         if self._fifo:
+            if self._fifo_release is not None:
+                self._fifo_release.detach()
             self._fifo.close()
             self._fifo = None
             self.log_path = None

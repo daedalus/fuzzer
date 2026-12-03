@@ -29,10 +29,11 @@ jobs:
       # omits it (the Dockerfile installs it for the same reason), and
       # without it 38 ASAN-gated tests (test_mutant_build, test_mutant_kill,
       # CLI mutants) skip silently in CI.
+      # libpng-dev: png.h for tests/test_regression_png_read_abandon.py.
       - name: Install toolchain (clang, z3, ASAN runtime)
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libclang-rt-dev
+          sudo apt-get install -y clang libclang-rt-dev libpng-dev
           clang --version
 
       - name: Install dependencies

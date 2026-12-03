@@ -43,6 +43,17 @@ static int spawn(void *(*fn)(void *), size_t n) {
     return 99;   /* never reached when the worker's exit is honoured */
 }
 int worker_exit_entry(const uint8_t *d, size_t n) { (void)d; return spawn(exit_worker, n); }
+
+/* Owner joins late: the worker has detached and signalled by then, the
+ * signal cuts the sleep short and pthread_join fails at once (EINVAL). */
+int late_join_exit_entry(const uint8_t *d, size_t n) {
+    (void)d;
+    pthread_t t;
+    pthread_create(&t, 0, exit_worker, (void *)(intptr_t)n);
+    usleep(1000000);
+    pthread_join(t, 0);
+    return 99;
+}
 int worker_uexit_entry(const uint8_t *d, size_t n) { (void)d; return spawn(uexit_worker, n); }
 
 int blocked_segv_entry(const uint8_t *d, size_t n) {
@@ -161,6 +172,17 @@ def _calls(so, body: str) -> list[str]:
 @pytest.mark.parametrize("entry", ["worker_exit_entry", "worker_uexit_entry"])
 def test_regression_worker_exit_returns_through_guard(so, entry):
     out = _calls(so, f'print(call("{entry}", b"x" * {EXIT_STATUS}), call("ok_entry", b"ab"))')
+
+    assert out == [str(EXIT_STATUS), "2"]
+
+
+@requires_clang
+def test_regression_late_join_keeps_worker_exit(so):
+    """glibc 2.43 (CI): the owner returned from the entry before the exit
+    signal landed, and the guard dropped the pending status (returned 99)."""
+    out = _calls(
+        so, f'print(call("late_join_exit_entry", b"x" * {EXIT_STATUS}), call("ok_entry", b"ab"))'
+    )
 
     assert out == [str(EXIT_STATUS), "2"]
 

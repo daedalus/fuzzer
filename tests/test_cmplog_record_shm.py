@@ -32,6 +32,18 @@ _LOOP = 10
 # PCs are absolute: without ASLR off, two runs never agree (the Rule 46 control caught it).
 _NO_ASLR = ["setarch", platform.machine(), "-R"]
 
+_LOOP_BASE, _LOOP_STEP = 1000, 7  # loop_site compares v against BASE + STEP * i
+
+
+def _loop_operand(a: bytes, b: bytes) -> int | None:
+    """The loop's computed value, from either side: clang >= 20 passes it second."""
+    for side in (a, b):
+        v = int.from_bytes(side, "little")
+        if _LOOP_BASE <= v < _LOOP_BASE + _LOOP_STEP * _LOOP:
+            return v
+    return None
+
+
 _TARGET_C = r"""
 #include <stdint.h>
 #include <stdlib.h>
@@ -156,13 +168,12 @@ class TestEquivalence:
     def test_loop_site_keeps_order(self, rec_target, tmp_path, shm):
         """Within one site, records come back in the order they were written."""
         _run(rec_target, tmp_path, "shm", shm)
-        # clang passes the computed loop value as the first operand.
         loop = [
-            int.from_bytes(a, "little")
+            v
             for a, b, w, r, pc in shm.drain()
-            if pc is not None and w == 4 and 1000 <= int.from_bytes(a, "little") < 1000 + 7 * _LOOP
+            if pc is not None and w == 4 and (v := _loop_operand(a, b)) is not None
         ]
-        assert loop == [1000 + 7 * i for i in range(_LOOP)]
+        assert loop == [_LOOP_BASE + _LOOP_STEP * i for i in range(_LOOP)]
 
 
 @requires_clang
@@ -172,7 +183,7 @@ class TestBounds:
         try:
             _run(rec_target, tmp_path, "cap", seg)
             conds = seg.drain()
-            loop = [c for c in conds if c[2] == 4 and 1000 <= int.from_bytes(c[0], "little") < 1070]
+            loop = [c for c in conds if c[2] == 4 and _loop_operand(c[0], c[1]) is not None]
             assert len(loop) == 4
             assert seg.take_dropped().hit >= _LOOP - 4
         finally:

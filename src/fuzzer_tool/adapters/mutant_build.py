@@ -25,6 +25,7 @@ import functools
 import logging
 import os
 import pickle
+import platform
 import struct
 import subprocess
 import tempfile
@@ -226,7 +227,17 @@ def _compile_ir(text: str, out: Path) -> None:
 
 @functools.cache
 def _runtime_dir() -> str:
-    """Directory of the shared ASAN runtime, baked in as rpath."""
+    """Directory of the shared ASAN runtime, baked in as rpath.
+
+    Asks for the arch-suffixed .so first: clang >= 20 answers
+    ``-print-runtime-dir`` with ``lib/<triple>`` even where its package ships
+    ``lib/linux/libclang_rt.asan-x86_64.so``. An unresolved name comes back bare.
+    """
+    lib = f"-print-file-name=libclang_rt.asan-{platform.machine()}.so"
+    found = subprocess.run([_CC, lib], capture_output=True, text=True, check=True).stdout.strip()
+    if os.path.isabs(found):
+        return os.path.dirname(found)
+
     res = subprocess.run([_CC, "-print-runtime-dir"], capture_output=True, text=True, check=True)
     return res.stdout.strip()
 

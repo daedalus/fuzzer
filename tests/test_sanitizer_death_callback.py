@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from fuzzer_tool.adapters import mutant_build
 from fuzzer_tool.adapters.shm import ShmCoverage
 from fuzzer_tool.core.cmplog import CmplogCollector
 from tests.conftest import requires_clang
@@ -184,10 +185,8 @@ int main(int argc, char **argv) {
 
 
 def _asan_rt_dir() -> Path:
-    out = subprocess.run(
-        ["clang", "-print-runtime-dir"], capture_output=True, text=True
-    ).stdout.strip()
-    return Path(out)
+    # clang >= 20's -print-runtime-dir names a dir without the .so; see mutant_build.
+    return Path(mutant_build._runtime_dir())
 
 
 @requires_clang
