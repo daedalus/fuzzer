@@ -199,7 +199,6 @@ typedef struct {
     AVCodecContext *ctx;
     int              codec_id;
     DecodeApi        api;          /* bound at open from codec->type */
-    int              inited;
 } DecoderSlot;
 
 /* Map a decoder to the API libavcodec accepts for it.
@@ -232,6 +231,17 @@ static FuzzIOState *g_io_state     = NULL;
  * avformat_close_input will NOT free it -- we own it and must. Released by
  * fuzz_release_io_state() after the format context is closed. */
 static AVIOContext *g_avio_ctx     = NULL;
+/* The open input, once avformat_open_input succeeded. Global so a call the
+ * guard abandons mid-decode is closed by the next one instead of leaking.
+ * Not set during the open: FFmpeg frees a failed open through the caller's
+ * pointer, and a half-built context cannot be closed safely (g_fmt_opening). */
+static AVFormatContext *g_fmt_ctx  = NULL;
+/* The context avformat_open_input is building. Set from alloc until the open
+ * returns, so a jump out of the probe or read_header leaves it to the next
+ * call (fuzz_reclaim_opening) instead of leaking it. */
+static AVFormatContext *g_fmt_opening = NULL;
+/* The open's options dict, global for the same reason. */
+static AVDictionary    *g_open_opts   = NULL;
 static int          fuzz_network_inited = 0;
 static int          fuzz_reset_counter = 0;
 static unsigned     fuzz_trim_counter  = 0;
@@ -241,18 +251,64 @@ static DecoderSlot  g_decs[FUZZ_MAX_DECODERS];
  * to call before the first open. Must not run until the AVFormatContext that
  * reads through it has been closed. */
 static void fuzz_release_io_state(void) {
+    /* Each global is cleared before its free: a jump (crash or timeout)
+     * between the two would make the next call free it again. */
     if (g_avio_ctx) {
         /* avio_context_free frees the context but NOT its buffer, so the
          * buffer goes first. Read it from the context rather than caching the
          * original pointer: ffmpeg may have reallocated it during probing. */
-        av_freep(&g_avio_ctx->buffer);
-        avio_context_free(&g_avio_ctx);
+        AVIOContext *avio = g_avio_ctx;
         g_avio_ctx = NULL;
+        av_freep(&avio->buffer);
+        avio_context_free(&avio);
     }
     if (g_io_state) {
-        av_free(g_io_state);
+        FuzzIOState *io = g_io_state;
         g_io_state = NULL;
+        av_free(io);
     }
+}
+
+/* ASAN: already freed? (a jump after FFmpeg's failure free returned). Other
+ * builds trust the sentinel below; the private heap forgets instead. */
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    include <sanitizer/asan_interface.h>
+#    define fuzz_is_freed(p) __asan_address_is_poisoned(p)
+#  endif
+#endif
+#ifndef fuzz_is_freed
+#  define fuzz_is_freed(p) 0
+#endif
+
+/* Free a context a jump stranded inside avformat_open_input. FFmpeg's own
+ * failure path frees with avformat_free_context, whose first step
+ * (av_opt_free) NULLs protocol_whitelist, which we always set. So:
+ *   whitelist set  -> FFmpeg never started freeing: free it the same way
+ *                     (no read_close: a half-initialized demuxer is unsafe)
+ *   whitelist NULL -> the jump landed in FFmpeg's free: leak, never re-free */
+static void fuzz_reclaim_opening(void) {
+    AVDictionary *opts = g_open_opts;
+    g_open_opts = NULL;
+    av_dict_free(&opts);
+
+    AVFormatContext *fmt = g_fmt_opening;
+    g_fmt_opening = NULL;
+    if (!fmt || fuzz_is_freed(&fmt->protocol_whitelist)) return;
+    if (!fmt->protocol_whitelist) return;
+    avformat_free_context(fmt);
+}
+
+/* Close the input, then the I/O state it reads through. Also reclaims an
+ * input a jumped call left open or half-opened. Cleared before freeing. */
+static void fuzz_close_input(void) {
+    fuzz_reclaim_opening();
+    if (g_fmt_ctx) {
+        AVFormatContext *fmt = g_fmt_ctx;
+        g_fmt_ctx = NULL;
+        avformat_close_input(&fmt);
+    }
+    fuzz_release_io_state();
 }
 
 /* In-process with the private heap, a call that crashes, exits or times out
@@ -273,20 +329,27 @@ static void fuzz_forget_abandoned_state(void) {
     g_frame = NULL;
     g_io_state = NULL;
     g_avio_ctx = NULL;
+    g_fmt_ctx = NULL;
+    g_fmt_opening = NULL;
+    g_open_opts = NULL;
     memset(g_decs, 0, sizeof(g_decs));
 }
 #else
 #define fuzz_forget_abandoned_state() ((void)0)
 #endif
 
+/* Empty the slot, then free its decoder (cleared first, see
+ * fuzz_release_io_state). */
+static void fuzz_free_decoder(DecoderSlot *slot) {
+    AVCodecContext *ctx = slot->ctx;
+    slot->ctx      = NULL;
+    slot->codec_id = 0;
+    avcodec_free_context(&ctx);
+}
+
 static void fuzz_cleanup_decoders(void) {
     for (int i = 0; i < FUZZ_MAX_DECODERS; i++) {
-        if (g_decs[i].ctx) {
-            avcodec_free_context(&g_decs[i].ctx);
-            g_decs[i].ctx      = NULL;
-            g_decs[i].codec_id = 0;
-            g_decs[i].inited   = 0;
-        }
+        if (g_decs[i].ctx) fuzz_free_decoder(&g_decs[i]);
     }
 }
 
@@ -392,7 +455,7 @@ static int fuzz_interrupt_cb(void *opaque) {
  * during avformat_open_input. */
 static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
     /* Reclaim the previous run's state before overwriting the slot. */
-    fuzz_release_io_state();
+    fuzz_close_input();
 
     FuzzIOState *io_state = av_malloc(sizeof(*io_state));
     if (!io_state) return NULL;
@@ -423,6 +486,7 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
         fuzz_release_io_state();
         return NULL;
     }
+    g_fmt_opening = fmt_ctx;
     fmt_ctx->max_analyze_duration = 300000; /* 300 ms probe cap */
     fmt_ctx->probesize = FFMPEG_PROBESIZE; /* stream_info byte window */
     fmt_ctx->pb = avio_ctx;
@@ -442,8 +506,7 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
      * the target hermetic; the parse itself is what we want reached, and it
      * still runs. Our own input is unaffected: pb is set, so AVFMT_FLAG_CUSTOM_IO
      * means the url is never opened as a protocol. */
-    AVDictionary *opts = NULL;
-    av_dict_set(&opts, "protocol_whitelist", "", 0);
+    av_dict_set(&g_open_opts, "protocol_whitelist", "", 0);
 
     /* Bound the playlist reload loops. These are the sleeps FFmpeg's own
      * fuzzer warns about: with the defaults (max_reload=1000), one hls input
@@ -455,11 +518,15 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
      * bounds the same wait for a live playlist whose segment has not
      * appeared yet. Both are hls-private AVOptions: when another demuxer is
      * selected they are simply left in the dict, which we free. */
-    av_dict_set(&opts, "max_reload", "0", 0);
-    av_dict_set(&opts, "m3u8_hold_counters", "0", 0);
+    av_dict_set(&g_open_opts, "max_reload", "0", 0);
+    av_dict_set(&g_open_opts, "m3u8_hold_counters", "0", 0);
 
-    int open_rc = avformat_open_input(&fmt_ctx, url, NULL, &opts);
-    av_dict_free(&opts);
+    int open_rc = avformat_open_input(&fmt_ctx, url, NULL, &g_open_opts);
+    /* Hand over: FFmpeg freed a failed context; an opened one moves to
+     * g_fmt_ctx. Clear first: a jump between leaks, never two owners. */
+    g_fmt_opening = NULL;
+    if (open_rc >= 0) g_fmt_ctx = fmt_ctx;
+    fuzz_reclaim_opening(); /* now only frees the options */
 
     if (open_rc < 0) {
         avformat_close_input(&fmt_ctx);
@@ -482,8 +549,8 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
      * buffer are ours to release -- but only after the format context is
      * closed, since it reads through them. */
     /* g_io_state stays live: fmt_ctx still reads through it in
-     * avformat_find_stream_info() and av_read_frame(). The caller releases
-     * it after avformat_close_input(). */
+     * avformat_find_stream_info() and av_read_frame(). fuzz_close_input()
+     * releases both. */
     return fmt_ctx;
 }
 
@@ -690,7 +757,6 @@ static struct {
     long long t_cleanup_ns;
     int avio_alloc;
     int decoder_opens;
-    int decoder_reuses;
 } fuzz_phase_stats;
 
 /* ── Core fuzz function ──────────────────────────────────────────── */
@@ -747,8 +813,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
     fuzz_report_phase("stream_info", fuzz_phase_stats.t_stream_info_ns);
     if (ret < 0) {
         __afl_map_edge(0x1011);
-        avformat_close_input(&fmt_ctx);
-        fuzz_release_io_state();
+        fuzz_close_input();
         fuzz_phase_stats.calls++;
         fuzz_cancel_watchdog();
         return 0;
@@ -765,8 +830,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
     unsigned stream_frames[FUZZ_MAX_DECODERS] = {0};   /* IJON progress */
     uint32_t stream_log = 0;                           /* IJON stream log */
 
-    /* Per-stream decoder contexts — reuse existing open decoders when
-     * the codec ID matches the new stream, otherwise reset. */
+    /* Per-stream decoder contexts, opened fresh every call. */
     for (unsigned i = 0; i < nb_streams; i++) {
         const AVCodecParameters *par = fmt_ctx->streams[i]->codecpar;
         /* Audio, video and subtitles are all decoded -- but not through the
@@ -803,29 +867,22 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
         const AVCodec *codec = avcodec_find_decoder(par->codec_id);
         if (!codec) { continue; }
 
+        /* Every slot is empty here: decoders are freed at entry and exit of
+         * each call, so there is nothing to reuse (TLA+ SlotEmptyAtOpen).
+         * A non-NULL ctx means the decoder opened. */
         DecoderSlot *slot = &g_decs[i];
-        if (!slot->inited || slot->codec_id != par->codec_id) {
-            if (slot->ctx) avcodec_free_context(&slot->ctx);
-            slot->ctx = avcodec_alloc_context3(codec);
-            if (!slot->ctx) continue;
-            avcodec_parameters_to_context(slot->ctx, par);
-            slot->ctx->max_pixels = FUZZ_MAX_FRAME_PIXELS;
-            ret = avcodec_open2(slot->ctx, codec, NULL);
-            if (ret < 0) {
-                avcodec_free_context(&slot->ctx);
-                slot->ctx      = NULL;
-                slot->codec_id = 0;
-                slot->inited   = 0;
-                continue;
-            }
-            slot->codec_id   = par->codec_id;
-            slot->api        = fuzz_decode_api(slot->ctx->codec);
-            slot->inited     = 1;
-            fuzz_phase_stats.decoder_opens++;
-        } else {
-            avcodec_parameters_to_context(slot->ctx, par);
-            fuzz_phase_stats.decoder_reuses++;
+        slot->ctx = avcodec_alloc_context3(codec);
+        if (!slot->ctx) continue;
+        avcodec_parameters_to_context(slot->ctx, par);
+        slot->ctx->max_pixels = FUZZ_MAX_FRAME_PIXELS;
+        ret = avcodec_open2(slot->ctx, codec, NULL);
+        if (ret < 0) {
+            fuzz_free_decoder(slot);
+            continue;
         }
+        slot->codec_id = par->codec_id;
+        slot->api      = fuzz_decode_api(slot->ctx->codec);
+        fuzz_phase_stats.decoder_opens++;
         __afl_map_edge(0x1100 + (i & 0xFF));
     }
 
@@ -839,7 +896,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
         int si = g_pkt->stream_index;
         FUZZ_IJON_STREAM(&stream_log, si);
         int valid = si >= 0 && (int)si < (int)nb_streams;
-        DecodeApi api = valid && g_decs[si].inited && g_decs[si].ctx
+        DecodeApi api = valid && g_decs[si].ctx
                       ? g_decs[si].api : DECODE_API_NONE;
         if (api != DECODE_API_NONE) {
             if (api == DECODE_API_SUBTITLE) {
@@ -910,8 +967,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
     fuzz_report_phase("decode", fuzz_phase_stats.t_decode_ns);
 
     FUZZ_PHASE_START(t_cleanup_start);
-    avformat_close_input(&fmt_ctx);
-    fuzz_release_io_state();
+    fuzz_close_input();
     /* Nothing per-input may outlive the call: an abandoned call frees its
      * heap (see fuzz_forget_abandoned_state), so a decoder kept for the next
      * call could not be told apart from a stale one. */
@@ -1020,10 +1076,9 @@ void fuzz_write_profile(void) {
                     fuzz_phase_stats.t_cleanup_ns,
                     fuzz_phase_stats.t_cleanup_ns / fuzz_phase_stats.calls);
         }
-        fprintf(f, "allocations,%d,%d,%d\n",
+        fprintf(f, "allocations,%d,%d\n",
                 fuzz_phase_stats.avio_alloc,
-                fuzz_phase_stats.decoder_opens,
-                fuzz_phase_stats.decoder_reuses);
+                fuzz_phase_stats.decoder_opens);
         fclose(f);
     }
 }
@@ -1045,8 +1100,7 @@ void fuzz_print_phase_stats(void) {
                fuzz_phase_stats.t_cleanup_ns / 1e6,
                fuzz_phase_stats.t_cleanup_ns / (double)fuzz_phase_stats.calls / 1e6);
     }
-    printf("  avio_alloc: %d, decoder_opens: %d, decoder_reuses: %d\n",
+    printf("  avio_alloc: %d, decoder_opens: %d\n",
            fuzz_phase_stats.avio_alloc,
-           fuzz_phase_stats.decoder_opens,
-           fuzz_phase_stats.decoder_reuses);
+           fuzz_phase_stats.decoder_opens);
 }

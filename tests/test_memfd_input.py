@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from fuzzer_tool.adapters.inprocess import EXIT_STATUS_MASK
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SHIM = str(REPO_ROOT / "src" / "fuzzer_tool" / "adapters" / "afl_shim.c")
 
@@ -54,6 +56,8 @@ int fuzz_test(const unsigned char *buf, size_t len) {
 """
 
 OPEN_FAILED, EMPTY = 200, 201
+# INPROC_SRC's no-path return, as the unguarded runner reports it (exit-status mask).
+NO_PATH = -1 & EXIT_STATUS_MASK
 
 
 def _clang(tmp: Path, name: str, src: str, *flags: str) -> str:
@@ -305,7 +309,7 @@ class TestInProcess:
 
     def test_control_without_memfd(self, inproc_so):
         """Control: no memfd, no FUZZ_INPUT_PATH; the harness must notice."""
-        assert self._run(inproc_so, "none") == [-1, -1, -1]
+        assert self._run(inproc_so, "none") == [NO_PATH] * 3
 
 
 class TestFuzzerWiring:

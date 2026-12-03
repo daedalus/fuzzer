@@ -15,6 +15,9 @@ Not modeled: the tick/timer deferral, the LTL sink, the symbolizer unwind and
 cmplog locks; ``_timed`` is only the flag the crash handler clears.
 """
 
+from collections.abc import Iterator
+from typing import Any
+
 from fuzzer_tool.core import tla
 
 
@@ -47,7 +50,7 @@ class _Jump(Exception):
 class ShimGuard:
     """Outermost-frame model; ``_on_owner`` is the environment's choice of faulting thread."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._jmp = False
         self._active = False
         self._live = False
@@ -56,10 +59,11 @@ class ShimGuard:
         self._handed_back = False
 
     @tla.opaque(True, False)
-    def _on_owner(self):
+    def _on_owner(self) -> bool:
         """__afl_guard_mine(): the faulting thread owns the frame (not a worker / vfork child)."""
+        raise NotImplementedError("model-only: tla_extract picks the outcome")
 
-    def _crash_handler(self):
+    def _crash_handler(self) -> None:
         """__afl_crash_handler: jump to the frame, or hand the dispositions back."""
         if self._jmp and self._on_owner():
             self._timed = False
@@ -68,14 +72,14 @@ class ShimGuard:
         self._live = False
         self._handed_back = True
 
-    def _guard_escape(self):
+    def _guard_escape(self) -> None:
         """__afl_guard_escape: exit()/_exit() inside the guard leaves through it."""
         if self._jmp:
             if not self._on_owner():
                 return
             raise _Jump()
 
-    def _land(self):
+    def _land(self) -> None:
         """The sigsetjmp landing in __afl_guard_run after a siglongjmp: unwind the frame."""
         self._jmp = False
         self._timed = False
@@ -84,7 +88,7 @@ class ShimGuard:
         self._handed_back = False
 
     @tla.entry(tla.Phase.CALL, requires="not self._active")
-    def begin(self):
+    def begin(self) -> None:
         """__afl_guard_run up to ``entry(data, size)``: install, push the frame."""
         if not self._live:
             self._live = True  # __afl_install_crash_handlers
@@ -93,12 +97,12 @@ class ShimGuard:
         self._in_entry = True
 
     @tla.entry(tla.Phase.CALL, requires="self._in_entry")
-    def tick(self):
+    def tick(self) -> None:
         """A timed call: __afl_guard_timed is set for the frame."""
         self._timed = True
 
     @tla.entry(tla.Phase.CALL, requires="self._in_entry")
-    def crash(self):
+    def crash(self) -> None:
         """A guard signal while the entry runs; may land on a worker thread or a vfork child."""
         try:
             self._crash_handler()
@@ -106,7 +110,7 @@ class ShimGuard:
             self._land()
 
     @tla.entry(tla.Phase.CALL, requires="self._in_entry")
-    def exit_call(self):
+    def exit_call(self) -> None:
         """exit()/_exit() inside the entry."""
         try:
             self._guard_escape()
@@ -114,17 +118,17 @@ class ShimGuard:
             self._land()
 
     @tla.entry(tla.Phase.CALL, requires="self._in_entry")
-    def end(self):
+    def end(self) -> None:
         """The entry returned: pop the frame."""
         self._land()
 
     @tla.entry(tla.Phase.CALL, requires="not self._active")
-    def stray_signal(self):
+    def stray_signal(self) -> None:
         """A guard signal in the host with no guarded call running."""
         self._crash_handler()
 
     @tla.entry(tla.Phase.CALL, requires="not self._active")
-    def health_check(self):
+    def health_check(self) -> None:
         """__afl_check_crash_handlers: take displaced dispositions again between calls."""
         self._live = True
 
@@ -186,7 +190,7 @@ C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
 }
 
 
-def check_c(parsed) -> list[str]:
+def check_c(parsed: Any) -> list[str]:
     """Drift between the model and the parsed C; empty when they agree."""
     bad: list[str] = []
     seen: set[str] = set()
@@ -197,7 +201,9 @@ def check_c(parsed) -> list[str]:
                 continue
             seen.add(name)
             if name not in C_EFFECTS:
-                bad.append(f"{name}: new function touches {sorted(eff)}; model it or list it in C_EFFECTS")
+                bad.append(
+                    f"{name}: new function touches {sorted(eff)}; model it or list it in C_EFFECTS"
+                )
             elif eff != C_EFFECTS[name][0]:
                 want = C_EFFECTS[name][0]
                 bad.append(f"{name}: effects changed, +{sorted(eff - want)} -{sorted(want - eff)}")
@@ -205,7 +211,7 @@ def check_c(parsed) -> list[str]:
                 bad.append(f"{name}: modeled function no longer parses cleanly")
     bad += [f"{n}: in C_EFFECTS but gone or effect-free" for n in C_EFFECTS if n not in seen]
 
-    def fn(name):
+    def fn(name: str) -> Any:
         defs = parsed.functions.get(name)
         return defs[0] if defs else None
 
@@ -258,11 +264,13 @@ def check_c(parsed) -> list[str]:
         if not inst or not sets or inst[0].start_point[0] + 1 > sets[0].line:
             bad.append("__afl_guard_run: handlers no longer installed before the frame is pushed")
         if len(sets) != 3:
-            bad.append(f"__afl_guard_run: __afl_guard_jmp written {len(sets)}x, model assumes 3 (push, return, landing)")
+            bad.append(
+                f"__afl_guard_run: __afl_guard_jmp written {len(sets)}x, model assumes 3 (push, return, landing)"
+            )
     return bad
 
 
-def _walk(node):
+def _walk(node: Any) -> Iterator[Any]:
     stack = [node]
     while stack:
         n = stack.pop()

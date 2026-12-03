@@ -3575,8 +3575,8 @@ if [ "$BUILD_ASAN" -eq 1 ]; then
     build_vendored_ffmpeg_sancov "_asan"
     build_simple_targets "_asan" "$ASAN_CFLAGS" "ASAN"
     build_ffmpeg_versions "_asan" "$ASAN_CFLAGS"
-    build_gstreamer_versions "_asan" "$ASAN_CFLAGS $GSTREAMER_COV_FLAGS"
     build_ffmpeg_version_ubsan
+    build_gstreamer_versions "_asan" "$ASAN_CFLAGS $GSTREAMER_COV_FLAGS"
     [ "$HAS_FGREP" -eq 1 ] && build_fgrep_so_targets "_asan_tcg" "$ASAN_CFLAGS" "ASAN"
     build_simple_so_targets "_asan" "$ASAN_CFLAGS" "ASAN"
     build_standalone_so_targets "_asan" "$ASAN_CFLAGS" "ASAN"
@@ -3608,9 +3608,9 @@ if [ "$BUILD_NOSAN" -eq 1 ]; then
     [ "$HAS_FGREP" -eq 1 ] && build_fgrep_so_targets "_nosan_tcg" "" "No-ASAN"
     build_vendored_ffmpeg_sancov ""
     build_ffmpeg_versions "_noasan" ""
+    build_ffmpeg_version_ijon
     build_gstreamer_versions "" "$GSTREAMER_COV_FLAGS"
     build_gstreamer_version_ijon
-    build_ffmpeg_version_ijon
     build_simple_so_targets "_nosan" "" "No-ASAN"
     build_standalone_so_targets "_nosan" "" "No-ASAN"
 fi

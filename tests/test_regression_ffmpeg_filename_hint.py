@@ -99,7 +99,7 @@ def test_sniff_table_stays_small(target_src: str) -> None:
 
 def test_sub_resource_io_is_blocked(target_src: str) -> None:
     """A parsed playlist must not be able to open local files."""
-    assert re.search(r'av_dict_set\(&opts,\s*"protocol_whitelist",\s*""', target_src), (
+    assert re.search(r'av_dict_set\(&g_open_opts,\s*"protocol_whitelist",\s*""', target_src), (
         "protocol_whitelist must be empty: once the filename hint is live a "
         "playlist demuxer opens the segments it parsed, relative to our url "
         "and through the file protocol"
@@ -114,8 +114,8 @@ def test_playlist_reload_loops_are_bounded(target_src: str) -> None:
     callback does not cover this -- the wait is an ``av_usleep()`` the
     demuxer never polls through.
     """
-    assert re.search(r'av_dict_set\(&opts,\s*"max_reload",\s*"0"', target_src)
-    assert re.search(r'av_dict_set\(&opts,\s*"m3u8_hold_counters",\s*"0"', target_src)
+    assert re.search(r'av_dict_set\(&g_open_opts,\s*"max_reload",\s*"0"', target_src)
+    assert re.search(r'av_dict_set\(&g_open_opts,\s*"m3u8_hold_counters",\s*"0"', target_src)
 
 
 def test_interrupt_callback_is_armed_per_execution(target_src: str) -> None:

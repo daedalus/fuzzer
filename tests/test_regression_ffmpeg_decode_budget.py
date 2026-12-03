@@ -103,3 +103,11 @@ def test_max_pixels_set_before_open(src: str) -> None:
     open_at = src.find("avcodec_open2(slot->ctx")
     assert set_at != -1, "decoder context never gets max_pixels"
     assert set_at < open_at, "max_pixels must be set before avcodec_open2"
+
+
+def test_regression_no_decoder_reuse_branch(src: str) -> None:
+    """Decoders are freed at entry and exit of every call, so a reuse branch
+    never ran (TLA+ SlotEmptyAtOpen) and `decoder_reuses` was always 0."""
+    assert "decoder_reuses" not in src
+    assert not re.search(r"\binited\b\s*;", src), "DecoderSlot keeps a reuse flag"
+    assert "slot->codec_id != par->codec_id" not in src

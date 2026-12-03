@@ -101,6 +101,12 @@ def _llvm_config() -> str | None:
     return None
 
 
+def _llvm_headers(cfg: str) -> bool:
+    """LLVM dev headers present: llvm-config ships with libllvm, headers with llvm-dev."""
+    inc = subprocess.run([cfg, "--includedir"], capture_output=True, text=True).stdout.strip()
+    return (Path(inc) / "llvm" / "IR" / "Constants.h").is_file()
+
+
 def _build_pass(out: Path) -> Path:
     cfg = _llvm_config()
     if cfg is None:
@@ -274,8 +280,11 @@ def _trace_flags(tmp_path: Path, path: str) -> str:
 @requires_clang
 class TestBuildScript:
     def test_trace_flags_load_plugin(self, tmp_path):
-        if _llvm_config() is None:
+        cfg = _llvm_config()
+        if cfg is None:
             pytest.skip("llvm-config not installed")
+        if not _llvm_headers(cfg):
+            pytest.skip("LLVM dev headers not installed (build script falls back)")
         flags = _trace_flags(tmp_path, os.environ["PATH"])
         assert f"-fpass-plugin={tmp_path}/vcmp_pass.so" in flags
         assert (tmp_path / "vcmp_pass.so").is_file()

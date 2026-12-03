@@ -131,7 +131,7 @@ def inversion_distance_bytes(a: bytes, b: bytes) -> int:
     return inversion_distance_signed(pa, pb)
 
 
-def inversion_distance_array(a: array, b: array) -> int:
+def inversion_distance_array(a: array[int], b: array[int]) -> int:
     """Inversion distance between two array('B') sequences."""
     return inversion_distance_bytes(bytes(a), bytes(b))
 

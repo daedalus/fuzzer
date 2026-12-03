@@ -40,12 +40,17 @@ Return codes: >=0 exit status, -<signum> fatal signal, -1 timeout,
 -2 loader-side failure.
 
 Timeout enforcement:
-  .so targets: sigsetjmp/siglongjmp via SIGALRM — no fork overhead.
+  .so targets: the shim's __afl_guarded_call_timeout when the target exports
+               it (also reports a crash as -sig); else sigsetjmp/siglongjmp
+               via SIGALRM, deferred while the pc is in libc / libasan / vDSO.
   executables: fork+exec with SIGALRM — the handler SIGKILLs the child, and
                the timeout is reported as -1 rather than the -SIGKILL the
                status would otherwise show (which reads as a crash).
 */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* dl_iterate_phdr, REG_RIP */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +67,13 @@ Timeout enforcement:
 #include <sys/time.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
+#include <sys/auxv.h>
+#include <link.h>
+#include <ucontext.h>
+#include <pthread.h>
+#ifdef __GLIBC__
+#include <gnu/libc-version.h>
+#endif
 
 /* Inputs arrive over the stdin pipe and are consumed immediately by
    read_bytes(), so there is no pipe-buffer deadlock and no need for the
@@ -74,8 +86,11 @@ Timeout enforcement:
 #define SHM_FUZZ_BYTES (1u << 20)
 
 typedef int (*fuzz_fn)(const uint8_t *, size_t);
+/* afl_shim.c __afl_guarded_call_timeout: entry, data, size, budget in us. */
+typedef int (*guard_fn)(fuzz_fn, const uint8_t *, size_t, uint64_t);
 
 static fuzz_fn target_fn = NULL;
+static guard_fn target_guard = NULL;
 static int is_executable = 0;
 
 static sigjmp_buf timeout_jmp;
@@ -177,9 +192,165 @@ static void disarm_timeout(void) {
     setitimer(ITIMER_REAL, &tv, NULL);
 }
 
-/* SIGALRM handler for direct .so timeout — longjmps back to caller */
-static void timeout_handler(int sig) {
+/* ── Runtime deferral for the SIGALRM jump (targets without the shim) ──
+ * A jump with the pc inside glibc's allocator or a shared ASAN runtime left
+ * its lock held; the next malloc, the loader's own included, waited forever.
+ * So an expiry there re-ticks every FAST_TICK_US until the pc leaves, at most
+ * LIBC_DEFER_TICKS times (~205 ms), then jumps anyway (CPU-bound in libc).
+ * A thread blocked in a syscall (sleep, read, futex wait) holds no allocator
+ * lock and jumps at once: returning would only EINTR its sleep. A completed
+ * one (ASAN's madvise under its region mutex) defers.
+ * A stdio FILE lock held by the thread (blocked in a flush, or flockfile)
+ * defers wherever the pc is: a jump leaked it, and any other thread using
+ * that FILE then waited forever. Re-ticks every STDIO_TICK_US, at most
+ * STDIO_DEFER_TICKS times (~1 s), then jumps anyway (a lock never released).
+ * Same spans and constants as afl_shim.c's timer (__AFL_TIMEOUT_*). */
+#define FAST_TICK_US      50
+#define LIBC_DEFER_TICKS  4096
+#define STDIO_TICK_US     1000
+#define STDIO_DEFER_TICKS 1000
+
+enum { RT_LIBC, RT_VDSO, RT_SAN, RT_SPANS };
+static uintptr_t rt_lo[RT_SPANS], rt_hi[RT_SPANS];
+static volatile sig_atomic_t libc_deferred = 0;
+static volatile sig_atomic_t stdio_deferred = 0;
+
+/* dl_iterate_phdr argument: the object holding fn fills span rt. */
+struct rt_span {
+    uintptr_t fn;
+    int rt;
+};
+
+/* Union of the executable PT_LOADs of the object holding span->fn. */
+static int rt_phdr(struct dl_phdr_info *info, size_t size, void *arg) {
+    (void)size;
+    struct rt_span *span = arg;
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    int owns = 0;
+
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_X)) continue;
+
+        uintptr_t s = info->dlpi_addr + ph->p_vaddr, e = s + ph->p_memsz;
+        if (span->fn >= s && span->fn < e) owns = 1;
+        if (s < lo) lo = s;
+        if (e > hi) hi = e;
+    }
+    if (!owns) return 0;
+
+    /* ASAN linked into an executable: target code lives there too. */
+    if (span->rt == RT_SAN && !info->dlpi_name[0]) return 1;
+    rt_lo[span->rt] = lo;
+    rt_hi[span->rt] = hi;
+    return 1;
+}
+
+/* Once, after dlopen (a target's libasan.so is mapped by then). */
+static void map_runtime_spans(void) {
+    struct rt_span spans[RT_SPANS] = {
+#ifdef __GLIBC__
+        [RT_LIBC] = {(uintptr_t)&gnu_get_libc_version, RT_LIBC},
+#endif
+        [RT_VDSO] = {(uintptr_t)getauxval(AT_SYSINFO_EHDR), RT_VDSO},
+        [RT_SAN]  = {(uintptr_t)dlsym(RTLD_DEFAULT, "__asan_report_present"), RT_SAN},
+    };
+
+    for (int i = 0; i < RT_SPANS; i++) {
+        if (!spans[i].fn) continue;
+        dl_iterate_phdr(rt_phdr, &spans[i]);
+    }
+}
+
+/* Start of the runtime span holding pc; 0 = target code. */
+static uintptr_t in_runtime(uintptr_t pc) {
+    for (int i = 0; i < RT_SPANS; i++)
+        if (pc - rt_lo[i] < rt_hi[i] - rt_lo[i]) return rt_lo[i];
+    return 0;
+}
+
+/* Interrupted pc; 0 (never in a span) where unknown. */
+static uintptr_t pc_of(void *uc) {
+#if defined(__x86_64__)
+    return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP];
+#elif defined(__aarch64__)
+    return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc;
+#else
+    (void)uc;
+    return 0;
+#endif
+}
+
+/* The signal interrupted a blocking syscall: pc is on the syscall
+ * instruction (restart pending), or just past it returning -EINTR. Text
+ * bytes, always readable; pc - 2/4 checked against the span start lo. */
+static int blocked_in_syscall(void *uc, uintptr_t pc, uintptr_t lo) {
+#if defined(__x86_64__)
+    const uint8_t *p = (const uint8_t *)pc;   /* syscall = 0f 05 */
+    long ret = (long)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RAX];
+    if (p[0] == 0x0f && p[1] == 0x05) return 1;
+    return pc - 2 >= lo && p[-2] == 0x0f && p[-1] == 0x05 && ret == -EINTR;
+#elif defined(__aarch64__)
+    const uint32_t *p = (const uint32_t *)pc; /* svc #0 = d4000001 */
+    long ret = (long)((ucontext_t *)uc)->uc_mcontext.regs[0];
+    if (p[0] == 0xd4000001u) return 1;
+    return pc - 4 >= lo && p[-1] == 0xd4000001u && ret == -EINTR;
+#else
+    (void)uc;
+    (void)pc;
+    (void)lo;
+    return 1;   /* unknown arch: jump, as before the deferral */
+#endif
+}
+
+#ifdef __GLIBC__
+/* glibc's open FILEs, linked through _chain (libio's _IO_list_all), and the
+ * layout of a FILE's _lock (_IO_lock_t, stable since 2.2.5). */
+extern FILE *_IO_list_all;
+struct io_lock {
+    int lock;
+    int cnt;
+    void *owner;   /* THREAD_SELF == pthread_self() */
+};
+#define IO_USER_LOCK  0x8000   /* _IO_USER_LOCK: the FILE has no lock */
+#define MAX_OPEN_FILES 4096    /* walk bound: a torn _chain cannot loop us */
+
+/* 1 when this thread owns some open FILE's lock. Read-only walk; a FILE
+ * being linked in right now is missed (fopen holds no FILE lock then). */
+static int holds_stdio_lock(void) {
+    void *self = (void *)pthread_self();
+    FILE *f = _IO_list_all;
+    for (int n = 0; f && n < MAX_OPEN_FILES; f = f->_chain, n++) {
+        if (f->_flags & IO_USER_LOCK || !f->_lock) continue;
+        if (((struct io_lock *)f->_lock)->owner == self) return 1;
+    }
+    return 0;
+}
+#else
+#define holds_stdio_lock() 0
+#endif
+
+/* Re-tick period while a jump from here could leave a lock held; 0 = jump. */
+static long defer_tick(void *uc) {
+    if (holds_stdio_lock())
+        return ++stdio_deferred <= STDIO_DEFER_TICKS ? STDIO_TICK_US : 0;
+
+    uintptr_t pc = pc_of(uc), lo = in_runtime(pc);
+    if (!lo || blocked_in_syscall(uc, pc, lo)) return 0;
+    return ++libc_deferred <= LIBC_DEFER_TICKS ? FAST_TICK_US : 0;
+}
+
+/* SIGALRM handler for direct .so timeout — longjmps back to caller, unless
+ * the pc is in a runtime (see above). setitimer is async-signal-safe. */
+static void timeout_handler(int sig, siginfo_t *si, void *uc) {
     (void)sig;
+    (void)si;
+    long tick_us = defer_tick(uc);
+    if (tick_us) {
+        struct itimerval tv = {.it_value = {.tv_sec = 0, .tv_usec = tick_us}};
+        setitimer(ITIMER_REAL, &tv, NULL);
+        return;
+    }
     timed_out = 1;
     siglongjmp(timeout_jmp, 1);
 }
@@ -607,6 +778,9 @@ static int setup_dlopen(const char *func_name) {
         fprintf(stderr, "dlsym failed: %s\n", dlerror());
         return 0;
     }
+    /* Shim-built target: its guard times out (and catches crashes) safely. */
+    target_guard = (guard_fn)dlsym(handle, "__afl_guarded_call_timeout");
+    map_runtime_spans();
     return 1;
 }
 
@@ -662,21 +836,29 @@ static int recv_payload(long data_len, uint8_t **data, size_t *data_cap) {
     return PAYLOAD_OK;
 }
 
-/* Direct call with sigsetjmp timeout — no fork overhead.
-   NOTE: SIGSEGV in the target kills fuzz_loader. For crash
-   isolation on .so targets, use the persistent_loader adapter
+/* Direct call with a timeout — no fork overhead.
+   Shim-built targets go through the shim's guard: -1 timeout, -sig crash.
+   NOTE: otherwise SIGSEGV in the target kills fuzz_loader. For crash
+   isolation on such .so targets, use the persistent_loader adapter
    (which forks per-call) or compile with ASAN. The target's
    stderr is the loader's own stderr here, which the adapter
    drains separately — nothing to report back inline. */
 static int run_direct(const uint8_t *data, size_t len) {
+    if (target_guard) {
+        uint64_t us = (uint64_t)(timeout_seconds * 1e6);
+        return target_guard(target_fn, data, len, us ? us : 1);
+    }
+
     int rc;
     struct sigaction sa_new, sa_old;
-    sa_new.sa_handler = timeout_handler;
+    sa_new.sa_sigaction = timeout_handler;
     sigemptyset(&sa_new.sa_mask);
-    sa_new.sa_flags = 0;
+    sa_new.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGALRM, &sa_new, &sa_old);
 
     timed_out = 0;
+    libc_deferred = 0;
+    stdio_deferred = 0;
     if (sigsetjmp(timeout_jmp, 1) == 0) {
         arm_timeout(timeout_seconds);
         rc = target_fn(data, len);
