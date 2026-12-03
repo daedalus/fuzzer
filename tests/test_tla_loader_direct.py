@@ -47,7 +47,7 @@ def test_regression_loader_direct_model_holds(tmp_path, monkeypatch):
         # The old handler: jump wherever the pc is.
         (
             "no_defer",
-            "        if self._rt and self._deferred < 1:  # LIBC_DEFER_TICKS",
+            "        if self._rt and not self._blocked and self._deferred < 1:  # LIBC_DEFER_TICKS",
             "        if False:",
             "NoLeakedLock",
         ),
@@ -57,6 +57,15 @@ def test_regression_loader_direct_model_holds(tmp_path, monkeypatch):
             "        self._armed = False  # the one-shot timer fired and was not re-armed\n",
             "",
             "NoArmedIdle",
+        ),
+        # The old handler: jump with a FILE lock held.
+        ("no_stdio_check", "        if self._stdio:\n", "        if False:\n", "NoLeakedLock"),
+        # FILE lock deferral without a cap: a lock never released never times out.
+        (
+            "stdio_no_cap",
+            "            if self._sdeferred < 1:  # STDIO_DEFER_TICKS",
+            "            if True:",
+            "StdioDeferBounded",
         ),
         # Residual not exempt: proves the jump at the cap is reachable in the bound.
         (
@@ -68,8 +77,8 @@ def test_regression_loader_direct_model_holds(tmp_path, monkeypatch):
         # Unbounded deferral: a hang inside libc never ends.
         (
             "no_cap",
-            "        if self._rt and self._deferred < 1:  # LIBC_DEFER_TICKS",
-            "        if self._rt:",
+            "        if self._rt and not self._blocked and self._deferred < 1:  # LIBC_DEFER_TICKS",
+            "        if self._rt and not self._blocked:",
             "DeferBounded",
         ),
     ],
@@ -101,10 +110,27 @@ def test_loader_direct_model_matches_c(monkeypatch):
 def test_regression_loader_jump_without_deferral(monkeypatch):
     """The old handler: siglongjmp with no runtime deferral."""
     c = _c(monkeypatch)
-    old = "    if (defer_tick(uc)) {"
+    old = "    long tick_us = defer_tick(uc);"
     assert c.count(old) == 1
-    found = _drift(c.replace(old, "    if (0) {"), monkeypatch)
+    found = _drift(c.replace(old, "    long tick_us = 0;"), monkeypatch)
     assert any("timeout_handler" in f for f in found)
+
+
+def test_regression_loader_stdio_check_after_runtime(monkeypatch):
+    """The FILE-lock check must come first: a runtime pc must not skip it."""
+    c = _c(monkeypatch)
+    old = (
+        "    if (holds_stdio_lock())\n"
+        "        return ++stdio_deferred <= STDIO_DEFER_TICKS ? STDIO_TICK_US : 0;\n\n"
+    )
+    assert c.count(old) == 1
+    moved = c.replace(old, "").replace(
+        "    return ++libc_deferred <= LIBC_DEFER_TICKS ? FAST_TICK_US : 0;\n",
+        old.replace("\n\n", "\n")
+        + "    return ++libc_deferred <= LIBC_DEFER_TICKS ? FAST_TICK_US : 0;\n",
+    )
+    found = _drift(moved, monkeypatch)
+    assert any("holds_stdio_lock" in f for f in found)
 
 
 def test_new_writer_of_libc_deferred_is_caught(monkeypatch):

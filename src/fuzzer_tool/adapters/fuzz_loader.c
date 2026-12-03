@@ -70,6 +70,7 @@ Timeout enforcement:
 #include <sys/auxv.h>
 #include <link.h>
 #include <ucontext.h>
+#include <pthread.h>
 #ifdef __GLIBC__
 #include <gnu/libc-version.h>
 #endif
@@ -198,15 +199,21 @@ static void disarm_timeout(void) {
  * LIBC_DEFER_TICKS times (~205 ms), then jumps anyway (CPU-bound in libc).
  * A thread blocked in a syscall (sleep, read, futex wait) holds no allocator
  * lock and jumps at once: returning would only EINTR its sleep. A completed
- * one (ASAN's madvise under its region mutex) defers. Residual: a blocking
- * write under a stdio FILE lock.
+ * one (ASAN's madvise under its region mutex) defers.
+ * A stdio FILE lock held by the thread (blocked in a flush, or flockfile)
+ * defers wherever the pc is: a jump leaked it, and any other thread using
+ * that FILE then waited forever. Re-ticks every STDIO_TICK_US, at most
+ * STDIO_DEFER_TICKS times (~1 s), then jumps anyway (a lock never released).
  * Same spans and constants as afl_shim.c's timer (__AFL_TIMEOUT_*). */
-#define FAST_TICK_US     50
-#define LIBC_DEFER_TICKS 4096
+#define FAST_TICK_US      50
+#define LIBC_DEFER_TICKS  4096
+#define STDIO_TICK_US     1000
+#define STDIO_DEFER_TICKS 1000
 
 enum { RT_LIBC, RT_VDSO, RT_SAN, RT_SPANS };
 static uintptr_t rt_lo[RT_SPANS], rt_hi[RT_SPANS];
 static volatile sig_atomic_t libc_deferred = 0;
+static volatile sig_atomic_t stdio_deferred = 0;
 
 /* dl_iterate_phdr argument: the object holding fn fills span rt. */
 struct rt_span {
@@ -296,11 +303,41 @@ static int blocked_in_syscall(void *uc, uintptr_t pc, uintptr_t lo) {
 #endif
 }
 
-/* 1 while a jump from the interrupted pc could leave a runtime lock held. */
-static int defer_tick(void *uc) {
+#ifdef __GLIBC__
+/* glibc's open FILEs, linked through _chain (libio's _IO_list_all), and the
+ * layout of a FILE's _lock (_IO_lock_t, stable since 2.2.5). */
+extern FILE *_IO_list_all;
+struct io_lock {
+    int lock;
+    int cnt;
+    void *owner;   /* THREAD_SELF == pthread_self() */
+};
+#define IO_USER_LOCK  0x8000   /* _IO_USER_LOCK: the FILE has no lock */
+#define MAX_OPEN_FILES 4096    /* walk bound: a torn _chain cannot loop us */
+
+/* 1 when this thread owns some open FILE's lock. Read-only walk; a FILE
+ * being linked in right now is missed (fopen holds no FILE lock then). */
+static int holds_stdio_lock(void) {
+    void *self = (void *)pthread_self();
+    FILE *f = _IO_list_all;
+    for (int n = 0; f && n < MAX_OPEN_FILES; f = f->_chain, n++) {
+        if (f->_flags & IO_USER_LOCK || !f->_lock) continue;
+        if (((struct io_lock *)f->_lock)->owner == self) return 1;
+    }
+    return 0;
+}
+#else
+#define holds_stdio_lock() 0
+#endif
+
+/* Re-tick period while a jump from here could leave a lock held; 0 = jump. */
+static long defer_tick(void *uc) {
+    if (holds_stdio_lock())
+        return ++stdio_deferred <= STDIO_DEFER_TICKS ? STDIO_TICK_US : 0;
+
     uintptr_t pc = pc_of(uc), lo = in_runtime(pc);
     if (!lo || blocked_in_syscall(uc, pc, lo)) return 0;
-    return ++libc_deferred <= LIBC_DEFER_TICKS;
+    return ++libc_deferred <= LIBC_DEFER_TICKS ? FAST_TICK_US : 0;
 }
 
 /* SIGALRM handler for direct .so timeout — longjmps back to caller, unless
@@ -308,8 +345,9 @@ static int defer_tick(void *uc) {
 static void timeout_handler(int sig, siginfo_t *si, void *uc) {
     (void)sig;
     (void)si;
-    if (defer_tick(uc)) {
-        struct itimerval tv = {.it_value = {.tv_sec = 0, .tv_usec = FAST_TICK_US}};
+    long tick_us = defer_tick(uc);
+    if (tick_us) {
+        struct itimerval tv = {.it_value = {.tv_sec = 0, .tv_usec = tick_us}};
         setitimer(ITIMER_REAL, &tv, NULL);
         return;
     }
@@ -820,6 +858,7 @@ static int run_direct(const uint8_t *data, size_t len) {
 
     timed_out = 0;
     libc_deferred = 0;
+    stdio_deferred = 0;
     if (sigsetjmp(timeout_jmp, 1) == 0) {
         arm_timeout(timeout_seconds);
         rc = target_fn(data, len);

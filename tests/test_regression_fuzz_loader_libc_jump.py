@@ -47,6 +47,16 @@ _BODIES = {
     "sleep": f"usleep(300000); return {_RETURNED};",
     "spin": "for (volatile int i = 0;; i++) {} return 0;",
     "crash": "return *(volatile int *)0;",
+    # Holds a stdio FILE lock across the deadline. "L": lock, sleep, unlock;
+    # "K": lock and spin, never unlocking; "T": another thread writes to it
+    # (blocks forever on a lock a jump leaked). Anything else returns.
+    "stdio": (
+        'if (!f) f = fopen("/dev/null", "w");'
+        f" if (b[0] == 'L') {{ flockfile(f); usleep(100000); funlockfile(f); return {_RETURNED}; }}"
+        " if (b[0] == 'K') { flockfile(f); for (volatile int i = 0;; i++) {} }"
+        " if (b[0] == 'T') { pthread_t t; pthread_create(&t, 0, put, f); pthread_join(t, 0); }"
+        f" return {_RETURNED};"
+    ),
     # Fills one ASAN size class and frees it: refills and releases to the OS
     # run under that class's region mutex (tests/test_regression_timeout_in_asan_allocator.py).
     # Input "Q" churns once and returns.
@@ -57,6 +67,8 @@ _BODIES = {
 _PRELUDE = (
     "#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n"
     "#include <sys/time.h>\nchar big[64 << 20];  /* exported: memset is no dead store */\n"
+    "#include <stdio.h>\n#include <pthread.h>\nstatic FILE *f;\n"
+    "static void *put(void *a) { fputc('x', (FILE *)a); fflush((FILE *)a); return 0; }\n"
     "enum { N = 4096 }; static void *p[N];\n"
     "static void churn(void) { for (int i = 0; i < N; i++) p[i] = malloc(1312);"
     " for (int i = 0; i < N; i++) free(p[i]); }\n"
@@ -102,6 +114,28 @@ def _runs(
     reply_timeout: float = _REPLY_TIMEOUT,
 ) -> list[str]:
     """INIT, *n* RUNs of growing length (each reallocates in the loader), then *tail*."""
+    body = b"".join(f"RUN {i + 1}\n".encode() + b"A" * (i + 1) for i in range(n))
+    if tail:
+        # Generous deadline: only a held lock, not a slow run, times it out.
+        body += f"TIMEOUT {_TAIL_TIMEOUT}\nRUN {len(tail)}\n".encode() + tail
+    return _session(loader, so, timeout, body, env, reply_timeout)
+
+
+def _send(loader: Path, so: Path, timeout: str, payloads: list[bytes]) -> list[int]:
+    """One RUN per payload; the RC of each."""
+    body = b"".join(f"RUN {len(p)}\n".encode() + p for p in payloads)
+    return [_rc(r) for r in _session(loader, so, timeout, body, None, _REPLY_TIMEOUT)]
+
+
+def _session(
+    loader: Path,
+    so: Path,
+    timeout: str,
+    body: bytes,
+    env: dict[str, str] | None,
+    reply_timeout: float,
+) -> list[str]:
+    """INIT, *body*, QUIT; the RC lines."""
     inp = so.parent / "in.bin"
     p = subprocess.Popen(
         [str(loader)],
@@ -110,12 +144,7 @@ def _runs(
         stderr=subprocess.DEVNULL,
         env=env,
     )
-    script = f"INIT {so} {_ENTRY} {inp} {timeout}\n".encode()
-    script += b"".join(f"RUN {i + 1}\n".encode() + b"A" * (i + 1) for i in range(n))
-    if tail:
-        # Generous deadline: only a held lock, not a slow run, times it out.
-        script += f"TIMEOUT {_TAIL_TIMEOUT}\nRUN {len(tail)}\n".encode() + tail
-    script += b"QUIT\n"
+    script = f"INIT {so} {_ENTRY} {inp} {timeout}\n".encode() + body + b"QUIT\n"
     try:
         out, _ = p.communicate(script, timeout=reply_timeout)
     finally:
@@ -187,6 +216,18 @@ def test_asan_allocator_timeouts_never_wedge(loader, tmp_path):
     assert _churn(loader, tmp_path) == [_TIMEOUT_RC] * _CHURN_RUNS + [_RETURNED]
 
 
+def test_regression_fuzz_loader_stdio_lock_held(loader, tmp_path):
+    """No jump while a FILE lock is held: another thread can still write to it."""
+    so = _target(tmp_path, "stdio", shim=False)
+    assert _send(loader, so, "0.02", [b"L", b"T"]) == [_RETURNED] * 2
+
+
+def test_stdio_lock_held_forever_still_times_out(loader, tmp_path):
+    """Adversarial: a lock never released is jumped out of after the stdio cap."""
+    so = _target(tmp_path, "stdio", shim=False)
+    assert _send(loader, so, "0.02", [b"K", b"Q"]) == [_TIMEOUT_RC, _RETURNED]
+
+
 def test_regression_fuzz_loader_uses_shim_guard(loader, tmp_path):
     """With the shim a crash is reported, not fatal to the loader."""
     rcs = _runs(loader, _target(tmp_path, "crash", shim=True), "5", 2)
@@ -212,11 +253,22 @@ def test_jump_without_deferral_is_caught(tmp_path):
     """Falsification: without the deferral the handler jumps out of memset."""
     loader = _reverted_loader(
         tmp_path,
-        "if (defer_tick(uc)) {",
-        "if (0) {",
+        "long tick_us = defer_tick(uc);",
+        "long tick_us = 0;",
     )
     rcs = _runs(loader, _target(tmp_path, "memset", shim=False), "5", 1)
     assert [_rc(r) for r in rcs] == [_TIMEOUT_RC]
+
+
+def test_stdio_check_removed_is_caught(tmp_path):
+    """Falsification: without the FILE-lock check the jump leaks it; the writer wedges."""
+    loader = _reverted_loader(
+        tmp_path,
+        "    if (holds_stdio_lock())\n        return ++stdio_deferred",
+        "    if (0)\n        return ++stdio_deferred",
+    )
+    so = _target(tmp_path, "stdio", shim=False)
+    assert _send(loader, so, "0.02", [b"L", b"T"]) == [_TIMEOUT_RC] * 2
 
 
 def test_unbound_guard_is_caught(tmp_path):
