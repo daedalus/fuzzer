@@ -14,6 +14,7 @@ drops). Two things keep it honest:
 import itertools
 import random
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,6 +139,66 @@ def test_mutated_spec_fails_its_invariant(tmp_path, invariant):
     mutant = text.replace(old, new)
 
     assert invariant in _tlc(tmp_path, cfg="CovRetry.cfg", nids=2, retry=2, spec=mutant)
+
+
+# ── assumptions: each one is load-bearing ──────────────────────────
+
+
+@needs_tlc
+def test_assumption_runs_hit_stable_ids(tmp_path):
+    """Falsification: drop "every run hits the stable ids" (Run) and KeepsStable fails.
+    The spec relies on it; a target whose stable edges can go missing breaks the gate."""
+    text = (_TLA / "CovRetry.tla").read_text()
+    old = "Run == {r \\in SUBSET Ids : stable \\subseteq r}"
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, "Run == SUBSET Ids")
+    assert reach.violated(tmp_path, "CovRetry", "CovRetry.cfg", "KeepsStable", _JAR, mutant) == {
+        "KeepsStable"
+    }
+
+
+# ── state count: the replay enumerates exactly the spec's space ─────
+
+
+def _complete_rerun_states(tmp: Path, spec: str | None = None) -> int:
+    """TLC states with phase = "rerun" and all n reruns done, at NIds 3, MaxRetry 2."""
+    (tmp / "CovRetry.tla").write_text(spec or (_TLA / "CovRetry.tla").read_text())
+    # Count only: no invariants, so a mutant that breaks one still explores every state.
+    cfg = (_TLA / "CovRetry.cfg").read_text().replace("MaxRetry = 3", "MaxRetry = 2")
+    (tmp / "CovRetry.cfg").write_text(re.sub(r"^INVARIANT .*\n", "", cfg, flags=re.M))
+    cmd = [
+        "java", "-XX:+UseParallelGC", "-cp", str(_JAR), "tlc2.TLC", "-deadlock", "-workers", "4",
+        "-metadir", str(tmp / "states"), "-dump", str(tmp / "all"), "-config", "CovRetry.cfg", "CovRetry",
+    ]  # fmt: skip
+    log = subprocess.run(
+        cmd, cwd=tmp, capture_output=True, text=True, timeout=600, check=False
+    ).stdout
+    assert tla_extract._DONE in log, log[-3000:]
+
+    count = 0
+    for state in (tmp / "all.dump").read_text().split("\nState ")[1:]:
+        n = int(re.search(r"/\\ n = (\d+)", state).group(1))
+        runs = re.search(r"/\\ runs = <<(.*?)>>", state, re.S).group(1)
+        count += '/\\ phase = "rerun"' in state and runs.count("{") == n
+    return count
+
+
+@needs_tlc
+def test_replay_space_matches_spec(tmp_path):
+    """_configs claims every (stable, first, new, oldb, primed, runs) the spec allows:
+    the spec's complete rerun states, counted by TLC, are exactly that many."""
+    replay = sum(1 for n in (1, 2) for _ in _configs(n))
+    assert _complete_rerun_states(tmp_path) == replay
+
+
+@needs_tlc
+def test_replay_space_count_sees_a_wider_init(tmp_path):
+    """Adversarial: let first miss stable ids in Init and the counts no longer agree."""
+    text = (_TLA / "CovRetry.tla").read_text()
+    old = "/\\ first \\in Run"
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, "/\\ first \\in SUBSET Ids")
+    assert _complete_rerun_states(tmp_path, mutant) != sum(1 for n in (1, 2) for _ in _configs(n))
 
 
 # ── real code, same space ───────────────────────────────────────────

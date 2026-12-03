@@ -160,6 +160,33 @@ def test_flag_mutant_fails_its_invariant(tmp_path, flag, invariant):
     assert invariant in _tlc(tmp_path, "CrashPublish.cfg", text.replace(old, f"{flag:<18}== FALSE"))
 
 
+# ── assumptions: each one is load-bearing ──────────────────────────
+
+_ROLLBACK_EXC = """RollbackExc ==
+    /\\ pc = "rollback" /\\ j >= 1
+    /\\ pc' = "cleanup"
+    /\\ UNCHANGED <<disk, tmp, bak, tb, ver, k, d, j, rep, prevKnown, sigKnown, minSz, snap, saves, sz>>
+
+"""
+
+
+@needs_tlc
+def test_assumption_rollback_never_fails(tmp_path):
+    """Falsification: the model (and _Faults in the replay) assume a rollback rename
+    cannot fail. Let it fail midway and FailureLeavesOld breaks: the assumption is
+    load-bearing, so the code's guarantee holds only while rollback renames succeed."""
+    text = (_TLA / "CrashPublish.tla").read_text()
+    anchor, step = "Exhausted ==", "\\/ Rollback \\/ RollbackDone"
+    assert text.count(anchor) == 1 and text.count(step) == 1
+    mutant = text.replace(anchor, _ROLLBACK_EXC + anchor).replace(
+        step, "\\/ Rollback \\/ RollbackExc \\/ RollbackDone"
+    )
+    got = reach.violated(
+        tmp_path, "CrashPublish", "CrashPublish.cfg", "FailureLeavesOld", _JAR, mutant
+    )
+    assert got == {"FailureLeavesOld"}
+
+
 # ── real code, same invariants ──────────────────────────────────────
 
 

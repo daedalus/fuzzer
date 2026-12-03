@@ -11,7 +11,6 @@ invariant of a state (cfg order), so a broad witness would mask a narrower one.
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -36,11 +35,12 @@ def spec_witnesses(module: str) -> list[str]:
 
 
 def violated(
-    tmp: Path, module: str, cfg: str, witness: str, jar: Path, extra: tuple[str, ...] = ()
+    tmp: Path, module: str, cfg: str, witness: str, jar: Path, spec: str | None = None
 ) -> set[str]:
-    """Violated invariants when *cfg* checks *witness* alone; a run with no verdict fails."""
-    for name in (f"{module}.tla", *extra):
-        shutil.copy(TLA_DIR / name, tmp / name)
+    """Violated invariants when *cfg* checks *witness* alone (on *spec*, a mutant, if
+    given); a run with no verdict fails. Works for any invariant, not only Reach_*."""
+    text = spec if spec is not None else (TLA_DIR / f"{module}.tla").read_text()
+    (tmp / f"{module}.tla").write_text(text)
     text = re.sub(r"^INVARIANTS? .*\n", "", (TLA_DIR / cfg).read_text(), flags=re.M)
     (tmp / "One.cfg").write_text(f"{text.rstrip()}\nINVARIANT {witness}\n")
 
