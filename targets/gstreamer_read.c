@@ -13,6 +13,7 @@
  */
 #include <gst/gst.h>
 #include <gst/base/gsttypefindhelper.h>
+#include <stdint.h>
 #include <string.h>
 #include "glib_log_depth.h"
 
@@ -63,13 +64,14 @@ static const char *kFallback[] = { "qtdemux", "matroskademux", "wavparse",
  * coverage with or without --ijon, so default builds leave them out:
  *   demuxer  IJON_STATE(hash(element)) over push/drain/EOS: the same parser
  *            edge behind qtdemux and matroskademux is two edges
- *   stream   IJON_SET per (demuxer, pad caps name): H.264 out of AVI is new
- *            even after qtdemux exposed H.264
+ *   stream   IJON_SET per (demuxer, caps name), at pad-added and at each
+ *            drop sink CAPS event: H.264 out of AVI is new after qtdemux's
  *   tracks   IJON_MAX per demuxer: pads exposed (3 tracks walk 1 track's edges)
  *   buffers  IJON_MAX per demuxer: buffers reaching drop sinks (how far the
  *            demuxer got); both counts capped, no reward for bloat
  * Abandoned exec: the shim's run reset zeroes the state, counters reset at
- * the next IJON_BEGIN. Compiled out without the shim. */
+ * the next IJON_BEGIN. Helpers noinline: inlined, their branches get
+ * guards (sancov runs after inlining). Compiled out without the shim. */
 #define IJON_SALT_DEMUX  0x444d5558u   /* "DMUX" */
 #define IJON_SALT_CAPS   0x43415053u   /* "CAPS" */
 #define IJON_SALT_TRACKS 0x54524b53u   /* "TRKS" */
@@ -80,7 +82,7 @@ static const char *kFallback[] = { "qtdemux", "matroskademux", "wavparse",
 static uint32_t g_ijon_demux;            /* hash(demuxer name), this exec */
 static unsigned g_ijon_tracks, g_ijon_bufs;
 
-__AFL_NO_COV static uint32_t fuzz_ijon_begin(const char *elem) {
+__AFL_NO_COV __attribute__((noinline)) static uint32_t fuzz_ijon_begin(const char *elem) {
     g_ijon_demux = ijon_hashstr(IJON_SALT_DEMUX, (char *)elem);
     g_ijon_tracks = 0;
     g_ijon_bufs = 0;
@@ -88,31 +90,45 @@ __AFL_NO_COV static uint32_t fuzz_ijon_begin(const char *elem) {
     return g_ijon_demux;
 }
 
-__AFL_NO_COV static void fuzz_ijon_count(uint32_t salt, unsigned *n) {
+__AFL_NO_COV __attribute__((noinline)) static void fuzz_ijon_count(uint32_t salt, unsigned *n) {
     if (*n < FUZZ_GST_IJON_CAP) ++*n;
     ijon_max(ijon_hashint(salt, g_ijon_demux), *n);
 }
 
-__AFL_NO_COV static void fuzz_ijon_pad(GstPad *pad) {
+__AFL_NO_COV __attribute__((noinline)) static void fuzz_ijon_caps(const GstCaps *caps) {
+    if (gst_caps_is_any(caps)) return;
+    const char *name = gst_structure_get_name(gst_caps_get_structure(caps, 0));
+    ijon_map_set(ijon_hashstr(ijon_hashint(IJON_SALT_CAPS, g_ijon_demux), (char *)name));
+}
+
+__AFL_NO_COV __attribute__((noinline)) static void fuzz_ijon_pad(GstPad *pad) {
     fuzz_ijon_count(IJON_SALT_TRACKS, &g_ijon_tracks);
     GstCaps *caps = gst_pad_get_current_caps(pad);
     if (!caps) return;
 
-    if (!gst_caps_is_any(caps)) {
-        const char *name = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-        ijon_map_set(ijon_hashstr(ijon_hashint(IJON_SALT_CAPS, g_ijon_demux), (char *)name));
-    }
+    fuzz_ijon_caps(caps);
     gst_caps_unref(caps);
+}
+
+/* Static src pads (wavparse, auparse, subparse) have no caps when linked:
+ * they arrive as a CAPS event at the drop sink. */
+__AFL_NO_COV __attribute__((noinline)) static void fuzz_ijon_event(GstEvent *ev) {
+    if (GST_EVENT_TYPE(ev) != GST_EVENT_CAPS) return;
+    GstCaps *caps = NULL;
+    gst_event_parse_caps(ev, &caps);   /* borrowed: owned by the event */
+    if (caps) fuzz_ijon_caps(caps);
 }
 #define FUZZ_IJON_BEGIN(elem) fuzz_ijon_begin(elem)
 #define FUZZ_IJON_END(st) ijon_xor_state(st)
 #define FUZZ_IJON_PAD(pad) fuzz_ijon_pad(pad)
 #define FUZZ_IJON_BUF() fuzz_ijon_count(IJON_SALT_BUFS, &g_ijon_bufs)
+#define FUZZ_IJON_EVENT(ev) fuzz_ijon_event(ev)
 #else
 #define FUZZ_IJON_BEGIN(elem) ((void)(elem), 0u)
 #define FUZZ_IJON_END(st) ((void)(st))
 #define FUZZ_IJON_PAD(pad) ((void)(pad))
 #define FUZZ_IJON_BUF() ((void)0)
+#define FUZZ_IJON_EVENT(ev) ((void)(ev))
 #endif
 
 static int g_inited;
@@ -156,6 +172,7 @@ static GstFlowReturn drop_chain(GstPad *pad, GstObject *parent, GstBuffer *buf) 
 static gboolean drop_event(GstPad *pad, GstObject *parent, GstEvent *ev) {
     (void)pad; (void)parent;
     __afl_map_edge(0x3310 + (GST_EVENT_TYPE(ev) & 0x3F));
+    FUZZ_IJON_EVENT(ev);
     gst_event_unref(ev);
     return TRUE;
 }

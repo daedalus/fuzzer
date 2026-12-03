@@ -48,6 +48,10 @@ static int sc_pads, sc_bufs, pushed, caps_live;
 static GstCaps pad_caps;
 static void (*pad_cb)(GstElement *, GstPad *, gpointer);
 static GstFlowReturn (*chain_fn)(GstPad *, GstObject *, GstBuffer *);
+static gboolean (*event_fn)(GstPad *, GstObject *, GstEvent *);
+static int sc_late;   /* caps "@name": pads expose none, a CAPS event carries them */
+typedef struct { GstEvent ev; GstCaps *caps; } CapsEvent;
+void gst_event_parse_caps(GstEvent *e, GstCaps **c) { *c = ((CapsEvent *)e)->caps; }
 static GstElement *demux;
 
 /* IJON record. */
@@ -105,7 +109,7 @@ GstPadDirection gst_pad_get_direction(const GstPad *p) { (void)p; return GST_PAD
 void gst_pad_set_chain_function_full(GstPad *p, GstFlowReturn (*f)(GstPad *, GstObject *, GstBuffer *), gpointer d)
 { (void)p; (void)d; chain_fn = f; }
 void gst_pad_set_event_function_full(GstPad *p, gboolean (*f)(GstPad *, GstObject *, GstEvent *), gpointer d)
-{ (void)p; (void)f; (void)d; }
+{ (void)p; (void)d; event_fn = f; }
 void gst_pad_set_active(GstPad *p, gboolean a) { (void)p; (void)a; }
 GstPad *gst_element_get_static_pad(GstElement *e, const gchar *n)
 { return strcmp(n, "sink") == 0 ? e->sinkpad : NULL; }
@@ -145,8 +149,14 @@ GstFlowReturn gst_pad_push(GstPad *p, GstBuffer *b)
     pad_caps.name = sc_caps;
     for (int i = 0; i < sc_pads; i++) {
         StubObj *dp = new_obj();
-        dp->caps = sc_caps ? &pad_caps : NULL;
+        dp->caps = sc_caps && !sc_late ? &pad_caps : NULL;
         pad_cb(demux, dp, NULL);
+    }
+    for (int i = 0; i < sc_pads && sc_late && event_fn; i++) {
+        CapsEvent *ce = malloc(sizeof *ce);   /* the sink's event function frees it */
+        ce->ev.type = EVENT_CAPS;
+        ce->caps = &pad_caps;
+        event_fn(NULL, NULL, &ce->ev);
     }
     for (int i = 0; i < sc_bufs && chain_fn; i++)
         chain_fn(NULL, NULL, gst_buffer_new());
@@ -173,6 +183,8 @@ int main(int argc, char **argv)
         sc_type = argv[a];
         sc_pads = atoi(argv[a + 1]);
         sc_caps = strcmp(argv[a + 2], "-") == 0 ? NULL : argv[a + 2];
+        sc_late = sc_caps && sc_caps[0] == '@';
+        if (sc_late) sc_caps++;
         sc_bufs = atoi(argv[a + 3]);
         fuzz_gstreamer(buf, sizeof buf);
     }
@@ -201,7 +213,7 @@ def _compile(d: Path, defines: list[str]) -> Path:
     if not clang:
         pytest.skip("clang not available")
     (d / "gst" / "base").mkdir(parents=True)
-    (d / "gst" / "gst.h").write_text(GST_H + "#include <stdint.h>\n")
+    (d / "gst" / "gst.h").write_text(GST_H.replace("#endif\n", EVENT_H, 1))
     (d / "gst" / "base" / "gsttypefindhelper.h").write_text(TYPEFIND_H)
     (d / "harness.c").write_text(HARNESS)
     exe = d / "probe"
@@ -211,6 +223,13 @@ def _compile(d: Path, defines: list[str]) -> Path:
     assert out.returncode == 0, out.stderr
     return exe
 
+
+# Late-caps event API the stub header lacks (real gst.h has both).
+EVENT_H = """
+#define GST_EVENT_CAPS EVENT_CAPS
+void gst_event_parse_caps(GstEvent *, GstCaps **);
+#endif
+"""
 
 IJON_DEFS = ["-DFUZZ_IJON", "-D__AFL_EDGE=1", "-D__AFL_NO_COV="]
 
@@ -310,3 +329,11 @@ def test_build_wires_ijon_variant():
     assert '"_ijon"' in fn
     nosan = text[text.index('if [ "$BUILD_NOSAN" -eq 1 ]; then') :]
     assert "build_gstreamer_version_ijon\n" in nosan
+
+
+def test_regression_static_pad_caps_from_event(ijon_exe):
+    """wavparse's static src pad has no caps when linked; they arrive as a
+    CAPS event at the drop sink. Real 1.28.9 WAV run: no stream key before."""
+    r = run(ijon_exe, (QT[0], 1, "@audio/x-raw", 0))
+    key = _hstr(_hint(SALT_CAPS, _demux(QT[1])), "audio/x-raw")
+    assert set(r["sets"]) == {key}
