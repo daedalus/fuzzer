@@ -2209,6 +2209,8 @@ build_gstreamer_versions() {
     fi
     local link_libs="-Wl,--start-group ${libs[*]} -Wl,--end-group $pkg_libs -lm -ldl -lpthread"
     local extra="-Wl,-Bsymbolic -Wl,-z,nodelete -Wl,--export-dynamic"
+    # gstreamer_read.c ledgers linked-in mutexes to release an abandoned exec's.
+    extra="$extra -Wl,--wrap=g_mutex_lock -Wl,--wrap=g_mutex_trylock -Wl,--wrap=g_mutex_unlock"
     mkdir -p "$(dirname "$so")"
     build_so_target "$TARGETS_SRC/gstreamer_read.c" "$so" "$link_libs" "$extra $flags" "$cc" "$inc"
 }

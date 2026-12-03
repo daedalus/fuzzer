@@ -70,3 +70,11 @@ def test_gstreamer_targets_are_verified():
 def test_references_point_at_main_build():
     assert "tools/build_targets.sh" in VENDOR.read_text()
     assert "tools/build_targets.sh" in TARGET.read_text()
+
+
+def test_regression_gstreamer_mutex_wraps_linked():
+    """gstreamer_read.c defines __wrap_g_mutex_*: without the flags __real_* is unresolved."""
+    fn = gstreamer_versions_fn()
+    for f in ("lock", "trylock", "unlock"):
+        assert f"-Wl,--wrap=g_mutex_{f}" in fn
+        assert f"__wrap_g_mutex_{f}" in TARGET.read_text()

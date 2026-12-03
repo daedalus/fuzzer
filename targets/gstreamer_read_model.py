@@ -18,13 +18,15 @@ Process-wide locks a jump could leave held, so every later call blocks:
 
     GLib (signal, type, param-spec pool)  shared library: the shim's tick
                                           defers there (``_glib``, no jump)
-    GStreamer registry lock               linked in, target code: a jump
-                                          may land inside (``_registry``);
-                                          the next call finds ``g_in_exec``
-                                          still set and unlocks it
+    GStreamer's own mutexes (registry,    linked in, target code: a jump
+    gstinfo.c funcptr table, TAG_LOCK)    may land inside (``_locked``);
+                                          --wrap'd g_mutex_* ledger them,
+                                          and the next call finds
+                                          ``g_in_exec`` still set and
+                                          unlocks the ledger
 
-Residual: TAG_LOCK (static in gsttaglist.c, out of reach) and a CPU-bound
-loop inside GLib past the shim's defer cap. Not modeled: caps / event
+Residual: GRWLock / GRecMutex (not ledgered), ledger overflow past 64 held,
+and a CPU-bound loop inside GLib past the shim's defer cap. Not modeled: caps / event
 refcounts, IJON, log depth (reset per call).
 """
 
@@ -51,11 +53,13 @@ _MAX_S = 2  # FUZZ_GST_MAX_SINKS
         "_dmx": _B,  # this call's demuxer is alive
         "_linked": _B,  # its pads are peered to our parser / sink pads
         "_in_exec": _B,  # g_in_exec
-        "_reg": _B,  # the registry lock is held
+        "_reg": _B,  # a linked-in mutex is held
+        "_rec": _B,  # the ledger has its entry
         "_dfree": _B,  # ghost: an unref of a freed object
         "_uaf": _B,  # ghost: a dispose touched a freed peer
         "_touch": _B,  # ghost: a jumped call's object was touched
         "_wedged": _B,  # ghost: a call blocked on a lock a jumped call held
+        "_stray": _B,  # ghost: g_mutex_unlock on a free mutex (GLib aborts)
     },
     invariants={
         "NoDoubleFree": "not self._dfree",
@@ -66,6 +70,10 @@ _MAX_S = 2  # FUZZ_GST_MAX_SINKS
         "SlotsBounded": f"self._np <= {_MAX_P} and self._ns <= {_MAX_S}",
         # A call never waits on a process-wide lock a jumped call left held.
         "NoWedge": "not self._wedged",
+        # A held linked-in mutex is always in the ledger, so repair finds it.
+        "HeldRecorded": "self._rec or not self._reg",
+        # Repair never unlocks a free mutex: GLib aborts, a false crash.
+        "NoStrayUnlock": "not self._stray",
     },
     init=tla.Init.ASSUMED,
 )
@@ -76,6 +84,7 @@ class GstreamerRead:
         self._np = 0
         self._ns = 0
         self._reg = False
+        self._rec = False
         self._in_exec = False
 
     @tla.opaque(True, False)
@@ -95,13 +104,17 @@ class GstreamerRead:
     def _glib(self) -> None:
         """A GLib call taking a GLib lock: the shim defers, so no jump inside."""
 
-    def _registry(self) -> None:
-        """A step inside the registry lock (target code: may jump)."""
+    def _locked(self) -> None:
+        """A linked-in mutex section through the wrappers (target code: may jump)."""
         if self._reg:
             self._wedged = True  # g_mutex_lock on a lock nobody will release
-        self._reg = True
+        self._rec = True  # held_push
         self._step()
-        self._reg = False
+        self._reg = True  # __real_g_mutex_lock
+        self._step()  # the critical section
+        self._reg = False  # __real_g_mutex_unlock
+        self._step()
+        self._rec = False  # held_drop
 
     # ── owned objects ────────────────────────────────────────────────
 
@@ -165,8 +178,15 @@ class GstreamerRead:
     # ── gstreamer_read.c ─────────────────────────────────────────────
 
     def _repair(self) -> None:
-        """repair_registry: trylock + unlock; a held lock is the dead stack's."""
-        self._reg = False
+        """repair_locks: unlock every ledger entry; one thread, so all are ours.
+
+        An entry may name a free mutex (a jump inside a wrapper's window)."""
+        if self._rec:
+            self._reg = True  # __real_g_mutex_trylock: held either way
+            if not self._reg:
+                self._stray = True  # __real_g_mutex_unlock on a free mutex
+            self._reg = False
+            self._rec = False
 
     def _body(self) -> None:
         if self._np > 0 or self._ns > 0:  # leftovers: drop the slots only
@@ -174,8 +194,8 @@ class GstreamerRead:
             self._ns = 0
             self._stale = False
 
-        self._registry()  # typefind: the registry's factory list
-        self._registry()  # gst_element_factory_make: registry lookup
+        self._locked()  # typefind: the registry's factory list
+        self._locked()  # gst_element_factory_make: registry, gstinfo funcptr table
         if not self._ok():
             return
         self._dmx = True
@@ -230,22 +250,32 @@ C_CALLS = {
     "drop_sink",
     "parser_sink",
     "on_pad_added",
-    "repair_registry",
+    "repair_locks",
     "fuzz_gst_exec",
-    "g_mutex_unlock",
+    "held_push",
+    "held_drop",
+    "__real_g_mutex_lock",
+    "__real_g_mutex_trylock",
+    "__real_g_mutex_unlock",
 }
 _S, _C = "set", "call"
 # function -> (effects, modeled?).
 C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
     "fuzz_gstreamer": (
-        {(_S, "g_in_exec"), (_C, "repair_registry"), (_C, "fuzz_gst_exec")},
+        {(_S, "g_in_exec"), (_C, "repair_locks"), (_C, "fuzz_gst_exec")},
         True,
     ),
     "fuzz_gst_exec": (
         {(_S, "g_n_parsers"), (_S, "g_n_sinks"), (_C, "on_pad_added"), (_C, "release_owned")},
         True,
     ),
-    "repair_registry": ({(_C, "g_mutex_unlock")}, True),
+    "repair_locks": ({(_C, "__real_g_mutex_trylock"), (_C, "__real_g_mutex_unlock")}, True),
+    "__wrap_g_mutex_lock": ({(_C, "held_push"), (_C, "__real_g_mutex_lock")}, True),
+    "__wrap_g_mutex_trylock": (
+        {(_C, "held_push"), (_C, "__real_g_mutex_trylock"), (_C, "held_drop")},
+        True,
+    ),
+    "__wrap_g_mutex_unlock": ({(_C, "__real_g_mutex_unlock"), (_C, "held_drop")}, True),
     "drop_sink": ({(_S, "g_n_sinks")}, True),
     "parser_sink": ({(_S, "g_n_parsers"), (_C, "drop_sink")}, True),
     "on_pad_added": ({(_C, "parser_sink"), (_C, "drop_sink")}, True),
@@ -275,11 +305,14 @@ def check_c(parsed) -> list[str]:  # type: ignore[no-untyped-def]
     bad += _ordered(parsed, "fuzz_gst_exec", ("gst_object_unref(demux)", "release_owned()"))
     bad += _ordered(parsed, "fuzz_gstreamer", _EXEC_MARKS)
     bad += _ordered(parsed, "release_owned", ("g_parser_els[i]);", "g_sinks[i]);"))
+    bad += _ordered(parsed, "repair_locks", ("__real_g_mutex_trylock(", "__real_g_mutex_unlock("))
+    bad += _ordered(parsed, "__wrap_g_mutex_lock", ("held_push(", "__real_g_mutex_lock("))
+    bad += _ordered(parsed, "__wrap_g_mutex_unlock", ("__real_g_mutex_unlock(", "held_drop("))
     return bad
 
 
 _EXEC_MARKS = (
-    "if (g_in_exec) repair_registry()",
+    "if (g_in_exec) repair_locks()",
     "g_in_exec = 1",
     "fuzz_gst_exec(",
     "g_in_exec = 0",
