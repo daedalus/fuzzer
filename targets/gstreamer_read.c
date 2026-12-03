@@ -13,6 +13,7 @@
  */
 #include <gst/gst.h>
 #include <gst/base/gsttypefindhelper.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include "glib_log_depth.h"
@@ -315,26 +316,35 @@ static int g_in_exec;
  * funcptr table, TAG_LOCK, ...) are taken by target code, where the shim's
  * timer does not defer: a jump inside one left it held and every later exec
  * blocked. The build links with --wrap=g_mutex_{lock,trylock,unlock}, so
- * linked-in code's mutexes land in a per-thread ledger. Record before
- * locking, drop after unlocking: a jump in either window (frequent: the
- * wrappers run on every lock) leaves an entry for a free mutex, never a held
- * one unrecorded. Overflow past the cap goes untracked. */
+ * linked-in code's mutexes, taken on the exec thread, land in a ledger.
+ * Record before locking, drop after unlocking: a jump in either window
+ * (frequent: the wrappers run on every lock) leaves an entry for a free
+ * mutex, never a held one unrecorded. Overflow past the cap goes untracked.
+ * Plain globals plus a thread check, not __thread: a dlopen'ed .so reads TLS
+ * through __tls_get_addr on every lock. No coverage: the wrappers' edges
+ * would only count locks. */
+#ifndef __AFL_NO_COV
+#define __AFL_NO_COV
+#endif
 #define FUZZ_GST_MAX_HELD 64
-static __thread GMutex *g_held[FUZZ_GST_MAX_HELD];
-static __thread int g_n_held;
+static GMutex *g_held[FUZZ_GST_MAX_HELD];
+static int g_n_held;
+static pthread_t g_exec_thread;   /* fuzz_gstreamer's caller; 0 before the first exec */
 
 void __real_g_mutex_lock(GMutex *m);
 gboolean __real_g_mutex_trylock(GMutex *m);
 void __real_g_mutex_unlock(GMutex *m);
 
-static int held_push(GMutex *m) {
+__AFL_NO_COV static int held_push(GMutex *m) {
+    if (!pthread_equal(pthread_self(), g_exec_thread)) return 0;
     if (g_n_held == FUZZ_GST_MAX_HELD) return 0;
     g_held[g_n_held++] = m;
     return 1;
 }
 
 /* Unlock order is free, so swap the last entry into the hole. */
-static void held_drop(GMutex *m) {
+__AFL_NO_COV static void held_drop(GMutex *m) {
+    if (!pthread_equal(pthread_self(), g_exec_thread)) return;
     for (int i = g_n_held - 1; i >= 0; i--) {
         if (g_held[i] != m) continue;
         g_held[i] = g_held[--g_n_held];
@@ -342,19 +352,19 @@ static void held_drop(GMutex *m) {
     }
 }
 
-void __wrap_g_mutex_lock(GMutex *m) {
+__AFL_NO_COV void __wrap_g_mutex_lock(GMutex *m) {
     held_push(m);
     __real_g_mutex_lock(m);
 }
 
-gboolean __wrap_g_mutex_trylock(GMutex *m) {
+__AFL_NO_COV gboolean __wrap_g_mutex_trylock(GMutex *m) {
     int rec = held_push(m);
     gboolean got = __real_g_mutex_trylock(m);
     if (!got && rec) held_drop(m);
     return got;
 }
 
-void __wrap_g_mutex_unlock(GMutex *m) {
+__AFL_NO_COV void __wrap_g_mutex_unlock(GMutex *m) {
     __real_g_mutex_unlock(m);
     held_drop(m);
 }
@@ -375,6 +385,7 @@ static int fuzz_gst_exec(const unsigned char *buf, size_t size);
 __attribute__((visibility("default")))
 int fuzz_gstreamer(const unsigned char *buf, size_t size) {
     if (g_in_exec) repair_locks();
+    g_exec_thread = pthread_self();
     g_in_exec = 1;
     int rc = fuzz_gst_exec(buf, size);
     g_in_exec = 0;
