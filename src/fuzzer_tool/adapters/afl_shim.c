@@ -5237,8 +5237,11 @@ __AFL_NO_COV static void __afl_cmp_dump_sites(void) {
  * strncmp(buf, "PREFIX_", 7) mismatches at byte 0, so the semantic bound is
  * one byte and the literal never reaches the pool -- the token redqueen
  * exists to inject. Clamping by readability keeps the whole operand whenever
- * it is legal to read, and shortens only when it is not. */
-extern const void *__asan_region_is_poisoned(const void *p, size_t n)
+ * it is legal to read, and shortens only when it is not.
+ *
+ * Prototype must match <sanitizer/asan_interface.h> exactly (non-const):
+ * library sources compiled with -include this shim may include it. */
+extern void *__asan_region_is_poisoned(void *p, size_t n)
     __attribute__((weak));
 
 __AFL_NO_COV static size_t __afl_readable_len(const void *p, size_t want) {
@@ -5252,7 +5255,7 @@ __AFL_NO_COV static size_t __afl_readable_len(const void *p, size_t want) {
     size_t to_page_end = page_size - (size_t)(addr & (uintptr_t)(page_size - 1));
     if (want > to_page_end) want = to_page_end;
     if (__asan_region_is_poisoned) {
-        const void *bad = __asan_region_is_poisoned(p, want);
+        const void *bad = __asan_region_is_poisoned((void *)p, want);
         if (bad) want = (size_t)((const char *)bad - (const char *)p);
     }
     return want;
