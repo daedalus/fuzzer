@@ -2103,15 +2103,15 @@ class FuzzRound:
 
     def _record_attribution(self) -> None:
         f = self._f
-        # One SHM scan -> set per exec, shared by every consumer below (each
-        # call used to build its own ~thousand-element set; all only read it).
+        # This exec's edges, shared by every consumer below (all only read it).
+        # The scan cache when present: no SHM re-read, and confirmed ids only.
         edges = None
         if (
             (f._use_shapley and f._shapley)
             or (f._use_mi and f._mi)
             or (f._use_transfer_entropy and f._te)
         ):
-            edges = f._get_current_edge_set()
+            edges = self._edges_now()
 
         if f._use_shapley and f._shapley:
             effective = self._effective
