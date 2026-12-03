@@ -6,6 +6,10 @@ call site, then makes a normal call; ASAN judges:
 
     io       right after av_free(io state): freed before cleared -> double free
     decode   at avcodec_send_packet: a local fmt_ctx is stranded -> leak
+    open     mid-probe inside avformat_open_input: half-built context -> leak
+
+A jump mid-open still strands FFmpeg's own locals (probe buffer, options
+copy); no harness can reach them, so ``_LSAN_SUPP`` exempts exactly those frames.
 
 ``none`` is the control (Hard Rule 46). Each falsification test reverts one fix
 in the C text and must fail the same oracle.
@@ -28,19 +32,25 @@ _TARGET = _ROOT / "targets" / "ffmpeg_read.c"
 _SHIM = _ROOT / "src" / "fuzzer_tool" / "adapters" / "afl_shim.c"
 _DRIVER = _ROOT / "tests" / "support" / "ffmpeg_jump_driver.c"
 _LIBS = ("libavformat", "libavcodec", "libavutil")
-_WRAPS = "-Wl,--wrap=av_malloc,--wrap=av_free,--wrap=avcodec_send_packet"
+_WRAPS = (
+    "-Wl,--wrap=av_malloc,--wrap=av_free,--wrap=avcodec_send_packet,"
+    "--wrap=avformat_open_input,--wrap=__asan_memcpy"
+)
 _RUN_TIMEOUT = 60
 _BUILD_TIMEOUT = 300
 _ASAN_FAIL = "ERROR: AddressSanitizer"
 _LEAK_FAIL = "ERROR: LeakSanitizer"
 _SAMPLE_RATE = 8000
 _SAMPLES = 16000
+# avformat_open_input's own locals: unreachable from the harness after a jump.
+_LSAN_SUPP = "leak:av_probe_input_buffer2\nleak:av_opt_set_dict2\n"
 
 
 class Jump(Enum):
     NONE = "none"
     IO = "io"
     DECODE = "decode"
+    OPEN = "open"
 
 
 def _pkg(flag: str) -> list[str]:
@@ -94,7 +104,14 @@ def _wav(path: Path) -> Path:
 
 
 def _run(exe: Path, seed: Path, jump: Jump) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "FFMPEG_WATCHDOG_MS": "0", "ASAN_OPTIONS": "detect_leaks=1"}
+    supp = exe.parent / "lsan.supp"
+    supp.write_text(_LSAN_SUPP)
+    env = {
+        **os.environ,
+        "FFMPEG_WATCHDOG_MS": "0",
+        "ASAN_OPTIONS": "detect_leaks=1:fast_unwind_on_malloc=0",  # full stacks for supp
+        "LSAN_OPTIONS": f"suppressions={supp}",
+    }
     return subprocess.run(
         [str(exe), str(seed), jump.value],
         capture_output=True,
@@ -127,7 +144,7 @@ def test_control_without_jump_is_clean(fixed):
     assert "jumped=0" in res.stdout
 
 
-@pytest.mark.parametrize("jump", [Jump.IO, Jump.DECODE])
+@pytest.mark.parametrize("jump", [Jump.IO, Jump.DECODE, Jump.OPEN])
 def test_regression_ffmpeg_jump_leaves_no_double_free_or_leak(fixed, jump):
     exe, seed = fixed
     res = _run(exe, seed, jump)
@@ -143,10 +160,15 @@ def test_free_before_clear_is_caught(fixed, tmp_path):
     assert "double-free" in res.stderr
 
 
+def test_unreclaimed_opening_ctx_is_caught(fixed, tmp_path):
+    """Falsification: without the opening owner a jump mid-open leaks the context."""
+    exe = _reverted(tmp_path, "    g_fmt_opening = fmt_ctx;\n", "")
+    res = _run(exe, fixed[1], Jump.OPEN)
+    assert _LEAK_FAIL in res.stderr
+
+
 def test_unowned_fmt_ctx_is_caught(fixed, tmp_path):
     """Falsification: without the global owner a decode jump leaks the context."""
-    exe = _reverted(
-        tmp_path, "    g_fmt_ctx = fmt_ctx;\n    return fmt_ctx;", "    return fmt_ctx;"
-    )
+    exe = _reverted(tmp_path, "    if (open_rc >= 0) g_fmt_ctx = fmt_ctx;\n", "")
     res = _run(exe, fixed[1], Jump.DECODE)
     assert _LEAK_FAIL in res.stderr

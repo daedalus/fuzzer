@@ -18,11 +18,13 @@ g_decs; g_frame behaves as g_pkt. Not modeled: the pb-swap branch of
 fuzz_open_input, io_buffer, IJON, phase timers, malloc_trim, network init
 (FFmpeg is built --disable-network).
 
-Known gap, by design: a jump inside avformat_open_input leaks the half-built
-context. Closing it later is unsafe, and FFmpeg frees a failed open through the
-caller's pointer, so a global owner there would reopen a double-free window.
-Clearing a global before its free trades the double free for a leak inside
-that one window (``_closing``).
+A context mid-open is held by g_fmt_opening and reclaimed next call with
+avformat_free_context, unless FFmpeg's own failure free already began (its
+av_opt_free NULLs protocol_whitelist, ``_wl``). Leaks left by design (``_opening``,
+``_closing``): a jump before the whitelist is set, inside FFmpeg's free, or
+between a global's clear and its free. Not modeled: FFmpeg's own locals stranded
+mid-open (probe buffer, options copy), and plain non-ASAN builds reading the
+freed struct after a jump in the last instructions of FFmpeg's free.
 """
 
 from fuzzer_tool.core import tla
@@ -61,9 +63,11 @@ _B = tla.Kind.BOOL
         "_fmt_ptr": _B,  # g_fmt_ctx: owns the context once avformat_open_input succeeded
         "_fmt_live": _B,
         "_fmt_cur": _B,
+        "_open_ptr": _B,  # g_fmt_opening: the context avformat_open_input is building
+        "_wl": _B,  # fmt_ctx->protocol_whitelist set (FFmpeg's free has not begun)
         "_dfree": _B,  # ghost: a free of dead memory
         "_uaf": _B,  # ghost: a read through dead memory
-        "_opening": _B,  # ghost: inside avformat_open_input (context half built)
+        "_opening": _B,  # ghost: a mid-open window where a jump leaks by design
         "_closing": _B,  # ghost: g_fmt_ctx cleared, avformat_close_input not yet done
         "_leak": _B,  # ghost: a jump dropped a built fmt_ctx no global owns (plain heap)
         "_overwrite": _B,  # ghost: the stream loop found its slot already open
@@ -168,6 +172,7 @@ class FfmpegRead:
         self._avio_ptr = False
         self._dec_ptr = False
         self._fmt_ptr = False
+        self._open_ptr = False  # g_fmt_opening = NULL (forget)
 
     def _init_stats(self):
         """fuzz_init_phase_stats -> fuzz_watchdog_init: stands down under a host SIGALRM."""
@@ -229,8 +234,27 @@ class FfmpegRead:
             self._step()
             self._free_io()  # av_free(io)
 
+    def _reclaim_opening(self):
+        """fuzz_reclaim_opening: free a context stranded mid-open, unless FFmpeg began to."""
+        if not self._open_ptr:
+            return
+        self._open_ptr = False
+        if not self._fmt_live:
+            if self._ph:
+                self._uaf = True  # no ASAN poison check: reads the freed struct
+            return
+        if not self._wl:
+            return  # inside FFmpeg's free: leak, never re-free
+        self._closing = True
+        self._step()
+        if not self._wl:
+            self._dfree = True  # av_opt_free already freed the option strings
+        self._free_fmt()  # avformat_free_context(fmt)
+        self._closing = False
+
     def _close_input(self):
-        """fuzz_close_input: clear g_fmt_ctx, close it, then release the I/O state."""
+        """fuzz_close_input: reclaim a half-open context, close g_fmt_ctx, release I/O."""
+        self._reclaim_opening()
         if self._fmt_ptr:
             self._fmt_ptr = False
             self._closing = True
@@ -265,16 +289,31 @@ class FfmpegRead:
             return False
         self._fmt_live = True
         self._fmt_cur = True
+        self._wl = False
+        self._open_ptr = True  # g_fmt_opening = fmt_ctx
         self._opening = True
-        self._read_io()  # avformat_open_input probes through pb
-        self._step()
+        self._step()  # before av_opt_set_dict: whitelist unset, leaks by design
         self._opening = False
+        self._wl = True  # avformat_open_input: av_opt_set_dict
+        self._read_io()  # probes through pb
+        self._step()  # probe / read_header: the next call reclaims it
         if not self._ok():
-            self._fmt_live = False  # avformat_open_input frees a failed context and NULLs it
+            self._ffmpeg_free_failed()
+            self._open_ptr = False  # g_fmt_opening = NULL
             self._release_io()
             return False
+        self._open_ptr = False  # g_fmt_opening = NULL
         self._fmt_ptr = True  # g_fmt_ctx = fmt_ctx
         return True
+
+    def _ffmpeg_free_failed(self):
+        """avformat_open_input's failure path: avformat_free_context(s); *ps = NULL."""
+        self._wl = False  # av_opt_free
+        self._opening = True
+        self._step()
+        self._free_fmt()
+        self._opening = False
+        self._step()  # freed; g_fmt_opening still points at it
 
     def _open_decoder(self):
         """Per-stream decoder setup: alloc, open2, free on failure."""
@@ -356,10 +395,17 @@ class FfmpegRead:
             self._reclaim()
             self._abandoned = True
             return
-        # Stranded by this call: built, unowned, and not in the open/close window.
-        if self._fmt_cur and self._fmt_live and not self._fmt_ptr:
-            if not self._opening and not self._closing:
-                self._leak = True
+        # Stranded by this call: built, unreclaimable, not in a by-design window.
+        # (g_fmt_opening with the whitelist set: the next call reclaims it.)
+        if (
+            self._fmt_cur
+            and self._fmt_live
+            and not self._fmt_ptr
+            and not (self._open_ptr and self._wl)
+            and not self._opening
+            and not self._closing
+        ):
+            self._leak = True
         self._opening = False
         self._closing = False
 
@@ -367,12 +413,32 @@ class FfmpegRead:
 # ── C drift (tools/c_frontend.py) ──────────────────────────────────
 
 C_SOURCE = "targets/ffmpeg_read.c"
-C_VARS = {"g_io_state", "g_avio_ctx", "g_fmt_ctx", "g_pkt", "g_frame", "g_decs", "g_abandon_seen"}
+C_VARS = {
+    "g_io_state",
+    "g_avio_ctx",
+    "g_fmt_ctx",
+    "g_fmt_opening",
+    "g_open_opts",
+    "g_pkt",
+    "g_frame",
+    "g_decs",
+    "g_abandon_seen",
+}
 # Owned globals: freed only through a local copy after the global is cleared,
 # or a jump between free and clear frees them again next call.
-_OWNED = ("g_io_state", "g_avio_ctx", "g_fmt_ctx", "g_decs", "slot->ctx")
+_OWNED = (
+    "g_io_state",
+    "g_avio_ctx",
+    "g_fmt_ctx",
+    "g_fmt_opening",
+    "g_open_opts",
+    "g_decs",
+    "slot->ctx",
+)
 _FREES = (
     "av_free",
+    "av_dict_free",
+    "avformat_free_context",
     "av_freep",
     "avio_context_free",
     "avformat_close_input",
@@ -380,6 +446,8 @@ _FREES = (
 )
 C_CALLS = {
     "av_free",
+    "av_dict_free",
+    "avformat_free_context",
     "av_freep",
     "avio_context_free",
     "avcodec_free_context",
@@ -399,6 +467,16 @@ C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
             (_S, "g_avio_ctx"),
             (_S, "g_io_state"),
             (_S, "g_fmt_ctx"),
+            (_S, "g_fmt_opening"),
+        },
+        True,
+    ),
+    "fuzz_reclaim_opening": (
+        {
+            (_C, "av_dict_free"),
+            (_C, "avformat_free_context"),
+            (_S, "g_fmt_opening"),
+            (_S, "g_open_opts"),
         },
         True,
     ),
@@ -423,6 +501,8 @@ C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
             (_S, "g_io_state"),
             (_S, "g_pkt"),
             (_S, "g_fmt_ctx"),
+            (_S, "g_fmt_opening"),
+            (_S, "g_open_opts"),
         },
         True,
     ),
@@ -452,7 +532,22 @@ def check_c(parsed) -> list[str]:
                 bad.append(f"{name}: effects changed, +{sorted(eff - want)} -{sorted(want - eff)}")
     bad += [f"{n}: in C_EFFECTS but gone or effect-free" for n in C_EFFECTS if n not in seen]
     bad += _frees_through_global(parsed)
+    bad += _sentinel_before_free(parsed)
     return bad
+
+
+def _sentinel_before_free(parsed) -> list[str]:
+    """fuzz_reclaim_opening returns on a NULL protocol_whitelist before it frees (``_wl``)."""
+    defs = parsed.functions.get("fuzz_reclaim_opening")
+    if not defs:
+        return []
+    frees = parsed.calls_of(defs[0], "avformat_free_context")
+    guard = "!fmt->protocol_whitelist"
+    body = parsed.text(defs[0])
+    at = body.find(guard)
+    if not frees or at < 0 or defs[0].start_byte + at > frees[0].start_byte:
+        return ["fuzz_reclaim_opening: no protocol_whitelist check before avformat_free_context"]
+    return []
 
 
 def _frees_through_global(parsed) -> list[str]:

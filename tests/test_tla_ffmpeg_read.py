@@ -82,6 +82,27 @@ def test_regression_ffmpeg_read_model_holds(tmp_path, monkeypatch):
         ),
         # No global owner for an opened context: a jump strands it.
         ("fmt_unowned", "        self._fmt_ptr = True  # g_fmt_ctx = fmt_ctx\n", "", "NoFmtLeak"),
+        # No owner mid-open: a jump in the probe strands the half-built context.
+        (
+            "opening_unowned",
+            "        self._open_ptr = True  # g_fmt_opening = fmt_ctx\n",
+            "",
+            "NoFmtLeak",
+        ),
+        # Reclaim ignores the whitelist sentinel: frees again inside FFmpeg's free.
+        (
+            "no_sentinel",
+            "        if not self._wl:\n            return  # inside FFmpeg's free: leak, never re-free\n",
+            "",
+            "NoDoubleFree",
+        ),
+        # Private heap without forgetting g_fmt_opening: reads the reclaimed struct.
+        (
+            "opening_not_forgotten",
+            "        self._open_ptr = False  # g_fmt_opening = NULL (forget)\n",
+            "",
+            "NoUseAfterFree",
+        ),
     ],
 )
 def test_ffmpeg_read_mutants_are_caught(tmp_path, monkeypatch, name, old, new, invariant):
@@ -122,9 +143,27 @@ def test_regression_ffmpeg_io_state_free_before_clear(monkeypatch):
 def test_regression_ffmpeg_fmt_ctx_not_forgotten(monkeypatch):
     """Bug 2: the private-heap forget must drop g_fmt_ctx too."""
     c = _c(monkeypatch)
-    old = "    g_fmt_ctx = NULL;\n    memset(g_decs"
+    old = "    g_fmt_ctx = NULL;\n    g_fmt_opening = NULL;\n"
     assert c.count(old) == 1
-    found = _drift(c.replace(old, "    memset(g_decs"), monkeypatch)
+    found = _drift(c.replace(old, "    g_fmt_opening = NULL;\n"), monkeypatch)
+    assert any("fuzz_forget_abandoned_state" in f for f in found)
+
+
+def test_regression_ffmpeg_reclaim_without_sentinel(monkeypatch):
+    """The mid-open reclaim must check protocol_whitelist before freeing."""
+    c = _c(monkeypatch)
+    old = "    if (!fmt->protocol_whitelist) return;\n"
+    assert c.count(old) == 1
+    found = _drift(c.replace(old, ""), monkeypatch)
+    assert any("protocol_whitelist" in f for f in found)
+
+
+def test_regression_ffmpeg_opening_not_forgotten(monkeypatch):
+    """The private-heap forget must drop g_fmt_opening too."""
+    c = _c(monkeypatch)
+    old = "    g_fmt_opening = NULL;\n    g_open_opts = NULL;\n    memset(g_decs"
+    assert c.count(old) == 1
+    found = _drift(c.replace(old, "    g_open_opts = NULL;\n    memset(g_decs"), monkeypatch)
     assert any("fuzz_forget_abandoned_state" in f for f in found)
 
 

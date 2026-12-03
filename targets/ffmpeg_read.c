@@ -234,8 +234,14 @@ static AVIOContext *g_avio_ctx     = NULL;
 /* The open input, once avformat_open_input succeeded. Global so a call the
  * guard abandons mid-decode is closed by the next one instead of leaking.
  * Not set during the open: FFmpeg frees a failed open through the caller's
- * pointer, and a half-built context cannot be closed safely. */
+ * pointer, and a half-built context cannot be closed safely (g_fmt_opening). */
 static AVFormatContext *g_fmt_ctx  = NULL;
+/* The context avformat_open_input is building. Set from alloc until the open
+ * returns, so a jump out of the probe or read_header leaves it to the next
+ * call (fuzz_reclaim_opening) instead of leaking it. */
+static AVFormatContext *g_fmt_opening = NULL;
+/* The open's options dict, global for the same reason. */
+static AVDictionary    *g_open_opts   = NULL;
 static int          fuzz_network_inited = 0;
 static int          fuzz_reset_counter = 0;
 static unsigned     fuzz_trim_counter  = 0;
@@ -263,9 +269,40 @@ static void fuzz_release_io_state(void) {
     }
 }
 
+/* ASAN: already freed? (a jump after FFmpeg's failure free returned). Other
+ * builds trust the sentinel below; the private heap forgets instead. */
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    include <sanitizer/asan_interface.h>
+#    define fuzz_is_freed(p) __asan_address_is_poisoned(p)
+#  endif
+#endif
+#ifndef fuzz_is_freed
+#  define fuzz_is_freed(p) 0
+#endif
+
+/* Free a context a jump stranded inside avformat_open_input. FFmpeg's own
+ * failure path frees with avformat_free_context, whose first step
+ * (av_opt_free) NULLs protocol_whitelist, which we always set. So:
+ *   whitelist set  -> FFmpeg never started freeing: free it the same way
+ *                     (no read_close: a half-initialized demuxer is unsafe)
+ *   whitelist NULL -> the jump landed in FFmpeg's free: leak, never re-free */
+static void fuzz_reclaim_opening(void) {
+    AVDictionary *opts = g_open_opts;
+    g_open_opts = NULL;
+    av_dict_free(&opts);
+
+    AVFormatContext *fmt = g_fmt_opening;
+    g_fmt_opening = NULL;
+    if (!fmt || fuzz_is_freed(&fmt->protocol_whitelist)) return;
+    if (!fmt->protocol_whitelist) return;
+    avformat_free_context(fmt);
+}
+
 /* Close the input, then the I/O state it reads through. Also reclaims an
- * input a jumped call left open. Cleared before freeing, as above. */
+ * input a jumped call left open or half-opened. Cleared before freeing. */
 static void fuzz_close_input(void) {
+    fuzz_reclaim_opening();
     if (g_fmt_ctx) {
         AVFormatContext *fmt = g_fmt_ctx;
         g_fmt_ctx = NULL;
@@ -293,6 +330,8 @@ static void fuzz_forget_abandoned_state(void) {
     g_io_state = NULL;
     g_avio_ctx = NULL;
     g_fmt_ctx = NULL;
+    g_fmt_opening = NULL;
+    g_open_opts = NULL;
     memset(g_decs, 0, sizeof(g_decs));
 }
 #else
@@ -447,6 +486,7 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
         fuzz_release_io_state();
         return NULL;
     }
+    g_fmt_opening = fmt_ctx;
     fmt_ctx->max_analyze_duration = 300000; /* 300 ms probe cap */
     fmt_ctx->probesize = FFMPEG_PROBESIZE; /* stream_info byte window */
     fmt_ctx->pb = avio_ctx;
@@ -466,8 +506,7 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
      * the target hermetic; the parse itself is what we want reached, and it
      * still runs. Our own input is unaffected: pb is set, so AVFMT_FLAG_CUSTOM_IO
      * means the url is never opened as a protocol. */
-    AVDictionary *opts = NULL;
-    av_dict_set(&opts, "protocol_whitelist", "", 0);
+    av_dict_set(&g_open_opts, "protocol_whitelist", "", 0);
 
     /* Bound the playlist reload loops. These are the sleeps FFmpeg's own
      * fuzzer warns about: with the defaults (max_reload=1000), one hls input
@@ -479,11 +518,15 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
      * bounds the same wait for a live playlist whose segment has not
      * appeared yet. Both are hls-private AVOptions: when another demuxer is
      * selected they are simply left in the dict, which we free. */
-    av_dict_set(&opts, "max_reload", "0", 0);
-    av_dict_set(&opts, "m3u8_hold_counters", "0", 0);
+    av_dict_set(&g_open_opts, "max_reload", "0", 0);
+    av_dict_set(&g_open_opts, "m3u8_hold_counters", "0", 0);
 
-    int open_rc = avformat_open_input(&fmt_ctx, url, NULL, &opts);
-    av_dict_free(&opts);
+    int open_rc = avformat_open_input(&fmt_ctx, url, NULL, &g_open_opts);
+    /* Hand over: FFmpeg freed a failed context; an opened one moves to
+     * g_fmt_ctx. Clear first: a jump between leaks, never two owners. */
+    g_fmt_opening = NULL;
+    if (open_rc >= 0) g_fmt_ctx = fmt_ctx;
+    fuzz_reclaim_opening(); /* now only frees the options */
 
     if (open_rc < 0) {
         avformat_close_input(&fmt_ctx);
@@ -508,7 +551,6 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
     /* g_io_state stays live: fmt_ctx still reads through it in
      * avformat_find_stream_info() and av_read_frame(). fuzz_close_input()
      * releases both. */
-    g_fmt_ctx = fmt_ctx;
     return fmt_ctx;
 }
 
