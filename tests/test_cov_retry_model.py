@@ -14,6 +14,7 @@ drops). Two things keep it honest:
 import itertools
 import random
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +28,8 @@ import tla_extract  # noqa: E402
 from fuzzer_tool.core.novelty_confirm import confirm_runs, stable_split  # noqa: E402
 from fuzzer_tool.services.corpus_manager import CorpusManager, _Cut  # noqa: E402
 from fuzzer_tool.services.fuzzer import Fuzzer  # noqa: E402
+from tests.support import tla_live as live  # noqa: E402
+from tests.support import tla_reach as reach  # noqa: E402
 
 _TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
 _JAR = tla_extract.find_jar()
@@ -66,6 +69,51 @@ def test_documented_divergences_are_reachable(tmp_path):
     }
 
 
+_REACH = reach.cfg_witnesses("CovRetryReach.cfg")
+
+
+def test_reach_cfg_matches_spec():
+    """Every Reach_* in the spec is checked, and the cfg names nothing else."""
+    assert sorted(_REACH) == sorted(reach.spec_witnesses("CovRetry"))
+
+
+@needs_tlc
+@pytest.mark.parametrize("witness", _REACH)
+def test_invariant_guard_is_reached(tmp_path, witness):
+    """Each guarded invariant is entered in the case that matters: its witness ~(case)
+    is violated at the claim's bounds (NIds 3, MaxRetry 2)."""
+    assert reach.violated(tmp_path, "CovRetry", "CovRetryReach.cfg", witness, _JAR) == {witness}
+
+
+# ── liveness: the reruns and the cut finish ────────────────────────
+
+
+@needs_tlc
+def test_terminates_under_fairness(tmp_path):
+    assert live.check(tmp_path, "CovRetry", "CovRetryLive.cfg", _JAR) is live.Verdict.HOLDS
+
+
+@needs_tlc
+def test_terminates_needs_cut_fairness(tmp_path):
+    """Falsification: fair on Rerun only, the cut may never run."""
+    assert (
+        live.check(tmp_path, "CovRetry", "CovRetryLiveWorkOnly.cfg", _JAR) is live.Verdict.VIOLATED
+    )
+
+
+@needs_tlc
+def test_terminates_catches_retry_loop(tmp_path):
+    """Adversarial: a cut that sends the input back to rerun loops forever under full fairness."""
+    old = '/\\ phase\' = "done"\n       /\\ UNCHANGED <<stable, first, new, oldb, primed, n, runs>>'
+    new = "/\\ phase' = \"rerun\" /\\ runs' = <<>>\n       /\\ UNCHANGED <<stable, first, new, oldb, primed, n>>"
+    text = (_TLA / "CovRetry.tla").read_text()
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, new)
+    assert (
+        live.check(tmp_path, "CovRetry", "CovRetryLive.cfg", _JAR, mutant) is live.Verdict.VIOLATED
+    )
+
+
 _MUTANTS = {
     # adopt an id any run saw, not only ids every run hit
     "Sound": ("Reproduced(k) == Inter(k) \\ primed", "Reproduced(k) == Unite(k) \\ primed"),
@@ -91,6 +139,66 @@ def test_mutated_spec_fails_its_invariant(tmp_path, invariant):
     mutant = text.replace(old, new)
 
     assert invariant in _tlc(tmp_path, cfg="CovRetry.cfg", nids=2, retry=2, spec=mutant)
+
+
+# ── assumptions: each one is load-bearing ──────────────────────────
+
+
+@needs_tlc
+def test_assumption_runs_hit_stable_ids(tmp_path):
+    """Falsification: drop "every run hits the stable ids" (Run) and KeepsStable fails.
+    The spec relies on it; a target whose stable edges can go missing breaks the gate."""
+    text = (_TLA / "CovRetry.tla").read_text()
+    old = "Run == {r \\in SUBSET Ids : stable \\subseteq r}"
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, "Run == SUBSET Ids")
+    assert reach.violated(tmp_path, "CovRetry", "CovRetry.cfg", "KeepsStable", _JAR, mutant) == {
+        "KeepsStable"
+    }
+
+
+# ── state count: the replay enumerates exactly the spec's space ─────
+
+
+def _complete_rerun_states(tmp: Path, spec: str | None = None) -> int:
+    """TLC states with phase = "rerun" and all n reruns done, at NIds 3, MaxRetry 2."""
+    (tmp / "CovRetry.tla").write_text(spec or (_TLA / "CovRetry.tla").read_text())
+    # Count only: no invariants, so a mutant that breaks one still explores every state.
+    cfg = (_TLA / "CovRetry.cfg").read_text().replace("MaxRetry = 3", "MaxRetry = 2")
+    (tmp / "CovRetry.cfg").write_text(re.sub(r"^INVARIANT .*\n", "", cfg, flags=re.M))
+    cmd = [
+        "java", "-XX:+UseParallelGC", "-cp", str(_JAR), "tlc2.TLC", "-deadlock", "-workers", "4",
+        "-metadir", str(tmp / "states"), "-dump", str(tmp / "all"), "-config", "CovRetry.cfg", "CovRetry",
+    ]  # fmt: skip
+    log = subprocess.run(
+        cmd, cwd=tmp, capture_output=True, text=True, timeout=600, check=False
+    ).stdout
+    assert tla_extract._DONE in log, log[-3000:]
+
+    count = 0
+    for state in (tmp / "all.dump").read_text().split("\nState ")[1:]:
+        n = int(re.search(r"/\\ n = (\d+)", state).group(1))
+        runs = re.search(r"/\\ runs = <<(.*?)>>", state, re.S).group(1)
+        count += '/\\ phase = "rerun"' in state and runs.count("{") == n
+    return count
+
+
+@needs_tlc
+def test_replay_space_matches_spec(tmp_path):
+    """_configs claims every (stable, first, new, oldb, primed, runs) the spec allows:
+    the spec's complete rerun states, counted by TLC, are exactly that many."""
+    replay = sum(1 for n in (1, 2) for _ in _configs(n))
+    assert _complete_rerun_states(tmp_path) == replay
+
+
+@needs_tlc
+def test_replay_space_count_sees_a_wider_init(tmp_path):
+    """Adversarial: let first miss stable ids in Init and the counts no longer agree."""
+    text = (_TLA / "CovRetry.tla").read_text()
+    old = "/\\ first \\in Run"
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, "/\\ first \\in SUBSET Ids")
+    assert _complete_rerun_states(tmp_path, mutant) != sum(1 for n in (1, 2) for _ in _configs(n))
 
 
 # ── real code, same space ───────────────────────────────────────────

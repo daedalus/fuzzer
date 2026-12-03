@@ -158,7 +158,12 @@ fuzzer already does. The gaps are listed below, ranked.
 - Structure, from Epicurus: write the rules as one constant module whose constraints
   are an operator (`Rules == ...`), not `ASSUME`s, and keep a separate harness module
   that `INSTANCE`s it with variables and enumerates them in `Init`. The rules module
-  can then also be used by a TLAPS proof or a Lean translation without the harness.
+  could then also serve a TLAPS proof or a Lean translation without the harness, but
+  **not through the current `tools/tla_lean.py`**: `_main` raises `TranslateError`
+  ("missing definition Init") for a module without `Init` and `Next`, `translate`
+  accepts only one `VARIABLE`, and every `CONSTANT` is bound to an integer. A
+  standalone rules module, or one with several set-valued relations as Epicurus has,
+  needs that translator extended or a separate hand-written Lean file.
 
 ### F6. Write down why each simplification is safe
 
@@ -210,6 +215,52 @@ fuzzer already does. The gaps are listed below, ranked.
 4. F6 and F7 as comments and one replay assertion.
 5. F5 and F8 only if a concrete need appears.
 
+## 6a. Done (2026-12-03, branch `claude/zen-babbage-jk3x37`)
+
+| Finding | Done | Commit |
+|---|---|---|
+| F2 | `Reach_*` witnesses + `<Spec>Reach.cfg` for CrashPublish, CovRetry, ShimTable, ShimTableRace, KillChildren, FormatGate; every one is violated (reached). Helper `tests/support/tla_reach.py`. | `4f72262` |
+| F1 | Liveness with paired fairness for CrashPublish (`SaveEnds`) and CovRetry (`Terminates`): `Live` holds, `LiveWorkOnly` fails, a livelock mutant fails. Helper `tests/support/tla_live.py`. Claim cfgs now also pass with deadlock checking on; CrashPublish needed an explicit `Exhausted` step at its `MaxSaves` bound. | `27f6474` |
+| F3 | Dropping "every run hits the stable ids" breaks CovRetry `KeepsStable`; a failing rollback rename breaks CrashPublish `FailureLeavesOld`. | `cf79452` |
+| F4 | TLC's count of CovRetry's complete rerun states equals the replay's `_configs` count (16380); a wider Init makes them differ. | `cf79452` |
+| F6, F7 | CrashPublish bound reasons; `Syscalls.tla` soundness claim naming the two abstractions that remove real outcomes. | `c754407` |
+
+Found on the way:
+- **TLC reports only the first violated invariant of a state, in cfg order.** So
+  `tla_extract.check()` (one `-continue` run for every invariant) could miss an
+  invariant violated only in states that also violate an earlier one, and an
+  evaluation error hidden the same way read as a clean run. **Fixed:** `run_spec` drops
+  `-continue` and reruns TLC over the invariants not yet reported until a run finishes
+  clean; only that clean finish counts as completed. Regression:
+  `tests/test_regression_tla_invariant_masking.py`.
+- **`-continue` prints a trace for every violating state**: a witness most states
+  violate took ~40 s per run under it, under 2 s without. **Fixed** with the above:
+  each violated invariant now costs one run that stops at its first violation.
+- `MaxSaves = 3` in CrashPublish: every witness is already reached at 2.
+
+Not done:
+- F1 for ShimTable, ShimTableRace, KillChildren, FormatGate, MdlSwap, MutantRing,
+  OpGenetic; liveness in `tla_extract.py` (no `WF_` / `PROPERTY` for extracted machines).
+- `-deadlock` is still global in `_run_tlc`; extracted machines were not run without it.
+- F5 (TLC as enumerator for fixed rules) and F8 (Lean proof): no concrete need found.
+
+## 6b. Effect on the fuzzer
+
+The fuzzer itself behaves as before. Nothing under `src/` changed except type
+annotations on three `campaign_log.py` methods, which Python ignores at runtime. The
+`src/` files only point at the models in comments (for example `forkserver.py:153`).
+The work changes what the checks catch and what fails CI:
+
+| Change | What is different now | Effect |
+|---|---|---|
+| Masking fix (`tla_extract.run_spec`) | `tla_extract.py <machine> --check` reports every violated invariant, not only the first per state. An evaluation error hidden behind an earlier violation is no verdict, not a clean run. | A bug in a modelled component (forkserver, persistent subprocess, crash_gdb, stack sampler and the others) cannot hide behind another violation. The `both` backend no longer disagrees with Lean for that reason. |
+| No `-continue` | A clean model still takes one TLC run. Each violated invariant adds one short run instead of a trace per violating state. | `--check` and the TLC tests run faster. The run count is pinned by `test_one_tlc_run_all_invariants`. |
+| F2 reachability witnesses | Each `Guard => Claim` invariant is shown reachable, so it cannot pass only because its guard is never entered. | More confidence in the crash-publish, coverage-retry, shim-table and kill-children models. |
+| F1 liveness, deadlock on | Crash publish must finish its save, and coverage retry must terminate, under fairness. The claim cfgs are also checked with deadlock detection on. | The models now cover "eventually finishes", not only "never does a bad thing". `Exhausted` changes the model only. |
+| F3/F4 assumption checks, state count | Each modelling assumption has a mutant that must break it. CovRetry's state count must equal the replay's 16,380 configs. | CI fails if a change quietly drops an assumption, or if the model and the replay code drift apart. |
+| Masking fix, first catch | Under SIGKILL (`CrashPublishWitness.cfg`), `KnownImpliesReproducer` is violated. A kill mid-rename leaves a half cluster. After the restart the same crash recurs, and `save_crash`'s check (`adapters/filesystem.py:1507`, any `_cluster_files` present means already saved) returns early. That crash's reproducer set stays incomplete for good. It was masked behind `AtomicVisibility` and the others. | Real fuzzer behaviour after a SIGKILL, OOM kill or power loss, not caused by this work. Not fixed: the code makes no claim for the kill case (`Kill = TRUE` is the witness config). A fix would check for a complete set rather than any file, and republish otherwise. Now pinned in `test_kill_witness`. |
+| F6/F7 | Comments on bound choices, and on which `Syscalls.tla` abstractions remove real outcomes. | None (documentation). |
+
 ## 7. Verify before relying on this
 
 - The `=>` counts in F2 come from `grep -cE '^[A-Za-z]+ *==.*=>'`. They miss
@@ -226,9 +277,8 @@ fuzzer already does. The gaps are listed below, ranked.
   `plain_guard` control expects "Error: Deadlock reached"), so KillChildren is the
   exception. I did not check `run_shim_table.sh`, nor how many specs would newly fail
   without the flag.
-- I have not checked how TLC's `-continue` (also passed by `_run_tlc`) interacts with
-  temporal properties; confirm liveness verdicts are reported under it before relying
-  on them.
+- `_run_tlc` no longer passes `-continue`. The liveness tests call TLC through
+  `tests/support/tla_live.py`, also without it.
 - The two `KnownImpliesReproducer` cases named in F2 are inferred from the spec's
   header comment (one signature, two base names, smaller trigger); check them against
   the actual actions before writing the witnesses.

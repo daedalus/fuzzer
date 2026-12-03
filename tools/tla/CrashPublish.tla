@@ -24,6 +24,13 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS N, ShIdx, MaxSaves, Kill
 
+\* Bounds and the case each one reaches:
+\*   N = 2       two artifacts: a set can be half-published
+\*   Bases 2     a new base, or the same-second collision (base = old base)
+\*   Sizes 2     "smaller trigger" needs a smaller size
+\*   MaxSaves 3  every Reach_* witness is already reached at 2; 3 is margin
+\* Assumed: a rollback rename never fails (no RollbackExc). Load-bearing:
+\* tests/test_crash_publish_model.py::test_assumption_rollback_never_fails.
 Idx   == 1..N
 Bases == {1, 2}
 Sizes == {1, 2}
@@ -193,12 +200,25 @@ Restart ==
     /\ pc = "dead" /\ pc' = "idle"
     /\ UNCHANGED <<disk, tmp, bak, tb, ver, k, d, j, rep, prevKnown, sigKnown, minSz, snap, saves, sz>>
 
+\* The MaxSaves bound is spent: idle may stutter (a model bound, not a halt of the code).
+Exhausted == pc = "idle" /\ saves = MaxSaves /\ UNCHANGED vars
+
 Next == \/ \E s \in Sizes, b \in Bases : Save(s, b)
         \/ Stage \/ StageExc \/ RenameA \/ RenameAExc \/ RenameB \/ RenameBExc \/ Chmod
         \/ Rollback \/ RollbackDone \/ Cleanup \/ Continue \/ Drop \/ Evict \/ SetMin
-        \/ Prune \/ Die \/ Restart
+        \/ Prune \/ Die \/ Restart \/ Exhausted
 
 Spec == Init /\ [][Next]_vars
+
+\* Liveness (CrashPublishLive.cfg / CrashPublishLiveWorkOnly.cfg). Fairness per action, so
+\* the pair names the steps SaveEnds rests on: the work, then the exits SetMin / Cleanup.
+WorkFair == /\ WF_vars(Stage) /\ WF_vars(RenameA) /\ WF_vars(RenameB) /\ WF_vars(Chmod)
+            /\ WF_vars(Drop) /\ WF_vars(Evict) /\ WF_vars(Rollback) /\ WF_vars(RollbackDone)
+WorkOnlySpec == Spec /\ WorkFair
+LiveSpec     == WorkOnlySpec /\ WF_vars(SetMin) /\ WF_vars(Cleanup)
+
+\* a started save ends: published (idle) or rolled back (failed). Kill = FALSE only.
+SaveEnds == (pc \notin {"idle", "failed", "dead"}) ~> (pc \in {"idle", "failed"})
 
 TypeOK == /\ disk \in [Slots -> Files] /\ tmp \in [Slots -> Files] /\ bak \in [Slots -> Files]
           /\ sigKnown \in BOOLEAN /\ minSz \in 0..2
@@ -224,5 +244,21 @@ NoLeftovers == Quiet => (tmp = EmptyF /\ bak = EmptyF)
 
 \* a reader never sees a half-published set (holds only where renames are atomic as a group)
 AtomicVisibility == \A x \in Bases : Complete(x) \/ Empty(x)
+
+\* ---- reachability witnesses (CrashPublishReach.cfg) ----
+\* Each must be VIOLATED: the violation proves the guard of an invariant above is entered,
+\* in the case that matters, so that invariant is not passing vacuously.
+\*   FailureLeavesOld        -> Reach_Failed, Reach_FailedOverOld, Reach_RollbackRestores
+\*   KnownImpliesReproducer  -> Reach_KnownQuiet
+\*   OneClusterOnDisk        -> Reach_ReplacedNewBase, Reach_ReplacedSameBase
+\*   QuiescentNoPartial / QuiescentCoherent / NoLeftovers: guard Quiet is Init, so the
+\*   witnesses above (all quiet states) cover them.
+OtherBase(b) == 3 - b
+Reach_Failed           == ~(pc = "failed")
+Reach_FailedOverOld    == ~(pc = "failed" /\ Present(snap))
+Reach_RollbackRestores == ~(pc = "rollback" /\ j >= 1 /\ bak[<<tb, j>>] # NONE)
+Reach_KnownQuiet       == ~(Quiet /\ sigKnown /\ saves >= 1)
+Reach_ReplacedNewBase  == ~(pc = "idle" /\ rep /\ \E i \in Idx : snap[<<OtherBase(tb), i>>] # NONE)
+Reach_ReplacedSameBase == ~(pc = "idle" /\ rep /\ \E i \in Idx : snap[<<tb, i>>] # NONE)
 
 ====

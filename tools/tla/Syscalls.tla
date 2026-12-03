@@ -33,6 +33,13 @@
 (*     name another process.                                               *)
 (*   - A fatal signal (default action) raises the uncatchable "Killed".    *)
 (*   - "Hang" / "Overflow" / "LoopBound" are uncatchable pseudo-exceptions.*)
+(*                                                                         *)
+(* Soundness claim (assumed, not checked): for each mapped call the real   *)
+(* outcomes are a subset of the disjuncts here, so an invariant that holds *)
+(* on an extracted model holds for the code. Two choices break that and    *)
+(* can hide a bug: wait() after kill always reaps (a D-state stall is      *)
+(* never explored), and paths beyond MaxProcs are pruned. The others only  *)
+(* add outcomes.                                                           *)
 EXTENDS Naturals
 
 CONSTANT MaxProcs

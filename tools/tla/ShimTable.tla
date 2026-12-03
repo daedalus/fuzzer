@@ -96,4 +96,16 @@ LiveComplete == \A e \in fired : dropped \/ \E s \in Slots : tab[s].e = e /\ tab
 
 \* A live slot has a positive count (the bump never wraps to zero).
 LiveCounted == \A s \in Slots : (tab[s].e # 0 /\ tab[s].g = gen) => tab[s].c >= 1
+
+\* Reachability witnesses (ShimTableReach.cfg): each must be VIOLATED, proving the guard of
+\* an invariant above is entered in the case that matters (not vacuous).
+\*   NoGhost / LiveCounted -> Reach_Live, Reach_Stale (a slot from an older generation)
+\*   NoDup                 -> Reach_TwoOccupied;  LiveCounted -> Reach_Saturated
+\*   LiveComplete          -> Reach_Dropped;      wipe path   -> Reach_Wrapped
+Reach_Live        == ~(\E s \in Slots : tab[s].e # 0 /\ tab[s].g = gen)
+Reach_Stale       == ~(\E s \in Slots : tab[s].e # 0 /\ tab[s].g # gen)
+Reach_TwoOccupied == ~(\E s1, s2 \in Slots : s1 # s2 /\ tab[s1].e # 0 /\ tab[s2].e # 0)
+Reach_Saturated   == ~(\E s \in Slots : tab[s].c = CMax)
+Reach_Dropped     == ~dropped
+Reach_Wrapped     == ~(gen = 0 /\ execs > 0)
 ====

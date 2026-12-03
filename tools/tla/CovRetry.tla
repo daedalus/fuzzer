@@ -61,6 +61,11 @@ Cut == /\ phase = "rerun" /\ Len(runs) = n
 Next == Rerun \/ Cut \/ (phase = "done" /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 
+\* Liveness (CovRetryLive.cfg / CovRetryLiveWorkOnly.cfg): Terminates rests on Cut being taken.
+WorkOnlySpec == Spec /\ WF_vars(Rerun)
+LiveSpec     == WorkOnlySpec /\ WF_vars(Cut)
+Terminates   == <>(phase = "done")
+
 Complete == Len(runs) = n
 
 \* confirm_runs adopts only ids the original and every rerun hit
@@ -85,5 +90,18 @@ NoBadAccept == phase = "done" => (Judged => (Inter(n) \subseteq cr /\ cr \subset
 EarlyExitSameIds == Complete => Reproduced(ExitK) = Reproduced(n)
 \* A cut that keeps the stable ids is rejected when it hits a flaky id no base run showed.
 NoFalseReject == phase = "done" => ~(cs = Inter(n) /\ ~Judged)
+
+\* Reachability witnesses (CovRetryReach.cfg): each must be VIOLATED, proving the guard of
+\* an invariant above is entered in the case that matters (not vacuous).
+\*   Sound / Monotone / Partition -> Reach_Complete, Reach_FlakyIds
+\*   EarlyExitVerdict / Rejects   -> Reach_EarlyExit
+\*   KeepsStable                  -> Reach_PrimedAndStable
+\*   NoBadAccept                  -> Reach_AcceptWithFlaky, Reach_Reject
+Reach_Complete        == ~Complete
+Reach_FlakyIds        == ~(Complete /\ Variable(n) # {})
+Reach_EarlyExit       == ~(Complete /\ ExitK < n)
+Reach_PrimedAndStable == ~(Complete /\ primed # {} /\ stable \ primed # {})
+Reach_AcceptWithFlaky == ~(phase = "done" /\ Judged /\ Variable(n) # {})
+Reach_Reject          == ~(phase = "done" /\ ~Judged)
 
 ====

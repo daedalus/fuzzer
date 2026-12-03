@@ -130,4 +130,13 @@ Spec == Init /\ [][Next]_vars
 FuzzerSurvives == ~fkilled
 LeakFree == Done => \A p \in spawned : ~alive[p]
 HeldOnlyMidSection == (mdepth > 0) => mpc \in {"add", "rel"} \/ hpc \in {"snap", "rel"}
+
+(* ---- reachability witnesses (KillChildrenReach.cfg): each must be VIOLATED ----
+   LeakFree           -> Reach_Done, Reach_DoneWithChildren
+   Fixed branch       -> Reach_KillPreSetsid: the handler reaches a live pre-setsid child
+   HeldOnlyMidSection -> Reach_SignalMidSection: the signal lands while main holds the lock *)
+Reach_Done             == ~Done
+Reach_DoneWithChildren == ~(Done /\ spawned # {})
+Reach_KillPreSetsid    == ~(hpc = "kill" /\ hgp = "parent")
+Reach_SignalMidSection == ~(mdepth > 0 /\ hpc # "idle")
 =====================================================================

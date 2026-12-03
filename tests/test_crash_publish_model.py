@@ -10,6 +10,7 @@ fault at every write and rename, and checks the model's invariants on disk.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import sys
@@ -22,6 +23,8 @@ import tla_extract  # noqa: E402
 
 from fuzzer_tool.adapters import filesystem  # noqa: E402
 from fuzzer_tool.adapters.filesystem import save_crash  # noqa: E402
+from tests.support import tla_live as live  # noqa: E402
+from tests.support import tla_reach as reach  # noqa: E402
 
 _TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
 _JAR = tla_extract.find_jar()
@@ -54,14 +57,86 @@ def test_claim_holds(tmp_path):
 @needs_tlc
 def test_kill_witness(tmp_path):
     """SIGKILL mid-publish: a reader can see a half set and dot-files survive.
-    AtomicVisibility fails even without a kill (renames are not atomic as a group)."""
+    AtomicVisibility fails even without a kill (renames are not atomic as a group).
+    KnownImpliesReproducer: after the restart the same crash finds the half set,
+    save_crash's on-disk check counts it as saved, and the set stays incomplete
+    (was masked behind the invariants above until run_spec reran)."""
     assert _tlc(tmp_path, "CrashPublishWitness.cfg") == {
         "AtomicVisibility",
+        "KnownImpliesReproducer",
         "NoLeftovers",
         "OneClusterOnDisk",
         "QuiescentCoherent",
         "QuiescentNoPartial",
     }
+
+
+_REACH = reach.cfg_witnesses("CrashPublishReach.cfg")
+
+
+def test_reach_cfg_matches_spec():
+    """Every Reach_* in the spec is checked, and the cfg names nothing else."""
+    assert sorted(_REACH) == sorted(reach.spec_witnesses("CrashPublish"))
+
+
+@needs_tlc
+@pytest.mark.parametrize("witness", _REACH)
+def test_invariant_guard_is_reached(tmp_path, witness):
+    """Under the claim (Kill = FALSE) each guarded invariant is entered in the case that
+    matters: its witness ~(case) is violated."""
+    assert reach.violated(tmp_path, "CrashPublish", "CrashPublishReach.cfg", witness, _JAR) == {
+        witness
+    }
+
+
+@needs_tlc
+def test_unreached_witness_is_not_reported(tmp_path):
+    """Adversarial: a case no state enters (a negative save count) yields no violation,
+    so the test above cannot pass for a witness whose case is never reached."""
+    body = (_TLA / "CrashPublish.tla").read_text().rsplit("====", 1)[0]
+    (tmp_path / "CrashPublish.tla").write_text(body + "Reach_Never == ~(saves < 0)\n====\n")
+    (tmp_path / "One.cfg").write_text(
+        re.sub(
+            r"^INVARIANT .*$",
+            "INVARIANT Reach_Never",
+            (_TLA / "CrashPublishReach.cfg").read_text(),
+            flags=re.M,
+        )
+    )
+    res = tla_extract.run_spec(tmp_path, "CrashPublish", _JAR, cfg="One.cfg", workers=4)
+    assert res.completed, res.violations
+    assert set(res.violations) == set()
+
+
+# ── liveness: every started save ends ──────────────────────────────
+
+
+@needs_tlc
+def test_save_ends_under_fairness(tmp_path):
+    assert live.check(tmp_path, "CrashPublish", "CrashPublishLive.cfg", _JAR) is live.Verdict.HOLDS
+
+
+@needs_tlc
+def test_save_ends_needs_exit_fairness(tmp_path):
+    """Falsification: fair on the working steps only, a save can stall before SetMin /
+    Cleanup. SaveEnds rests on those exit steps being taken."""
+    assert (
+        live.check(tmp_path, "CrashPublish", "CrashPublishLiveWorkOnly.cfg", _JAR)
+        is live.Verdict.VIOLATED
+    )
+
+
+@needs_tlc
+def test_save_ends_catches_livelock(tmp_path):
+    """Adversarial: an eviction that never unlinks loops forever even under full fairness."""
+    text = (_TLA / "CrashPublish.tla").read_text()
+    old = "THEN \\E s \\in E : (disk' = [disk EXCEPT ![s] = NONE])"
+    assert text.count(old) == 1, old
+    mutant = text.replace(old, "THEN \\E s \\in E : (disk' = disk)")
+    assert (
+        live.check(tmp_path, "CrashPublish", "CrashPublishLive.cfg", _JAR, mutant)
+        is live.Verdict.VIOLATED
+    )
 
 
 _MUTANTS = [
@@ -87,6 +162,33 @@ def test_flag_mutant_fails_its_invariant(tmp_path, flag, invariant):
     old = f"{flag:<18}== TRUE"
     assert text.count(old) == 1, old
     assert invariant in _tlc(tmp_path, "CrashPublish.cfg", text.replace(old, f"{flag:<18}== FALSE"))
+
+
+# ── assumptions: each one is load-bearing ──────────────────────────
+
+_ROLLBACK_EXC = """RollbackExc ==
+    /\\ pc = "rollback" /\\ j >= 1
+    /\\ pc' = "cleanup"
+    /\\ UNCHANGED <<disk, tmp, bak, tb, ver, k, d, j, rep, prevKnown, sigKnown, minSz, snap, saves, sz>>
+
+"""
+
+
+@needs_tlc
+def test_assumption_rollback_never_fails(tmp_path):
+    """Falsification: the model (and _Faults in the replay) assume a rollback rename
+    cannot fail. Let it fail midway and FailureLeavesOld breaks: the assumption is
+    load-bearing, so the code's guarantee holds only while rollback renames succeed."""
+    text = (_TLA / "CrashPublish.tla").read_text()
+    anchor, step = "Exhausted ==", "\\/ Rollback \\/ RollbackDone"
+    assert text.count(anchor) == 1 and text.count(step) == 1
+    mutant = text.replace(anchor, _ROLLBACK_EXC + anchor).replace(
+        step, "\\/ Rollback \\/ RollbackExc \\/ RollbackDone"
+    )
+    got = reach.violated(
+        tmp_path, "CrashPublish", "CrashPublish.cfg", "FailureLeavesOld", _JAR, mutant
+    )
+    assert got == {"FailureLeavesOld"}
 
 
 # ── real code, same invariants ──────────────────────────────────────
