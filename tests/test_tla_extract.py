@@ -488,13 +488,18 @@ def _count_tlc(monkeypatch) -> list[int]:
 
 @needs_tlc
 def test_one_tlc_run_all_invariants(tmp_path, monkeypatch):
-    """Every invariant's verdict comes from a single TLC run, shortest trace first."""
+    """A clean model costs one TLC run; each violated invariant adds one, shortest trace."""
     calls = _count_tlc(monkeypatch)
-    model = tla_extract.Model("Multi", _MULTI, ["Small", "Tiny", "Bounded"])
-    res = tla_extract.check(model, tmp_path, _JAR, tla_extract.Bounds())
-
+    clean = tla_extract.Model("Multi", _MULTI, ["Bounded"])
+    assert tla_extract.check(clean, tmp_path / "clean", _JAR, tla_extract.Bounds()).completed
     assert calls[0] == 1
-    assert res.completed and res.states == 4  # x = 0..3: -continue explores past violations
+
+    calls[0] = 0
+    model = tla_extract.Model("Multi", _MULTI, ["Small", "Tiny", "Bounded"])
+    res = tla_extract.check(model, tmp_path / "bad", _JAR, tla_extract.Bounds())
+
+    assert calls[0] == 3  # stop at Small or Tiny, then the other, then a clean finish
+    assert res.completed and res.states == 4  # x = 0..3: the final run explores everything
     assert set(res.violations) == {"Small", "Tiny"}
     assert "x |-> 1" in res.violations["Tiny"] and "x |-> 2" not in res.violations["Tiny"]
 

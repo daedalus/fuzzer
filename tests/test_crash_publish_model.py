@@ -57,9 +57,13 @@ def test_claim_holds(tmp_path):
 @needs_tlc
 def test_kill_witness(tmp_path):
     """SIGKILL mid-publish: a reader can see a half set and dot-files survive.
-    AtomicVisibility fails even without a kill (renames are not atomic as a group)."""
+    AtomicVisibility fails even without a kill (renames are not atomic as a group).
+    KnownImpliesReproducer: after the restart the same crash finds the half set,
+    save_crash's on-disk check counts it as saved, and the set stays incomplete
+    (was masked behind the invariants above until run_spec reran)."""
     assert _tlc(tmp_path, "CrashPublishWitness.cfg") == {
         "AtomicVisibility",
+        "KnownImpliesReproducer",
         "NoLeftovers",
         "OneClusterOnDisk",
         "QuiescentCoherent",

@@ -244,6 +244,23 @@ Not done:
 - `-deadlock` is still global in `_run_tlc`; extracted machines were not run without it.
 - F5 (TLC as enumerator for fixed rules) and F8 (Lean proof): no concrete need found.
 
+## 6b. Effect on the fuzzer
+
+The fuzzer itself behaves as before. Nothing under `src/` changed except type
+annotations on three `campaign_log.py` methods, which Python ignores at runtime. The
+`src/` files only point at the models in comments (for example `forkserver.py:153`).
+The work changes what the checks catch and what fails CI:
+
+| Change | What is different now | Effect |
+|---|---|---|
+| Masking fix (`tla_extract.run_spec`) | `tla_extract.py <machine> --check` reports every violated invariant, not only the first per state. An evaluation error hidden behind an earlier violation is no verdict, not a clean run. | A bug in a modelled component (forkserver, persistent subprocess, crash_gdb, stack sampler and the others) cannot hide behind another violation. The `both` backend no longer disagrees with Lean for that reason. |
+| No `-continue` | A clean model still takes one TLC run. Each violated invariant adds one short run instead of a trace per violating state. | `--check` and the TLC tests run faster. The run count is pinned by `test_one_tlc_run_all_invariants`. |
+| F2 reachability witnesses | Each `Guard => Claim` invariant is shown reachable, so it cannot pass only because its guard is never entered. | More confidence in the crash-publish, coverage-retry, shim-table and kill-children models. |
+| F1 liveness, deadlock on | Crash publish must finish its save, and coverage retry must terminate, under fairness. The claim cfgs are also checked with deadlock detection on. | The models now cover "eventually finishes", not only "never does a bad thing". `Exhausted` changes the model only. |
+| F3/F4 assumption checks, state count | Each modelling assumption has a mutant that must break it. CovRetry's state count must equal the replay's 16,380 configs. | CI fails if a change quietly drops an assumption, or if the model and the replay code drift apart. |
+| Masking fix, first catch | Under SIGKILL (`CrashPublishWitness.cfg`), `KnownImpliesReproducer` is violated. A kill mid-rename leaves a half cluster. After the restart the same crash recurs, and `save_crash`'s check (`adapters/filesystem.py:1507`, any `_cluster_files` present means already saved) returns early. That crash's reproducer set stays incomplete for good. It was masked behind `AtomicVisibility` and the others. | Real fuzzer behaviour after a SIGKILL, OOM kill or power loss, not caused by this work. Not fixed: the code makes no claim for the kill case (`Kill = TRUE` is the witness config). A fix would check for a complete set rather than any file, and republish otherwise. Now pinned in `test_kill_witness`. |
+| F6/F7 | Comments on bound choices, and on which `Syscalls.tla` abstractions remove real outcomes. | None (documentation). |
+
 ## 7. Verify before relying on this
 
 - The `=>` counts in F2 come from `grep -cE '^[A-Za-z]+ *==.*=>'`. They miss
