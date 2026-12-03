@@ -199,7 +199,6 @@ typedef struct {
     AVCodecContext *ctx;
     int              codec_id;
     DecodeApi        api;          /* bound at open from codec->type */
-    int              inited;
 } DecoderSlot;
 
 /* Map a decoder to the API libavcodec accepts for it.
@@ -306,7 +305,6 @@ static void fuzz_free_decoder(DecoderSlot *slot) {
     AVCodecContext *ctx = slot->ctx;
     slot->ctx      = NULL;
     slot->codec_id = 0;
-    slot->inited   = 0;
     avcodec_free_context(&ctx);
 }
 
@@ -717,7 +715,6 @@ static struct {
     long long t_cleanup_ns;
     int avio_alloc;
     int decoder_opens;
-    int decoder_reuses;
 } fuzz_phase_stats;
 
 /* ── Core fuzz function ──────────────────────────────────────────── */
@@ -791,8 +788,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
     unsigned stream_frames[FUZZ_MAX_DECODERS] = {0};   /* IJON progress */
     uint32_t stream_log = 0;                           /* IJON stream log */
 
-    /* Per-stream decoder contexts — reuse existing open decoders when
-     * the codec ID matches the new stream, otherwise reset. */
+    /* Per-stream decoder contexts, opened fresh every call. */
     for (unsigned i = 0; i < nb_streams; i++) {
         const AVCodecParameters *par = fmt_ctx->streams[i]->codecpar;
         /* Audio, video and subtitles are all decoded -- but not through the
@@ -829,26 +825,22 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
         const AVCodec *codec = avcodec_find_decoder(par->codec_id);
         if (!codec) { continue; }
 
+        /* Every slot is empty here: decoders are freed at entry and exit of
+         * each call, so there is nothing to reuse (TLA+ SlotEmptyAtOpen).
+         * A non-NULL ctx means the decoder opened. */
         DecoderSlot *slot = &g_decs[i];
-        if (!slot->inited || slot->codec_id != par->codec_id) {
-            if (slot->ctx) fuzz_free_decoder(slot);
-            slot->ctx = avcodec_alloc_context3(codec);
-            if (!slot->ctx) continue;
-            avcodec_parameters_to_context(slot->ctx, par);
-            slot->ctx->max_pixels = FUZZ_MAX_FRAME_PIXELS;
-            ret = avcodec_open2(slot->ctx, codec, NULL);
-            if (ret < 0) {
-                fuzz_free_decoder(slot);
-                continue;
-            }
-            slot->codec_id   = par->codec_id;
-            slot->api        = fuzz_decode_api(slot->ctx->codec);
-            slot->inited     = 1;
-            fuzz_phase_stats.decoder_opens++;
-        } else {
-            avcodec_parameters_to_context(slot->ctx, par);
-            fuzz_phase_stats.decoder_reuses++;
+        slot->ctx = avcodec_alloc_context3(codec);
+        if (!slot->ctx) continue;
+        avcodec_parameters_to_context(slot->ctx, par);
+        slot->ctx->max_pixels = FUZZ_MAX_FRAME_PIXELS;
+        ret = avcodec_open2(slot->ctx, codec, NULL);
+        if (ret < 0) {
+            fuzz_free_decoder(slot);
+            continue;
         }
+        slot->codec_id = par->codec_id;
+        slot->api      = fuzz_decode_api(slot->ctx->codec);
+        fuzz_phase_stats.decoder_opens++;
         __afl_map_edge(0x1100 + (i & 0xFF));
     }
 
@@ -862,7 +854,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
         int si = g_pkt->stream_index;
         FUZZ_IJON_STREAM(&stream_log, si);
         int valid = si >= 0 && (int)si < (int)nb_streams;
-        DecodeApi api = valid && g_decs[si].inited && g_decs[si].ctx
+        DecodeApi api = valid && g_decs[si].ctx
                       ? g_decs[si].api : DECODE_API_NONE;
         if (api != DECODE_API_NONE) {
             if (api == DECODE_API_SUBTITLE) {
@@ -1042,10 +1034,9 @@ void fuzz_write_profile(void) {
                     fuzz_phase_stats.t_cleanup_ns,
                     fuzz_phase_stats.t_cleanup_ns / fuzz_phase_stats.calls);
         }
-        fprintf(f, "allocations,%d,%d,%d\n",
+        fprintf(f, "allocations,%d,%d\n",
                 fuzz_phase_stats.avio_alloc,
-                fuzz_phase_stats.decoder_opens,
-                fuzz_phase_stats.decoder_reuses);
+                fuzz_phase_stats.decoder_opens);
         fclose(f);
     }
 }
@@ -1067,8 +1058,7 @@ void fuzz_print_phase_stats(void) {
                fuzz_phase_stats.t_cleanup_ns / 1e6,
                fuzz_phase_stats.t_cleanup_ns / (double)fuzz_phase_stats.calls / 1e6);
     }
-    printf("  avio_alloc: %d, decoder_opens: %d, decoder_reuses: %d\n",
+    printf("  avio_alloc: %d, decoder_opens: %d\n",
            fuzz_phase_stats.avio_alloc,
-           fuzz_phase_stats.decoder_opens,
-           fuzz_phase_stats.decoder_reuses);
+           fuzz_phase_stats.decoder_opens);
 }

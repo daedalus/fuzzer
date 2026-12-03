@@ -66,12 +66,12 @@ def test_regression_ffmpeg_read_model_holds(tmp_path, monkeypatch):
             "        self._wd_on = True",
             "NoArmedIdle",
         ),
-        # Without the entry cleanup a jumped call's decoder is reused.
+        # Without the entry cleanup a jumped call's decoder is overwritten.
         (
             "no_entry_cleanup",
             "        self._pkt_unref()\n        self._cleanup_decoders()\n        self._step()\n\n",
             "        self._pkt_unref()\n        self._step()\n\n",
-            "NoDecoderReuse",
+            "SlotEmptyAtOpen",
         ),
         # Free before clear: a jump in between frees g_io_state again next call.
         (

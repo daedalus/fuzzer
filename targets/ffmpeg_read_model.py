@@ -66,7 +66,7 @@ _B = tla.Kind.BOOL
         "_opening": _B,  # ghost: inside avformat_open_input (context half built)
         "_closing": _B,  # ghost: g_fmt_ctx cleared, avformat_close_input not yet done
         "_leak": _B,  # ghost: a jump dropped a built fmt_ctx no global owns (plain heap)
-        "_reused": _B,  # ghost: the stream loop found its slot already open
+        "_overwrite": _B,  # ghost: the stream loop found its slot already open
     },
     invariants={
         "NoDoubleFree": "not self._dfree",
@@ -83,8 +83,8 @@ _B = tla.Kind.BOOL
         "NoArmedIdle": "self._dead or not self._wd_armed",
         # A jump must not strand the demuxer context (unbounded over a campaign).
         "NoFmtLeak": "not self._leak",
-        # Holds = the decoder-reuse `else` branch in fuzz_ffmpeg is dead code.
-        "NoDecoderReuse": "not self._reused",
+        # The stream loop allocates into the slot unchecked: an open slot would leak.
+        "SlotEmptyAtOpen": "not self._overwrite",
     },
     init=tla.Init.ASSUMED,
 )
@@ -279,8 +279,7 @@ class FfmpegRead:
     def _open_decoder(self):
         """Per-stream decoder setup: alloc, open2, free on failure."""
         if self._dec_ptr:
-            self._reused = True  # `slot->inited && same codec_id`: reuse branch
-            return
+            self._overwrite = True  # slot->ctx = avcodec_alloc_context3(...) over a live decoder
         if not self._ok():
             return
         self._dec_ptr = True
