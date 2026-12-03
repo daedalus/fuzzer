@@ -8,6 +8,7 @@ scanning. The rate and a ``flaky`` flag are now written once replays finish.
 from __future__ import annotations
 
 import json
+import stat
 
 from fuzzer_tool.adapters.filesystem import load_crash_sidecars
 from fuzzer_tool.core.sarif import build_sarif
@@ -100,7 +101,11 @@ def test_corrupt_sidecar_left_alone(tmp_path, monkeypatch) -> None:
     # Adversarial: unreadable JSON is not overwritten.
     f = _saved(tmp_path, monkeypatch)
     (side,) = f.crashes_dir.glob("*.json")
+    # Sidecars are saved 0o444; only root writes through that (CI runs as a user).
+    mode = side.stat().st_mode
+    side.chmod(mode | stat.S_IWUSR)
     side.write_text("{broken")
+    side.chmod(mode)
     _replay(f, [_CRASH], 1)
 
     assert side.read_text() == "{broken"

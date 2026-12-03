@@ -102,6 +102,7 @@ def _all_operator_schedulers():
     kl_swucb = S.KL_SWUCBScheduler()
     cucb = S.CUCBScheduler()
     round_robin = S.RoundRobinScheduler()
+    uniform = S.UniformScheduler()
     exp4 = S.Exp4Scheduler()
     gradient = S.GradientBanditScheduler()
     reactive = S.ReactiveGradientScheduler()
@@ -195,6 +196,7 @@ def _all_operator_schedulers():
             round_robin.select_op,
             round_robin.record,
         ),
+        ("UniformScheduler", uniform, uniform.select_op, uniform.record),
         ("Exp4Scheduler", exp4, exp4.select_op, exp4.record),
         ("GradientBanditScheduler", gradient, gradient.select_op, gradient.record),
         ("ReactiveGradientScheduler", reactive, reactive.select_op, reactive.record),
@@ -314,6 +316,8 @@ class TestAllSchedulersReachAllOperators:
             # seed schedulers above (not a canary itself, unlike its
             # sibling immediately above).
             "SeedRoundRobinScheduler",
+            # Picks seeds, same reason as SeedRoundRobinScheduler.
+            "SeedUniformScheduler",
             # Picks seeds by byte similarity, not operators.
             "SeedDiverseScheduler",
             # Excluded for CanaryScheduler's reason, not by oversight. TopK

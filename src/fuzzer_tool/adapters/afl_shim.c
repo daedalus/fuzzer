@@ -8085,7 +8085,8 @@ __AFL_GCC_NO_COV static void *__afl_ph_libc(size_t n, size_t align) {
 
 /* Raise SIGABRT from the allocator itself: the abort() macro below is a no-op. */
 __AFL_GCC_NO_COV static void __afl_ph_die(const char *msg) {
-    write(STDERR_FILENO, msg, strlen(msg));
+    ssize_t w = write(STDERR_FILENO, msg, strlen(msg));
+    (void)w;
     raise(SIGABRT);
     syscall(SYS_exit_group, __AFL_PH_ABORT_RC);
 }
@@ -8796,6 +8797,11 @@ __AFL_GCC_NO_COV static int __afl_guard_run(int (*entry)(const uint8_t *, size_t
         __afl_guard_timed = timed || prev_timed;
         __afl_guard_jmp = &jb;
         int rc = entry(data, size);
+        /* A worker's exit/abort whose signal had not landed yet: the owner
+         * joined after the worker detached (EINVAL) and returned. Take it
+         * as the handler would; after the swap a late signal finds 0. */
+        int pend = __atomic_exchange_n(&__afl_exit_pending, 0, __ATOMIC_SEQ_CST);
+        if (pend) siglongjmp(jb, pend);
         __afl_guard_jmp = prev;
         __afl_guard_timed = prev_timed;
         __afl_tick_slow();   /* returned while a libc deferral sped the tick */
@@ -9065,7 +9071,8 @@ __AFL_GCC_NO_COV static void __afl_abort_to_guard(void) {
  *   no guard            -> marker + return (raise with --abort-is-crash) */
 __AFL_GCC_NO_COV __attribute__((unused)) static void __afl_shim_abort(void) {
     static const char msg[] = "[shim] abort() intercepted\n";
-    write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    ssize_t w = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    (void)w;
     if (__afl_abort_guarded()) __afl_abort_to_guard();
     __afl_worker_jump(SIGABRT);   /* returns only when no guard runs */
 

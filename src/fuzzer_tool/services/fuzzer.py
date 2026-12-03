@@ -5042,7 +5042,7 @@ class Fuzzer:
         if op_uniform:
             from fuzzer_tool.core.schedulers.op_uniform import UniformScheduler
 
-            self._uniform = UniformScheduler()
+            self._uniform = UniformScheduler(rng=self._rng)
             log.info("Uniform operator scheduling enabled")
 
         # Canary: deliberately worst-in-class operator scheduler. Fed the

@@ -159,6 +159,7 @@ C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
     "__afl_guard_escape": ({(_C, "siglongjmp")}, False),
     "__afl_exit_handler": ({(_C, "siglongjmp")}, False),
     "__afl_crash_handler": ({(_C, "siglongjmp")}, False),
+    "__afl_guard_run": ({(_C, "siglongjmp")}, False),  # late worker exit
 }
 
 

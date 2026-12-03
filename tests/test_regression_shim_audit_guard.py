@@ -122,6 +122,7 @@ void *ph_malloc(size_t n) { return malloc(n); }
 _HOST = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -130,19 +131,27 @@ _HOST = r"""
 #include <sys/mman.h>
 #include <unistd.h>
 #define PAGE 4096
+#define IS_MMAPPED 0x2 /* glibc chunk flag */
 typedef int (*entry_t)(const uint8_t *, size_t);
 typedef int (*guard_t)(entry_t, const uint8_t *, size_t, uint64_t);
 static void *idle(void *a) { (void)a; for (;;) sleep(100); return 0; }
 
 /* glibc's layout of a page-aligned mmapped chunk: one page in front,
- * prev_size = offset to the mapping, size | IS_MMAPPED. */
+ * prev_size = offset to the mapping, size | IS_MMAPPED. The size field
+ * changed between 2.39 (n + 16) and 2.43 (n), so the header is copied
+ * off a real chunk of the same size. volatile: clang >= 21 deletes a
+ * memalign/free pair whose pointer never escapes, leaving garbage. */
 static void *fake_chunk(void *at, size_t n) {
+    size_t real[2];
+    char *volatile p = memalign(PAGE, n);
+    memcpy(real, (char *)p - 16, sizeof real);
+    free(p);
+    if (!(real[1] & IS_MMAPPED)) return 0; /* heap probe: header is useless */
+
     char *b = mmap((char *)at - PAGE, PAGE + n, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (b == MAP_FAILED || b != (char *)at - PAGE) return 0;
-    size_t *hdr = (size_t *)((char *)at - 16);
-    hdr[0] = PAGE - 16;
-    hdr[1] = (n + 16) | 2;
+    memcpy((char *)at - 16, real, sizeof real);
     return at;
 }
 

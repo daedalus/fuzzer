@@ -9,12 +9,12 @@ import itertools
 import math
 import os
 import re
-import secrets
 import shlex
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from enum import Enum
 from pathlib import Path
@@ -46,6 +46,7 @@ from fuzzer_tool.core.edge_clusters import CLUSTER_JACCARD
 from fuzzer_tool.core.edge_density import edges_per_bit
 from fuzzer_tool.core.field_spec import parse_regions
 from fuzzer_tool.core.gravity import SpliceDonor
+from fuzzer_tool.core.hashing import xxh64
 from fuzzer_tool.core.mutations import load_dictionary
 from fuzzer_tool.core.nb_gate import DEFAULT_EPS, DEFAULT_LIFT, GateMode
 from fuzzer_tool.core.negative_bloom import NEG_BLOOM_BATCH, NegativeBloomError
@@ -118,6 +119,11 @@ def _enable_timestamp_print() -> None:
         root.addHandler(handler)
 
 
+# Fresh-seed width (63 bits) and per-process call counter for resolve_seed.
+_SEED_MASK = (1 << 63) - 1
+_SEED_TICK = itertools.count()
+
+
 def resolve_seed(seed: int | None) -> int:
     """Return *seed*, or a fresh random 63-bit seed when the user gave none.
 
@@ -125,9 +131,14 @@ def resolve_seed(seed: int | None) -> int:
     the diversity between campaigns has to be chosen here: a fixed default
     made every unseeded run replay the same mutation stream. The chosen
     value is printed in the startup banner (``[*] Seed: N``); ``-s N``
-    replays it.
+    replays it. Clock, pid and a call counter are hashed (XXH64) rather
+    than read from OS entropy, which ``src/`` must never touch.
     """
-    return secrets.randbits(63) if seed is None else seed
+    if seed is not None:
+        return seed
+
+    stamp = f"{time.time_ns()}:{os.getpid()}:{next(_SEED_TICK)}".encode()
+    return xxh64(stamp) & _SEED_MASK
 
 
 def _mail_config_from_args(args):
@@ -1199,9 +1210,11 @@ def cmd_fuzz(args):
         exp4=getattr(args, "exp4", False),
         invasion=getattr(args, "invasion", False),
         round_robin=getattr(args, "round_robin", False),
+        op_uniform=getattr(args, "op_uniform", False),
         canary_scheduler=getattr(args, "canary_scheduler", False),
         seed_canary_scheduler=getattr(args, "seed_canary_scheduler", False),
         seed_round_robin_scheduler=getattr(args, "seed_round_robin_scheduler", False),
+        seed_uniform_scheduler=getattr(args, "seed_uniform_scheduler", False),
         seed_diverse_scheduler=getattr(args, "seed_diverse_scheduler", False),
         seed_drr_scheduler=getattr(args, "seed_drr_scheduler", False),
         seed_mlfq_scheduler=getattr(args, "seed_mlfq_scheduler", False),

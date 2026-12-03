@@ -76,6 +76,18 @@ class TestLedgerSession:
     def test_ledger_lives_under_home_fuzzing(self, home: Path) -> None:
         assert ledger_dir(TARGET) == home / "fuzzing" / "true" / "ledger"
 
+    def test_regression_symlinked_target_keeps_corpus_name(self, home: Path) -> None:
+        """Ubuntu 26.04: /bin/true -> gnutrue put the ledger beside no corpus.
+
+        _get_dirs names the corpus dir after the path as given, not its target.
+        """
+        real = home / "real_bin"
+        real.write_bytes(b"")
+        link = home / "linked_bin"
+        link.symlink_to(real)
+
+        assert ledger_dir(str(link)) == home / "fuzzing" / link.name / "ledger"
+
     def test_build_key_stable_and_unknown_for_missing(self, tmp_path: Path) -> None:
         assert build_key(TARGET) == build_key(TARGET)
         assert build_key(str(tmp_path / "missing")) == "unknown"

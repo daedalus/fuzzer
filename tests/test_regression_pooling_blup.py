@@ -169,4 +169,7 @@ def test_pooled_select_draws_each_seeds_pooled_params():
 
     expect = [bsq._get_pooled_params(s) for s in ids]
     assert expect[2] == (1.0, 1.0)
-    assert rng.params == pytest.approx(expect)
+    # Flat: pytest >= 9.2 approx rejects nested tuples.
+    assert [v for pair in rng.params for v in pair] == pytest.approx(
+        [v for pair in expect for v in pair]
+    )
