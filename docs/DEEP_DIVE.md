@@ -2099,7 +2099,7 @@ never run and the campaign reports only wrapper edges. Measured on the existing 
 61 SHM edges before the fix/build wiring, 12,288 after. The `.so` targets land directly
 in `$FUZZ_BUILD_ROOT` like the other targets; meson build trees stay in
 `$FUZZ_BUILD_ROOT/gstreamer-<ver>-{noasan,asan}`. Tests:
-`tests/test_regression_gstreamer_{build,caps}.py`. After the data (4 KiB pushes) the target pushes `FUZZ_GST_DRAIN` (3) empty buffers before EOS: push-mode demuxers advance one state per chain call (avidemux START → HEADER → MOVI), so an input under one chunk got one call and never parsed its header. Replay, old → new edges: base.avi 3,831 → 5,986, base.mp4 4,497 → 6,211, base.mkv 5,007 → 6,824, grown AVI 2,746 → 5,336; flv/webm/wav +2-4%; none lower. Cost: mp4 0.393 → 0.409 ms/exec (the extra parsing), wav unchanged. Test: `tests/test_regression_gstreamer_drain.py`. Drain pushes make subparse log CRITICALs (`gst_adapter_map: assertion 'size > 0'`); harmless, except that a guard `siglongjmp` out of `g_logv` leaks GLib's per-thread log depth, and every later `g_log` is then "recursed" and aborts. Quiet mode sets `g_test_log_set_fatal_handler` to keep CRITICAL/WARNING non-fatal (ERROR still aborts); recursed messages would go to GLib's stderr fallback (`GStreamer-CRITICAL (recursed) **: ...`) for the rest of the run, so `targets/glib_log_depth.h` finds the depth's pthread key at init (1 inside a probe handler, NULL outside; unique or none) and clears it before each exec. Tests: `tests/test_regression_gstreamer_log_{depth,recursed}.py`.
+`tests/test_regression_gstreamer_{build,caps}.py`. After the data (4 KiB pushes) the target pushes `FUZZ_GST_DRAIN` (3) empty buffers before EOS: push-mode demuxers advance one state per chain call (avidemux START → HEADER → MOVI), so an input under one chunk got one call and never parsed its header. Replay, old → new edges: base.avi 3,831 → 5,986, base.mp4 4,497 → 6,211, base.mkv 5,007 → 6,824, grown AVI 2,746 → 5,336; flv/webm/wav +2-4%; none lower. Cost: mp4 0.393 → 0.409 ms/exec (the extra parsing), wav unchanged. Test: `tests/test_regression_gstreamer_drain.py`. Drain pushes make subparse log CRITICALs (`gst_adapter_map: assertion 'size > 0'`); harmless, except that a guard `siglongjmp` out of `g_logv` leaks GLib's per-thread log depth, and every later `g_log` is then "recursed" and aborts. Quiet mode sets `g_test_log_set_fatal_handler` to keep CRITICAL/WARNING non-fatal (ERROR still aborts); recursed messages would go to GLib's stderr fallback (`GStreamer-CRITICAL (recursed) **: ...`) for the rest of the run, so `targets/glib_log_depth.h` finds the depth's pthread key at init (1 inside a probe handler, NULL outside; unique or none) and clears it before each exec. Tests: `tests/test_regression_gstreamer_log_{depth,recursed}.py`. `g_assert` failures bypass log handlers (`**\nERROR:...` via `g_printerr`, `Bail out! ERROR:...` via `g_print`); quiet mode drops both via `targets/glib_quiet_print.h`. The abort still reports as SIGABRT. Test: `tests/test_regression_gstreamer_assert_spam.py`.
 
 *Reachability (2026-11-27).* Each demuxer src pad feeds the best-ranked parser or decoder whose
 sink caps intersect the pad's (`GST_ELEMENT_FACTORY_TYPE_PARSER | _DECODER`, list built once at
@@ -3191,6 +3191,21 @@ print(_clean_env(os.environ).get('LD_PRELOAD', '(stripped)'))
 ```
 
 If this prints `(stripped)`, the environment is clean.
+
+### Crash count vs files (`--log FILE`)
+
+The status line's `crashes: N(Ksigs)` counts every crashing exec and the in-memory signatures; files exist per saved signature only. With `-d` and no `--crashes`, crashes go to `~/fuzzing/<target basename>/crashes`, not `<corpus>/crashes`. `--log FILE` (append) records what a post-mortem needs (`adapters/campaign_log.py`):
+
+```
+start  invocation; corpus / crashes / state paths
+crash  novel|known|dup-input|blocked  sig=...  counted=...  file=...
+ERROR  save_crash failed sig=...  + traceback
+core   <crash> -> <crash>.core [OVERWRITES]
+WARNING+ from every fuzzer_tool logger
+exit   saved|MISSING <sig> xN;  "K of N signatures have no files"
+```
+
+Off by default: the `fuzzer_tool.campaign` logger has no handler, so per-crash calls cost one `isEnabledFor` miss.
 
 ## Findings
 

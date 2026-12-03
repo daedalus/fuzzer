@@ -82,6 +82,8 @@ void g_log_set_default_handler(GLogFunc f, gpointer d) { (void)f; (void)d; }
 void g_log_set_handler(const gchar *a, GLogLevelFlags b, GLogFunc f, gpointer d)
 { (void)a; (void)b; (void)f; (void)d; }
 void g_test_log_set_fatal_handler(GTestLogFatalFunc f, gpointer d) { (void)f; (void)d; }
+GPrintFunc g_set_print_handler(GPrintFunc f) { return f; }
+GPrintFunc g_set_printerr_handler(GPrintFunc f) { return f; }
 void g_log(const gchar *a, GLogLevelFlags b, const gchar *c, ...) { (void)a; (void)b; (void)c; }
 void gst_init(int *a, char ***b) { (void)a; (void)b; }
 static GstCaps *new_caps(const char *name) {

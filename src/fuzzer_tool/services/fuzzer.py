@@ -7490,6 +7490,7 @@ class Fuzzer:
         the child and (when ``RLIMIT_CORE`` was enabled via ``enable_core_dumps()``)
         produces a core dump that we capture and store beside the crash file.
         """
+        from fuzzer_tool.adapters.campaign_log import note_core
         from fuzzer_tool.adapters.coredump import run_direct_no_guard, run_exec_no_guard
         from fuzzer_tool.core.elf import is_so_path
 
@@ -7522,6 +7523,7 @@ class Fuzzer:
         # crash_file is a base name string (e.g. "crash_12345_sig_signal11")
         # Save core next to the crash file (same stem, append .core)
         core_file = crashes_dir / f"{crash_file}.core"
+        note_core(crash_file, core_file)
         try:
             shutil.copy2(core_path, core_file)
             self.coredump_count += 1
