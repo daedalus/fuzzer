@@ -18,7 +18,6 @@ signal handlers, which must not leak into pytest.
 from __future__ import annotations
 
 import os
-import select
 import signal
 import struct
 import subprocess
@@ -26,6 +25,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+from fuzzer_tool.adapters.fd_wait import wait_readable
 from fuzzer_tool.adapters.shm import DistanceTableShm, ShmCoverage
 from tests.conftest import requires_clang
 
@@ -184,8 +184,7 @@ class _Forkserver:
         assert len(self._read4()) == 4, "no forkserver hello"
 
     def _read4(self) -> bytes:
-        ready, _, _ = select.select([self._st_r], [], [], STATUS_TIMEOUT_S)
-        if not ready:
+        if not wait_readable(self._st_r, int(STATUS_TIMEOUT_S * 1000)):
             return b""
         return os.read(self._st_r, 4)
 

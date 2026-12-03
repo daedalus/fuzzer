@@ -6,10 +6,13 @@ goes through core.z3_budget: each query is capped at QUERY_MAX_MS, and
 inside a fuzz round all queries share ROUND_BUDGET_MS.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 from fuzzer_tool.core import z3_budget
 from fuzzer_tool.core.path_constraints import BranchRecord, PathConstraintSolver
+from fuzzer_tool.core.run_mode import RunMode
 from fuzzer_tool.core.z3_budget import QUERY_MAX_MS, ROUND_BUDGET_MS, Z3Budget
 
 z3 = pytest.importorskip("z3")
@@ -190,6 +193,10 @@ class TestWiring:
         assert len(calls) == 2
 
 
+# Fuzzer stub for FuzzRound.run: full pipeline, so run() dispatches to _steps.
+_FULL_RUN = SimpleNamespace(_run_mode=RunMode.FULL)
+
+
 class TestRoundScope:
     def test_regression_fuzz_round_opens_and_closes(self, fresh_budget):
         from types import SimpleNamespace
@@ -197,7 +204,9 @@ class TestRoundScope:
         from fuzzer_tool.services.fuzz_round import FuzzRound
 
         seen = []
-        stub = SimpleNamespace(_steps=lambda: seen.append(fresh_budget._remaining_ms) or True)
+        stub = SimpleNamespace(
+            _f=_FULL_RUN, _steps=lambda: seen.append(fresh_budget._remaining_ms) or True
+        )
         assert FuzzRound.run(stub) is True
         assert seen == [float(ROUND_BUDGET_MS)]
         assert fresh_budget._remaining_ms is None
@@ -212,7 +221,7 @@ class TestRoundScope:
             raise RuntimeError("round failed")
 
         with pytest.raises(RuntimeError):
-            FuzzRound.run(SimpleNamespace(_steps=boom))
+            FuzzRound.run(SimpleNamespace(_f=_FULL_RUN, _steps=boom))
         assert fresh_budget._remaining_ms is None
 
 

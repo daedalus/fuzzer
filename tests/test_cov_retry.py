@@ -454,7 +454,7 @@ class TestWiring:
 
         params = inspect.signature(Fuzzer.__init__).parameters
         assert params["cov_retry"].default == 0
-        assert list(params)[-1] == "cov_retry"  # appended, per the ctor convention
+        assert list(params)[-1] != "cov_retry"  # later flags append after it
 
     def test_cli_passes_flag_to_the_fuzz_construction(self):
         from fuzzer_tool.cli import commands

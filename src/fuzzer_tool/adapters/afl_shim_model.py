@@ -160,6 +160,8 @@ C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
             (_S, "__afl_guard_tid"),
             (_S, "__afl_guard_timed"),
             (_S, "__afl_guard_jmp"),
+            # a worker exit pending past entry(): jumps to the landing, same as ``end``
+            (_C, "siglongjmp"),
         },
         True,
     ),

@@ -212,6 +212,19 @@ def _tick_from_here(s: StackSampler) -> None:
     s._on_tick(signal.SIGPROF, sys._getframe())
 
 
+# Gap between two CPU-clock reads that must match for a thread to count as parked.
+_SETTLE_S = 0.02
+
+
+def _settle(t: threading.Thread) -> None:
+    """Return once *t* stops using CPU, i.e. it is parked in its wait."""
+    clock = time.pthread_getcpuclockid(t.ident)
+    prev = -1.0
+    while (now := time.clock_gettime(clock)) != prev:
+        prev = now
+        time.sleep(_SETTLE_S)
+
+
 def _burn(seconds: float) -> None:
     end = time.thread_time() + seconds
     while time.thread_time() < end:
@@ -239,7 +252,9 @@ class TestTick:
         _burn(0.01)
         _tick_from_here(s)
 
-        leaves = {_name(k) for k, _ in s.top_self(10)}
+        # Main thread only: other live threads (e.g. --stack-heartbeat) may run too.
+        main = "thread:" + threading.main_thread().name
+        leaves = {_name(stack[-1]) for stack in s._stacks if stack[0] == main}
         assert leaves == {"_tick_from_here"}
 
     def test_regression_idle_thread_not_sampled(self):
@@ -248,6 +263,7 @@ class TestTick:
         idle = threading.Thread(target=stop.wait, name="idle-waiter")
         idle.start()
         try:
+            _settle(idle)  # startup CPU after the baseline would read as work
             s = StackSampler()
             _tick_from_here(s)  # baseline
             _burn(0.01)
@@ -256,9 +272,10 @@ class TestTick:
             stop.set()
             idle.join()
 
+        main = "thread:" + threading.main_thread().name
         roots = {stack[0] for stack in s._stacks}
-        assert roots == {"thread:" + threading.main_thread().name}
-        assert s.samples == 1
+        assert "thread:idle-waiter" not in roots
+        assert sum(n for stack, n in s._stacks.items() if stack[0] == main) == 1
 
     def test_busy_thread_sampled(self):
         """Falsification: a thread that burned CPU between ticks is sampled."""

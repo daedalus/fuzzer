@@ -13,6 +13,7 @@ binary and a finished Fuzzer, so the CLI deals in presets and thresholds only.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,8 +41,11 @@ STALL_CEIL = 1_000_000
 
 
 def ledger_dir(target: str) -> Path:
-    """``~/fuzzing/<target>/ledger``, next to the default corpus (see ``_get_dirs``)."""
-    return Path.home() / "fuzzing" / Path(target).resolve().name / LEDGER_SUBDIR
+    """``~/fuzzing/<target>/ledger``, next to the default corpus (see ``_get_dirs``).
+
+    Named after the path as given, like the corpus: a symlink is not followed.
+    """
+    return Path.home() / "fuzzing" / os.path.basename(os.path.abspath(target)) / LEDGER_SUBDIR
 
 
 def build_key(target: str) -> str:

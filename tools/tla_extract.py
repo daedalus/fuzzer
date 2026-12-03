@@ -1628,12 +1628,15 @@ class Compiler:
         "os.read",
         "os.close",
         "select.select",
+        "wait_readable",
     )
 
     def _stdlib_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         text = ast.unparse(node.func)
         if text == "select.select":
             return self._c_select(node, w, env, kv, kx)
+        if text == "wait_readable":
+            return self._c_wait_readable(node, w, env, kv, kx)
         build = {
             "os.fork": self._c_fork,
             "os.waitpid": self._c_waitpid,
@@ -1737,6 +1740,17 @@ class Compiler:
             return self._apply("Select", w2, [fds], VKind.STR, HType.READY, kv, kx)
 
         return self._args(list(rlist.elts), w, env, then, kx)
+
+    def _c_wait_readable(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
+        """``wait_readable(fd, ms)`` (adapters/fd_wait.py): select() on one fd, a bool."""
+        for extra in node.args[1:]:
+            self._assert_pure(extra, env)
+
+        def then(w2: str, vals: list[Val]) -> str:
+            fds = "{" + self._fd_arg(node, vals[0]) + "}"
+            return self._apply("Select", w2, [fds], VKind.STR, None, kv, kx)
+
+        return self._args(node.args[:1], w, env, then, kx)
 
     def _wstatus_call(self, node: ast.Call, w: str, env: Env, kv: ValK, kx) -> str:
         """os.WIFEXITED(status) and friends: pure over the status tag."""

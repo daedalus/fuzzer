@@ -108,6 +108,9 @@ _EXCLUDED_OPT_IN = frozenset(
         "cmp_prune_const",  # unmeasured: no A/B yet (DEEP_DIVE "Constant-Compare Pruning")
         "arm_mutate",  # cross-arch toolchain; hail-mary force-enables only x86
         "x86_mutate",  # cross-arch toolchain; hail-mary force-enables only x86
+        "save_core",  # crash artifact (core dumps), not a strategy
+        "format_reseg",  # unmeasured: no A/B yet; inert without --learn-format
+        "mdl_tiebreak",  # unmeasured: no A/B yet; needs --corpus-ppmd + --poisson-disk-admission
         "enable_regex_bomb_mutations",  # experimental, untested
         "send_mail_require_tls",  # email config, not a strategy
         "send_mail_test",  # mail probe; exits before fuzzing
