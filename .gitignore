@@ -54,6 +54,7 @@ targets/jpeg_read*
 targets/zlib_read*
 targets/proto_target*
 targets/ffmpeg_read*
+!targets/*_model.py
 targets/cmplog_exercise*
 targets/tracecmp_target*
 targets/fgrep_read
