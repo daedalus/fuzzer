@@ -1025,6 +1025,7 @@ def cmd_fuzz(args):
         # Uniform / pair-cover schedulers
         args.op_uniform = True
         args.seed_uniform_scheduler = True
+        args.seed_diverse_scheduler = True
         args.pos_uniform = True
         args.op_pair_cover = True
         # Mutation-side schedulers/features that are not Elo-arbitrated but are
@@ -1214,6 +1215,7 @@ def cmd_fuzz(args):
         seed_canary_scheduler=getattr(args, "seed_canary_scheduler", False),
         seed_round_robin_scheduler=getattr(args, "seed_round_robin_scheduler", False),
         seed_uniform_scheduler=getattr(args, "seed_uniform_scheduler", False),
+        seed_diverse_scheduler=getattr(args, "seed_diverse_scheduler", False),
         seed_drr_scheduler=getattr(args, "seed_drr_scheduler", False),
         seed_mlfq_scheduler=getattr(args, "seed_mlfq_scheduler", False),
         seed_stride_scheduler=getattr(args, "seed_stride_scheduler", False),
@@ -3946,6 +3948,7 @@ _HAIL_MARY_FLAGS = (
     "seed_canary_scheduler",
     "seed_round_robin_scheduler",
     "seed_uniform_scheduler",
+    "seed_diverse_scheduler",
     "seed_drr_scheduler",
     "cuckoo_seed_filter",
     "mutant_dedup",
@@ -5069,6 +5072,13 @@ def _build_parser() -> _Parsers:
         action="store_true",
         help="Enable the uniform seed scheduler: picks a corpus seed uniformly at random, "
         "a signal-free baseline for the seed-arena Elo tournament and the no-``--elo`` fallback chain.",
+    )
+    fuzz_parser.add_argument(
+        "--seed-diverse-scheduler",
+        action="store_true",
+        help="Enable the byte-diversity seed scheduler: picks the seed least recently touched by "
+        "a byte-similar pick (4-gram MinHash LSH), cycling across seed families. Elo arm and "
+        "no-``--elo`` fallback.",
     )
     fuzz_parser.add_argument(
         "--seed-drr-scheduler",

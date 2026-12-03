@@ -57,7 +57,7 @@ digraph fuzzer_tool {
     subgraph cluster_sched {
         label="1 · Scheduling   —   what to fuzz next";
         color="#bcd0c4"; fillcolor="#f2f8f4"; fontcolor="#33604a";
-        picker [label="services/seed_picker.py  +  core/schedules.py\lweights · Pareto front · crowding · saturation gate\lFAST COE RARE MOPT LIN QUAD GO AFLGO ENTROPIC KATZ DOPPLER\lKRUSKAL-COUNT (coupling walkers · recombination)\lENTROPIC seed arm (local rare-edge entropy)\lFESS cells (inherit · triple · cell novelty) · plateau groups\llineage exhaustion (--lineage-exhaust)\l",
+        picker [label="services/seed_picker.py  +  core/schedules.py\lweights · Pareto front · crowding · saturation gate\lFAST COE RARE MOPT LIN QUAD GO AFLGO ENTROPIC KATZ DOPPLER\lKRUSKAL-COUNT (coupling walkers · recombination)\lENTROPIC seed arm (local rare-edge entropy)\lDIVERSE seed arm (byte MinHash LSH · LRU over families)\lFESS cells (inherit · triple · cell novelty) · plateau groups\llineage exhaustion (--lineage-exhaust)\l",
                 fillcolor="#d8eade", fontcolor="#1f4433"];
         bandit [label="core/schedulers/op_* (62)  +  elo · shapley\lmonte_carlo mopt exp3 gp_ucb cmaes contextual\lducb ducb_auto ms_ucb scale_ucb swucb kl_ducb kl_swucb cucb hierarchical replicator epsilon_greedy consolidated katz …\lelo stale bench (core/elo_stale_bench.py)\l",
                 fillcolor="#d8eade", fontcolor="#1f4433"];
@@ -116,7 +116,7 @@ digraph fuzzer_tool {
     subgraph cluster_crash {
         label="Crash pipeline";
         color="#d8c4b0"; fillcolor="#fbf6f1"; fontcolor="#7a5638";
-        crash [label="core/sanitizer.py → crash_metadata.py\lASAN MSAN TSAN LSAN UBSAN · dedup · tiers\lcore/crash_symbols · pc_resolver (shim PCs → DWARF names)\lservices/tmin · minimize · root_cause · differential\lcore/reducer (C-Reduce passes · fixpoint · cache · --gallop-prefix)\lcore/local_align (SW-Gotoh mutated region) · core/egg_drop (probe-size)\lcore/crash_explore (--crash-explore, AFL -C)\lservices/uninit_probe (--uninit-probe, heap fill diff)\lcore/sarif · services/sarif_export (sarif, --sarif)\lcore/gadgets (--rop-gadgets, static ROP triage)\lservices/crash_cluster · core/crash_graph (Igor WL clustering)\l",
+        crash [label="core/sanitizer.py → crash_metadata.py\lcore/byte_sketch (4-gram MinHash · nearest seed)\lASAN MSAN TSAN LSAN UBSAN · dedup · tiers\lcore/crash_symbols · pc_resolver (shim PCs → DWARF names)\lservices/tmin · minimize · root_cause · differential\lcore/reducer (C-Reduce passes · fixpoint · cache · --gallop-prefix)\lcore/local_align (SW-Gotoh mutated region) · core/egg_drop (probe-size)\lcore/crash_explore (--crash-explore, AFL -C)\lservices/uninit_probe (--uninit-probe, heap fill diff)\lcore/sarif · services/sarif_export (sarif, --sarif)\lcore/gadgets (--rop-gadgets, static ROP triage)\lservices/crash_cluster · core/crash_graph (Igor WL clustering)\l",
                fillcolor="#f0dfcd", fontcolor="#5c4227"];
     }
 

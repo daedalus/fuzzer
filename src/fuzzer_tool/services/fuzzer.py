@@ -346,6 +346,7 @@ _SEED_STRATEGY_NAMES = (
     "strata",
     "round_robin",
     "drr",
+    "diverse",
     "mlfq",
     "stride",
     "eevdf",
@@ -2044,6 +2045,8 @@ class Fuzzer:
         # operator side.
         seed_round_robin_scheduler=False,
         seed_uniform_scheduler=False,
+        # Byte-diversity seed arm (core/schedulers/seed_diverse.py).
+        seed_diverse_scheduler=False,
         # Least-slack revisit bound in seconds (P3-3 step 6); 0 disables.
         # See SeedPicker._pick_lst_seed.
         lst_revisit=0.0,
@@ -3941,6 +3944,15 @@ class Fuzzer:
 
             self._seed_uniform = SeedUniformScheduler(rng=self._rng)
             log.info("Seed-uniform scheduling enabled")
+        # Seed-arena byte diversity: cycles picks across byte-similarity
+        # clusters (core/schedulers/seed_diverse.py); no arbiter needed.
+        self._use_seed_diverse = seed_diverse_scheduler
+        self._seed_diverse = None
+        if seed_diverse_scheduler:
+            from fuzzer_tool.core.schedulers.seed_diverse import SeedDiverseScheduler
+
+            self._seed_diverse = SeedDiverseScheduler(rng=self._rng)
+            log.info("Seed-diverse scheduling enabled")
         # Seed-arena deficit round robin (see core/schedulers/seed_drr.py).
         self._use_seed_drr = seed_drr_scheduler
         self._seed_drr = None
@@ -10322,6 +10334,8 @@ class Fuzzer:
             seeds.append("canary")
         if getattr(self, "_use_seed_round_robin", False) and self._seed_round_robin:
             seeds.append("round-robin")
+        if getattr(self, "_use_seed_diverse", False) and self._seed_diverse:
+            seeds.append("diverse")
         if seeds:
             parts.append("seeds=" + "+".join(seeds))
 
@@ -11069,6 +11083,8 @@ class Fuzzer:
             groups["Seed selection"].append("strata")
         if getattr(self, "_use_seed_round_robin", False) and self._seed_round_robin:
             groups["Seed selection"].append("round-robin")
+        if getattr(self, "_use_seed_diverse", False) and self._seed_diverse:
+            groups["Seed selection"].append("diverse")
         groups["Position selection"].extend(_active_position_schedulers(self))
         if getattr(self, "_position_arena", None) is not None:
             groups["Position selection"].append("arena")

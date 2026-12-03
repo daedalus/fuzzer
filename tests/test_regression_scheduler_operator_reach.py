@@ -318,6 +318,8 @@ class TestAllSchedulersReachAllOperators:
             "SeedRoundRobinScheduler",
             # Picks seeds, same reason as SeedRoundRobinScheduler.
             "SeedUniformScheduler",
+            # Picks seeds by byte similarity, not operators.
+            "SeedDiverseScheduler",
             # Excluded for CanaryScheduler's reason, not by oversight. TopK
             # selects uniformly among the top-k arms by running mean, with
             # no exploration bonus and no forced first pull, so under this

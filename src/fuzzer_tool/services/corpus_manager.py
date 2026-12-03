@@ -37,6 +37,7 @@ from fuzzer_tool.adapters.filesystem import (
     saved_crash_sigs,
 )
 from fuzzer_tool.core.byte_entropy import CumulativeByteEntropy
+from fuzzer_tool.core.byte_sketch import SketchIndex
 from fuzzer_tool.core.clock import clock_of
 from fuzzer_tool.core.cost_ledger import seed_exec_us
 from fuzzer_tool.core.edge_density import edges_per_bit
@@ -523,6 +524,8 @@ class CorpusManager:
         self._seed_by_key_len: int = -1
         # Trim execs spent so far; bounded by _TRIM_EXEC_SHARE of fuzz execs.
         self._trim_execs = 0
+        # Corpus byte sketches for crash -> nearest seed; each seed sketched once.
+        self._sketch_index = SketchIndex()
 
     def _entropy_add(self, data: bytes) -> None:
         """Fold an admitted seed into the byte-entropy readout.
@@ -1254,7 +1257,7 @@ class CorpusManager:
             self._attach_glibc_version(meta)
 
         if f.corpus:
-            label, sim, diffs, _ = find_nearest_corpus(data, f.corpus)
+            label, sim, diffs, _ = find_nearest_corpus(data, f.corpus, index=self._sketch_index)
             meta.nearest_corpus_file = label
             meta.nearest_similarity = sim
             meta.diff_bytes = diffs

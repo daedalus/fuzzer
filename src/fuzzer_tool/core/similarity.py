@@ -125,8 +125,10 @@ def hamming_distance_padded(a: bytes, b: bytes) -> int:
 def levenshtein_distance(a: bytes, b: bytes) -> int:
     """Levenshtein edit distance between two byte sequences.
 
-    Uses the standard two-row DP algorithm. O(len(a) * len(b)) time,
-    O(min(len(a), len(b))) space.
+    Bit-parallel (Myers 1999, Hyyrö's global form): one DP column is a pair
+    of len(a)-bit vectors, so each byte of b costs a few big-int ops instead
+    of len(a) cell updates. O(len(b) * ceil(len(a)/64)) word ops; 4 KB pairs
+    drop from ~4.5 s (two-row DP) to milliseconds. Exact.
 
     Args:
         a: First byte sequence.
@@ -142,25 +144,37 @@ def levenshtein_distance(a: bytes, b: bytes) -> int:
     if len(b) == 0:
         return len(a)
 
-    # Optimize: ensure a is the shorter sequence for space
+    # Shorter side as the bit vector: fewer words per op.
     if len(a) > len(b):
         a, b = b, a
 
-    prev = array("i", range(len(a) + 1))
-    curr = array("i", [0]) * (len(a) + 1)
+    # peq[c]: bit i set where a[i] == c.
+    peq = [0] * 256
+    for i, c in enumerate(a):
+        peq[c] |= 1 << i
 
-    for j in range(1, len(b) + 1):
-        curr[0] = j
-        for i in range(1, len(a) + 1):
-            cost = 0 if a[i - 1] == b[j - 1] else 1
-            curr[i] = min(
-                prev[i] + 1,  # deletion
-                curr[i - 1] + 1,  # insertion
-                prev[i - 1] + cost,  # substitution
-            )
-        prev, curr = curr, prev
+    m = len(a)
+    mask = (1 << m) - 1
+    high = 1 << (m - 1)
+    pv, mv, score = mask, 0, m
 
-    return prev[len(a)]
+    # pv/mv: +1/-1 vertical deltas; ph/mh: horizontal. Bit m-1 tracks the score.
+    for c in b:
+        eq = peq[c]
+        xv = eq | mv
+        xh = (((eq & pv) + pv) ^ pv) | eq
+        ph = mv | (~(xh | pv) & mask)
+        mh = pv & xh
+        if ph & high:
+            score += 1
+        elif mh & high:
+            score -= 1
+        ph = ((ph << 1) | 1) & mask
+        mh = (mh << 1) & mask
+        pv = mh | (~(xv | ph) & mask)
+        mv = ph & xv
+
+    return score
 
 
 def levenshtein_similarity(a: bytes, b: bytes) -> float:
