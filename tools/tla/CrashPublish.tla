@@ -24,6 +24,13 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS N, ShIdx, MaxSaves, Kill
 
+\* Bounds and the case each one reaches:
+\*   N = 2       two artifacts: a set can be half-published
+\*   Bases 2     a new base, or the same-second collision (base = old base)
+\*   Sizes 2     "smaller trigger" needs a smaller size
+\*   MaxSaves 3  every Reach_* witness is already reached at 2; 3 is margin
+\* Assumed: a rollback rename never fails (no RollbackExc). Load-bearing:
+\* tests/test_crash_publish_model.py::test_assumption_rollback_never_fails.
 Idx   == 1..N
 Bases == {1, 2}
 Sizes == {1, 2}
