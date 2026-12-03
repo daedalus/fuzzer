@@ -45,7 +45,7 @@ class SeedDiverseScheduler:
         self._index = SketchIndex()
         self._sigs: np.ndarray | None = None  # signatures the arrays below align to
         self._bands: np.ndarray = np.empty((0, BANDS), dtype=np.uint64)
-        self._touched = np.empty(0, dtype=np.int64)
+        self._touched: np.ndarray = np.empty(0, dtype=np.int64)
         self._seeds: list[bytes] = []  # corpus order _touched is aligned to
         self._clock = 0
         self._seed_counts: dict[str, list[float]] = {}
