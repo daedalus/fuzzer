@@ -232,6 +232,11 @@ static FuzzIOState *g_io_state     = NULL;
  * avformat_close_input will NOT free it -- we own it and must. Released by
  * fuzz_release_io_state() after the format context is closed. */
 static AVIOContext *g_avio_ctx     = NULL;
+/* The open input, once avformat_open_input succeeded. Global so a call the
+ * guard abandons mid-decode is closed by the next one instead of leaking.
+ * Not set during the open: FFmpeg frees a failed open through the caller's
+ * pointer, and a half-built context cannot be closed safely. */
+static AVFormatContext *g_fmt_ctx  = NULL;
 static int          fuzz_network_inited = 0;
 static int          fuzz_reset_counter = 0;
 static unsigned     fuzz_trim_counter  = 0;
@@ -241,18 +246,33 @@ static DecoderSlot  g_decs[FUZZ_MAX_DECODERS];
  * to call before the first open. Must not run until the AVFormatContext that
  * reads through it has been closed. */
 static void fuzz_release_io_state(void) {
+    /* Each global is cleared before its free: a jump (crash or timeout)
+     * between the two would make the next call free it again. */
     if (g_avio_ctx) {
         /* avio_context_free frees the context but NOT its buffer, so the
          * buffer goes first. Read it from the context rather than caching the
          * original pointer: ffmpeg may have reallocated it during probing. */
-        av_freep(&g_avio_ctx->buffer);
-        avio_context_free(&g_avio_ctx);
+        AVIOContext *avio = g_avio_ctx;
         g_avio_ctx = NULL;
+        av_freep(&avio->buffer);
+        avio_context_free(&avio);
     }
     if (g_io_state) {
-        av_free(g_io_state);
+        FuzzIOState *io = g_io_state;
         g_io_state = NULL;
+        av_free(io);
     }
+}
+
+/* Close the input, then the I/O state it reads through. Also reclaims an
+ * input a jumped call left open. Cleared before freeing, as above. */
+static void fuzz_close_input(void) {
+    if (g_fmt_ctx) {
+        AVFormatContext *fmt = g_fmt_ctx;
+        g_fmt_ctx = NULL;
+        avformat_close_input(&fmt);
+    }
+    fuzz_release_io_state();
 }
 
 /* In-process with the private heap, a call that crashes, exits or times out
@@ -273,20 +293,26 @@ static void fuzz_forget_abandoned_state(void) {
     g_frame = NULL;
     g_io_state = NULL;
     g_avio_ctx = NULL;
+    g_fmt_ctx = NULL;
     memset(g_decs, 0, sizeof(g_decs));
 }
 #else
 #define fuzz_forget_abandoned_state() ((void)0)
 #endif
 
+/* Empty the slot, then free its decoder (cleared first, see
+ * fuzz_release_io_state). */
+static void fuzz_free_decoder(DecoderSlot *slot) {
+    AVCodecContext *ctx = slot->ctx;
+    slot->ctx      = NULL;
+    slot->codec_id = 0;
+    slot->inited   = 0;
+    avcodec_free_context(&ctx);
+}
+
 static void fuzz_cleanup_decoders(void) {
     for (int i = 0; i < FUZZ_MAX_DECODERS; i++) {
-        if (g_decs[i].ctx) {
-            avcodec_free_context(&g_decs[i].ctx);
-            g_decs[i].ctx      = NULL;
-            g_decs[i].codec_id = 0;
-            g_decs[i].inited   = 0;
-        }
+        if (g_decs[i].ctx) fuzz_free_decoder(&g_decs[i]);
     }
 }
 
@@ -392,7 +418,7 @@ static int fuzz_interrupt_cb(void *opaque) {
  * during avformat_open_input. */
 static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
     /* Reclaim the previous run's state before overwriting the slot. */
-    fuzz_release_io_state();
+    fuzz_close_input();
 
     FuzzIOState *io_state = av_malloc(sizeof(*io_state));
     if (!io_state) return NULL;
@@ -482,8 +508,9 @@ static AVFormatContext *fuzz_open_input(const unsigned char *buf, size_t size) {
      * buffer are ours to release -- but only after the format context is
      * closed, since it reads through them. */
     /* g_io_state stays live: fmt_ctx still reads through it in
-     * avformat_find_stream_info() and av_read_frame(). The caller releases
-     * it after avformat_close_input(). */
+     * avformat_find_stream_info() and av_read_frame(). fuzz_close_input()
+     * releases both. */
+    g_fmt_ctx = fmt_ctx;
     return fmt_ctx;
 }
 
@@ -747,8 +774,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
     fuzz_report_phase("stream_info", fuzz_phase_stats.t_stream_info_ns);
     if (ret < 0) {
         __afl_map_edge(0x1011);
-        avformat_close_input(&fmt_ctx);
-        fuzz_release_io_state();
+        fuzz_close_input();
         fuzz_phase_stats.calls++;
         fuzz_cancel_watchdog();
         return 0;
@@ -805,17 +831,14 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
 
         DecoderSlot *slot = &g_decs[i];
         if (!slot->inited || slot->codec_id != par->codec_id) {
-            if (slot->ctx) avcodec_free_context(&slot->ctx);
+            if (slot->ctx) fuzz_free_decoder(slot);
             slot->ctx = avcodec_alloc_context3(codec);
             if (!slot->ctx) continue;
             avcodec_parameters_to_context(slot->ctx, par);
             slot->ctx->max_pixels = FUZZ_MAX_FRAME_PIXELS;
             ret = avcodec_open2(slot->ctx, codec, NULL);
             if (ret < 0) {
-                avcodec_free_context(&slot->ctx);
-                slot->ctx      = NULL;
-                slot->codec_id = 0;
-                slot->inited   = 0;
+                fuzz_free_decoder(slot);
                 continue;
             }
             slot->codec_id   = par->codec_id;
@@ -910,8 +933,7 @@ int fuzz_ffmpeg(const unsigned char *buf, size_t size) {
     fuzz_report_phase("decode", fuzz_phase_stats.t_decode_ns);
 
     FUZZ_PHASE_START(t_cleanup_start);
-    avformat_close_input(&fmt_ctx);
-    fuzz_release_io_state();
+    fuzz_close_input();
     /* Nothing per-input may outlive the call: an abandoned call frees its
      * heap (see fuzz_forget_abandoned_state), so a decoder kept for the next
      * call could not be told apart from a stale one. */
