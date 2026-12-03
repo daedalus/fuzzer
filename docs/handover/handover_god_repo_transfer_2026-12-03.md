@@ -215,6 +215,32 @@ fuzzer already does. The gaps are listed below, ranked.
 4. F6 and F7 as comments and one replay assertion.
 5. F5 and F8 only if a concrete need appears.
 
+## 6a. Done (2026-12-03, branch `claude/zen-babbage-jk3x37`)
+
+| Finding | Done | Commit |
+|---|---|---|
+| F2 | `Reach_*` witnesses + `<Spec>Reach.cfg` for CrashPublish, CovRetry, ShimTable, ShimTableRace, KillChildren, FormatGate; every one is violated (reached). Helper `tests/support/tla_reach.py`. | `4f72262` |
+| F1 | Liveness with paired fairness for CrashPublish (`SaveEnds`) and CovRetry (`Terminates`): `Live` holds, `LiveWorkOnly` fails, a livelock mutant fails. Helper `tests/support/tla_live.py`. Claim cfgs now also pass with deadlock checking on; CrashPublish needed an explicit `Exhausted` step at its `MaxSaves` bound. | `27f6474` |
+| F3 | Dropping "every run hits the stable ids" breaks CovRetry `KeepsStable`; a failing rollback rename breaks CrashPublish `FailureLeavesOld`. | `cf79452` |
+| F4 | TLC's count of CovRetry's complete rerun states equals the replay's `_configs` count (16380); a wider Init makes them differ. | `cf79452` |
+| F6, F7 | CrashPublish bound reasons; `Syscalls.tla` soundness claim naming the two abstractions that remove real outcomes. | `c754407` |
+
+Found on the way:
+- **TLC reports only the first violated invariant of a state, in cfg order.** So
+  `tla_extract.check()` (one `-continue` run for every invariant) can miss an invariant
+  violated only in states that also violate an earlier one. Not fixed; the witness
+  tests avoid it with one run per invariant. Fix: one run per invariant, or check that
+  each reported trace's last state does not also violate a later invariant.
+- **`-continue` prints a trace for every violating state**: a witness most states
+  violate took ~40 s per run under it, under 2 s without.
+- `MaxSaves = 3` in CrashPublish: every witness is already reached at 2.
+
+Not done:
+- F1 for ShimTable, ShimTableRace, KillChildren, FormatGate, MdlSwap, MutantRing,
+  OpGenetic; liveness in `tla_extract.py` (no `WF_` / `PROPERTY` for extracted machines).
+- `-deadlock` is still global in `_run_tlc`; extracted machines were not run without it.
+- F5 (TLC as enumerator for fixed rules) and F8 (Lean proof): no concrete need found.
+
 ## 7. Verify before relying on this
 
 - The `=>` counts in F2 come from `grep -cE '^[A-Za-z]+ *==.*=>'`. They miss
