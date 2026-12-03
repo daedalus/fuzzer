@@ -17,6 +17,8 @@ speaks only on exact coverage ties.
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class MdlTiebreak:
     """Compressed-size preference between coverage-tied candidates.
@@ -27,7 +29,7 @@ class MdlTiebreak:
             64 KiB of each seed.
     """
 
-    def __init__(self, compressor) -> None:
+    def __init__(self, compressor: Any) -> None:
         self._comp = compressor
 
     def prefers(self, candidate: bytes, incumbent: bytes) -> bool:
@@ -36,6 +38,5 @@ class MdlTiebreak:
         the candidate instead of the incumbent."""
         if self._comp is None or not getattr(self._comp, "enabled", False):
             return False
-        return self._comp.compute_seed_ratio(candidate) < self._comp.compute_seed_ratio(
-            incumbent
-        )
+        ratio = self._comp.compute_seed_ratio
+        return bool(ratio(candidate) < ratio(incumbent))

@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import collections
 import math
+from typing import Any, TypeGuard
 
 _DEFAULT_WINDOW = 512
 _DEFAULT_MIN_PAIRS = 64
@@ -92,12 +93,12 @@ _OVERCONFIDENT = "overconfident"
 _UNDERCONFIDENT = "underconfident"
 
 
-def _is_num(value) -> bool:
+def _is_num(value: object) -> TypeGuard[int | float]:
     """int/float but not bool (bool is an int subclass; True is not a rate)."""
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
-def out_of_model_share(richness) -> float | None:
+def out_of_model_share(richness: object) -> float | None:
     """Share of the estimated edge universe no seed reaches.
 
     ``1 - saturation`` from a ``good_turing_estimate()`` dict -- the
@@ -144,7 +145,7 @@ class CoveragePosteriorMonitor:
         self._pending: float | None = None
         self._oom: float | None = None
 
-    def tick(self, richness, discovered: bool) -> None:
+    def tick(self, richness: object, discovered: bool) -> None:
         """Score last tick's forecast with this tick's outcome, store the next.
 
         *richness* is a ``good_turing_estimate()`` dict (or anything
@@ -160,7 +161,7 @@ class CoveragePosteriorMonitor:
 
         self._oom = out_of_model_share(richness)
 
-    def _forecast(self, richness) -> float | None:
+    def _forecast(self, richness: object) -> float | None:
         """Clamped discovery probability, or None when unusable."""
         if not isinstance(richness, dict):
             return None
@@ -193,12 +194,13 @@ class CoveragePosteriorMonitor:
         skillful against).
         """
         q = self._base_rate()
-        if q is None:
+        b = self.brier()
+        if q is None or b is None:
             return None
         b_climo = q * (1.0 - q)
         if b_climo <= 0.0:
             return None
-        return 1.0 - self.brier() / b_climo
+        return 1.0 - b / b_climo
 
     def _bins(self) -> dict[int, list[tuple[float, float]]]:
         """Pairs bucketed at ``min(int(p * 10), 9)`` (monte-carlo convention)."""
@@ -257,7 +259,7 @@ class CoveragePosteriorMonitor:
             return None
         return abs_gap / mass
 
-    def verdict(self) -> dict:
+    def verdict(self) -> dict[str, Any]:
         """Scoring summary; every consumer surface reads this one dict.
 
         Keys: ``pairs``, ``base_rate``, ``brier``, ``bss``, ``ece``,

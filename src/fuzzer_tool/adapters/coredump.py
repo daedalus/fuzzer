@@ -218,7 +218,6 @@ class CoredumpCrosscheck:
         return "MISMATCH"
 
 
-
 # TLA+ model boundary: python tools/tla_extract.py coredump_trigger --check
 # Hard Rule 64 model of the --save-core trigger: Fuzzer.save_crash (the one choke point
 # every crash path funnels through) -> Fuzzer._dump_crash_core. It mirrors those two
@@ -254,7 +253,7 @@ class CoredumpCrosscheck:
     init=tla.Init.ASSUMED,
 )
 class CoreDumpTrigger:
-    def __init__(self):
+    def __init__(self) -> None:
         self._configured = False
         self._enabled = False
         self._novel = False
@@ -266,16 +265,17 @@ class CoreDumpTrigger:
         self._ended = False
 
     @tla.opaque(True, False)
-    def _choice(self):
+    def _choice(self) -> bool:
         """An environment outcome the model does not decide."""
+        raise NotImplementedError("model-only: tla_extract picks the outcome")
 
-    def _reset(self):
+    def _reset(self) -> None:
         self._novel = False
         self._attempted = False
         self._core = False
         self._told = False
 
-    def _dump(self):
+    def _dump(self) -> None:
         """Fuzzer._dump_crash_core: run the input unguarded, copy the core or say why not."""
         self._attempted = True
         if self._choice():  # the child died on a signal
@@ -286,7 +286,7 @@ class CoreDumpTrigger:
         else:  # timeout, exec failure or a clean exit (stderr may be empty: still say why)
             self._told = True
 
-    def save_crash(self):
+    def save_crash(self) -> None:
         """Fuzzer.save_crash: dump for a novel crash only; queue it before arming."""
         self._novel = self._choice()  # corpus_manager.save_crash returned a name
         if self._novel and self._enabled:
@@ -296,7 +296,7 @@ class CoreDumpTrigger:
                 self._queued = True
 
     @tla.entry(tla.Phase.CALL, requires="self._configured and not self._armed and not self._ended")
-    def arm(self):
+    def arm(self) -> None:
         """Fuzzer._arm_core_dumps: after seed calibration, dump the queued crashes."""
         self._armed = True
         if self._enabled and self._queued:
@@ -306,12 +306,12 @@ class CoreDumpTrigger:
         self._queued = False
 
     @tla.entry(tla.Phase.CALL, requires="self._configured and not self._ended")
-    def end(self):
+    def end(self) -> None:
         """run() leaves its main try: finished, Ctrl-C, or an error mid-calibration."""
         self._ended = True
         self._drop_deferred()
 
-    def _drop_deferred(self):
+    def _drop_deferred(self) -> None:
         """Fuzzer._drop_deferred_cores: a queued crash says why it has no core."""
         if self._queued:
             self._reset()
@@ -319,42 +319,42 @@ class CoreDumpTrigger:
         self._queued = False
 
     @tla.entry(tla.Phase.CALL, requires="not self._configured")
-    def configure(self):
+    def configure(self) -> None:
         self._enabled = self._choice()
         self._configured = True
 
     @tla.entry(tla.Phase.CALL, requires="self._configured and not self._armed and not self._ended")
-    def crash_seed_replay(self):
+    def crash_seed_replay(self) -> None:
         self._reset()
         self.save_crash()
 
     @tla.entry(tla.Phase.CALL, requires="self._configured and not self._armed and not self._ended")
-    def crash_calibration(self):
+    def crash_calibration(self) -> None:
         self._reset()
         self.save_crash()
 
     @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
-    def crash_mutation(self):
+    def crash_mutation(self) -> None:
         self._reset()
         self.save_crash()
 
     @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
-    def crash_tcp_ingest(self):
+    def crash_tcp_ingest(self) -> None:
         self._reset()
         self.save_crash()
 
     @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
-    def crash_trim(self):
+    def crash_trim(self) -> None:
         self._reset()
         self.save_crash()
 
     @tla.entry(tla.Phase.CALL, requires="self._armed and not self._ended")
-    def crash_lite(self):
+    def crash_lite(self) -> None:
         self._reset()
         self.save_crash()
 
 
-def enable_core_dumps():
+def enable_core_dumps() -> None:
     """Set ``RLIMIT_CORE`` to unlimited so an aborting process dumps a core.
 
     Best-effort: environments that restrict rlimits (containers, seccomp, sysctl)
@@ -451,7 +451,7 @@ def _core_pattern() -> str | None:
 def _uses_systemd_coredump(pattern: str | None) -> bool:
     """True when cores are piped to systemd-coredump and ``coredumpctl`` exists."""
     return (
-        bool(pattern)
+        pattern is not None
         and pattern.startswith("|")
         and "systemd-coredump" in pattern
         and (shutil.which("coredumpctl") is not None)

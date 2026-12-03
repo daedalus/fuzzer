@@ -29,7 +29,7 @@ population.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from fuzzer_tool.core.rand_pool import RandPool
 from fuzzer_tool.core.schedulers._reward import unit_reward
@@ -120,6 +120,7 @@ class OpGeneticScheduler:
             self._armed = list(self._random_plan(ops))
             self._slot = None
             op = self._pop_armed(ops)
+        assert op is not None  # a fresh plan holds only ops from *ops*
         return op
 
     def record(self, name: str, success: bool, weight: float = 1.0) -> None:
@@ -148,7 +149,7 @@ class OpGeneticScheduler:
     def _random_plan(self, ops: list[str]) -> tuple[str, ...]:
         """A random plan: length in [1, plan_max], ops from *ops*."""
         n = self._rng.randint(1, self._plan_max)
-        return tuple(self._rng.choice(ops) for _ in range(n))
+        return tuple(cast(str, self._rng.choice(ops)) for _ in range(n))
 
     def _pop_armed(self, ops: list[str]) -> str | None:
         """Next armed-plan op present in *ops*; None when the plan is
@@ -207,7 +208,7 @@ class OpGeneticScheduler:
         if self._rng.random() >= MUTATE_P or not plan:
             return plan
         idx = self._rng.randint(0, len(plan) - 1)
-        return plan[:idx] + (self._rng.choice(ops),) + plan[idx + 1 :]
+        return plan[:idx] + (cast(str, self._rng.choice(ops)),) + plan[idx + 1 :]
 
     def _arm(self) -> None:
         """Select a plan by fitness and load its ops as the armed queue."""
