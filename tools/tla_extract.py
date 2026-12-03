@@ -3901,7 +3901,7 @@ _INIT_VIOLATION_RE = re.compile(
 
 
 def _violations(log: str) -> dict[str, str]:
-    """First (shortest, BFS order) trace per violated invariant."""
+    """First trace per violated invariant (BFS: shortest with one worker)."""
     found: dict[str, str] = {}
     for inv, trace in _INIT_VIOLATION_RE.findall(log) + _VIOLATION_RE.findall(log):
         found.setdefault(inv, trace.rstrip())
@@ -3909,10 +3909,11 @@ def _violations(log: str) -> dict[str, str]:
 
 
 def _run_tlc(spec_dir: Path, module: str, cfg: str, jar: Path, workers: int) -> tuple[str, str]:
-    # -continue: a violation does not stop the run, so every invariant gets its verdict.
+    # No -continue: it prints a trace per violating state (slow) and still reports only
+    # the first violated invariant of each state; run_spec reruns over the rest instead.
     cmd = [
         "java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC",
-        "-deadlock", "-continue", "-workers", str(workers), "-cleanup",
+        "-deadlock", "-workers", str(workers), "-cleanup",
         "-metadir", str(spec_dir / "states"),
         "-config", cfg, module,
     ]  # fmt: skip
@@ -3922,18 +3923,47 @@ def _run_tlc(spec_dir: Path, module: str, cfg: str, jar: Path, workers: int) -> 
     return proc.stdout, proc.stderr
 
 
+_INVARIANT_LINE = re.compile(r"^INVARIANTS?\b(.*)$", re.M)
+_RERUN_CFG = "_unreported.cfg"
+
+
+def _without_reported(spec_dir: Path, cfg: str, reported: set[str]) -> str | None:
+    """Write *cfg* minus the *reported* invariants; None if it had none of them."""
+    text = (spec_dir / cfg).read_text()
+    names = [n for line in _INVARIANT_LINE.findall(text) for n in line.split()]
+    left = [n for n in names if n not in reported]
+    if len(left) == len(names):
+        return None
+    body = _INVARIANT_LINE.sub("", text).rstrip()
+    (spec_dir / _RERUN_CFG).write_text(body + (f"\nINVARIANT {' '.join(left)}\n" if left else "\n"))
+    return _RERUN_CFG
+
+
 def run_spec(
     spec_dir: Path, module: str, jar: Path, cfg: str = "", workers: int = 1
 ) -> CheckResult:
     """TLC over a written ``<module>.tla`` (+ cfg) in *spec_dir*.
 
-    Completed only on TLC's clean finish over at least one state: an undefined
-    invariant, a parse error or an empty Init is no verdict, never "clean".
+    TLC stops at a violation and names only the first violated invariant of the state,
+    so the run repeats over the invariants not yet reported until one finishes clean:
+    any invariant still violated is then violated at a state that breaks one of the
+    remaining invariants, so it gets reported. Completed only on that final clean
+    finish over at least one state: an undefined invariant, a parse or evaluation
+    error or an empty Init is no verdict, never "clean".
     """
-    log, err = _run_tlc(spec_dir, module, cfg or f"{module}.cfg", jar, workers)
+    cfg = cfg or f"{module}.cfg"
+    violations: dict[str, str] = {}
+    while True:
+        log, err = _run_tlc(spec_dir, module, cfg, jar, workers)
+        new = {k: v for k, v in _violations(log).items() if k not in violations}
+        violations.update(new)
+        rerun = _without_reported(spec_dir, cfg, set(violations)) if new else None
+        if rerun is None:
+            break
+        cfg = rerun
+
     found = _STATES_RE.findall(log)
     states = int(found[-1]) if found else 0
-    violations = _violations(log)
     if _DONE in log and states > 0:
         return CheckResult(True, violations, states)
 
@@ -3942,7 +3972,7 @@ def run_spec(
 
 
 def check(model: Model, out: Path, jar: Path, bounds: Bounds) -> CheckResult:
-    """Run TLC once over every invariant; collect each violated one's trace."""
+    """Run TLC over every invariant; collect each violated one's trace."""
     write(model, out, bounds)
     res = run_spec(out, model.name, jar)
     if res.completed:

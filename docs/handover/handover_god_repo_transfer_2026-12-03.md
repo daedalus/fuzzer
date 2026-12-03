@@ -227,12 +227,15 @@ fuzzer already does. The gaps are listed below, ranked.
 
 Found on the way:
 - **TLC reports only the first violated invariant of a state, in cfg order.** So
-  `tla_extract.check()` (one `-continue` run for every invariant) can miss an invariant
-  violated only in states that also violate an earlier one. Not fixed; the witness
-  tests avoid it with one run per invariant. Fix: one run per invariant, or check that
-  each reported trace's last state does not also violate a later invariant.
+  `tla_extract.check()` (one `-continue` run for every invariant) could miss an
+  invariant violated only in states that also violate an earlier one, and an
+  evaluation error hidden the same way read as a clean run. **Fixed:** `run_spec` drops
+  `-continue` and reruns TLC over the invariants not yet reported until a run finishes
+  clean; only that clean finish counts as completed. Regression:
+  `tests/test_regression_tla_invariant_masking.py`.
 - **`-continue` prints a trace for every violating state**: a witness most states
-  violate took ~40 s per run under it, under 2 s without.
+  violate took ~40 s per run under it, under 2 s without. **Fixed** with the above:
+  each violated invariant now costs one run that stops at its first violation.
 - `MaxSaves = 3` in CrashPublish: every witness is already reached at 2.
 
 Not done:
@@ -257,9 +260,8 @@ Not done:
   `plain_guard` control expects "Error: Deadlock reached"), so KillChildren is the
   exception. I did not check `run_shim_table.sh`, nor how many specs would newly fail
   without the flag.
-- I have not checked how TLC's `-continue` (also passed by `_run_tlc`) interacts with
-  temporal properties; confirm liveness verdicts are reported under it before relying
-  on them.
+- `_run_tlc` no longer passes `-continue`. The liveness tests call TLC through
+  `tests/support/tla_live.py`, also without it.
 - The two `KnownImpliesReproducer` cases named in F2 are inferred from the spec's
   header comment (one signature, two base names, smaller trigger); check them against
   the actual actions before writing the witnesses.
