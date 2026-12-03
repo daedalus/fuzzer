@@ -158,7 +158,12 @@ fuzzer already does. The gaps are listed below, ranked.
 - Structure, from Epicurus: write the rules as one constant module whose constraints
   are an operator (`Rules == ...`), not `ASSUME`s, and keep a separate harness module
   that `INSTANCE`s it with variables and enumerates them in `Init`. The rules module
-  can then also be used by a TLAPS proof or a Lean translation without the harness.
+  could then also serve a TLAPS proof or a Lean translation without the harness, but
+  **not through the current `tools/tla_lean.py`**: `_main` raises `TranslateError`
+  ("missing definition Init") for a module without `Init` and `Next`, `translate`
+  accepts only one `VARIABLE`, and every `CONSTANT` is bound to an integer. A
+  standalone rules module, or one with several set-valued relations as Epicurus has,
+  needs that translator extended or a separate hand-written Lean file.
 
 ### F6. Write down why each simplification is safe
 
