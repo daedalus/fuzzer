@@ -24,6 +24,8 @@ Analysis only. No code changed, nothing measured.
 
 ### 2.1 #1 `--mutable SPEC` (best)
 
+**Shipped 2026-12-03** as `--pos-mutable SPEC` (flag renamed to match `--pos-*`). Open: A/B, named delimiters.
+
 - New position scheduler, ~130 lines, modelled on `core/schedulers/pos_rare_mask.py`.
 - Flag `--mutable SPEC` reuses `field_spec`'s parser.
 - Enters the arena as a **prior, not a hard filter**, so it cannot starve the coverage-learned arms.

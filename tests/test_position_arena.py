@@ -51,6 +51,7 @@ from fuzzer_tool.core.schedulers.pos_kl_ducb import PositionKLDUCBScheduler
 from fuzzer_tool.core.schedulers.pos_learn import STABLE_ROUNDS, Mode, PositionLearnScheduler
 from fuzzer_tool.core.schedulers.pos_levy import PositionLevyScheduler
 from fuzzer_tool.core.schedulers.pos_lineage import PositionLineageScheduler
+from fuzzer_tool.core.schedulers.pos_mutable import PositionMutableScheduler
 from fuzzer_tool.core.schedulers.pos_pca import PositionPCAScheduler
 from fuzzer_tool.core.schedulers.pos_rare_mask import PositionRareMaskScheduler
 from fuzzer_tool.core.schedulers.pos_round_robin import PositionRoundRobinScheduler
@@ -610,6 +611,7 @@ def _arena(
     emeans=None,
     learn=None,
     hotspot=None,
+    mutable=None,
 ):
     f = f or _Fuzzer(sensitivity=True, te=True)
     return f, PositionArena(
@@ -642,6 +644,7 @@ def _arena(
         emeans=emeans,
         learn=learn,
         hotspot=hotspot,
+        mutable=mutable,
     )
 
 
@@ -1071,6 +1074,7 @@ class TestPool:
             emeans=PositionEMeansScheduler(RandPool(seed=1)),
             learn=PositionLearnScheduler(RandPool(seed=1), moved=lambda d: None, emit_tokens=list),
             hotspot=self._hotspot_arm(),
+            mutable=PositionMutableScheduler(RandPool(seed=1), [(0, 4)]),
         )
         assert set(arena.pool()) == set(POSITION_STRATEGY_NAMES)
 

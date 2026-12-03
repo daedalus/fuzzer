@@ -120,6 +120,9 @@ Arms::
                  candidates scored by context x per-seed bin rates
                  (opt-in, --pos-consolidated; see
                  core/schedulers/pos_consolidated.py)
+    mutable      PositionMutableScheduler, user-declared byte ranges (hodor
+                 bin_fields; opt-in, --pos-mutable SPEC, NOT implied by
+                 --position-arena; see core/schedulers/pos_mutable.py)
 
 Only arms whose feature is on join the pool, so nobody accrues phantom
 matches. ``arms`` (``--pos-arena-arms``) narrows the pool further to a named
@@ -140,7 +143,7 @@ served one plays each pool member that did not, with the round score. Arms
 that shared a round do not play each other.
 
 ``burn_front``, ``kl_ducb``, ``canary``, ``round_robin``, ``fibonacci``,
-``fractal``, ``context``, ``levy``, ``boundary``, ``changed``, ``rare_mask``, ``centroid``, ``good_turing``, ``saliency``, ``harmonic``, ``kadane``, ``emeans``, ``learn`` and ``consolidated`` are each
+``fractal``, ``context``, ``levy``, ``boundary``, ``changed``, ``rare_mask``, ``centroid``, ``good_turing``, ``saliency``, ``harmonic``, ``kadane``, ``emeans``, ``learn``, ``consolidated`` and ``mutable`` are each
 credited off-policy on every settled round, whoever served the positions, like
 ``seed_canary`` on the seed side.
 """
@@ -194,6 +197,7 @@ POSITION_STRATEGY_NAMES = (
     "consolidated",
     "learn",
     "hotspot",
+    "mutable",
 )
 
 
@@ -254,6 +258,7 @@ class PositionArena:
         emeans: PositionScheduler | None = None,
         learn: PositionScheduler | None = None,
         hotspot: PositionScheduler | None = None,
+        mutable: PositionScheduler | None = None,
     ) -> None:
         self._f = f
         # None = every arm whose feature is on; otherwise only these (+ uniform).
@@ -292,6 +297,7 @@ class PositionArena:
         self._kadane = kadane if self.allows("kadane") else None
         self._emeans = emeans if self.allows("emeans") else None
         self._learn = learn if self.allows("learn") else None
+        self._mutable = mutable if self.allows("mutable") else None
         self._arms: dict[str, Arm] = {UNIFORM: (self._uniform, lambda: True)}
         self._add_trackers(region_fn)
         # Off-policy arms: fed every settled round whoever served. Single list
@@ -318,6 +324,7 @@ class PositionArena:
                 self._emeans,
                 self._learn,
                 self._consolidated,
+                self._mutable,
             )
             if e is not None
         )

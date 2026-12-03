@@ -1022,6 +1022,8 @@ def _active_position_schedulers(f) -> list[str]:
         names.append("learn")
     if getattr(f, "_pos_consolidated", None) is not None:
         names.append("consolidated")
+    if getattr(f, "_pos_mutable", None) is not None:
+        names.append("mutable")
     if getattr(f, "_pos_cmplog", None) is not None and getattr(f, "_cmplog", None) is not None:
         names.append("cmplog")
     if getattr(f, "_pos_hotspot", None) is not None and getattr(f, "_cmplog", None) is not None:
@@ -2352,6 +2354,9 @@ class Fuzzer:
         # format_learner activation. Appended: positional signature.
         format_consistency_k=0,
         format_reseg=False,
+        # --pos-mutable SPEC: user-declared byte ranges as a position-arena
+        # arm (core/schedulers/pos_mutable.py). None off. Appended.
+        pos_mutable=None,
     ):
         # Decision clock (--clock). Built first: start_time, the WFQ clock and
         # several schedulers read it during construction.
@@ -4132,6 +4137,17 @@ class Fuzzer:
                 self._rng, conds_of=self._operators._get_cond_stmts
             )
             log.info("Position hotspot scheduling enabled")
+        # Position-arena mutable: user-declared byte ranges (hodor bin_fields).
+        # Needs a spec, so --position-arena never implies it.
+        self._pos_mutable = None
+        if pos_mutable:
+            from fuzzer_tool.core.field_spec import parse_regions
+            from fuzzer_tool.core.schedulers.pos_mutable import PositionMutableScheduler
+
+            self._pos_mutable = PositionMutableScheduler(self._rng, parse_regions(pos_mutable))
+            log.info("Position mutable scheduling enabled")
+            if not position_arena:
+                log.warning("--pos-mutable has no effect without --position-arena")
         # Position-arena lineage: the mutation sites that produced a seed, as
         # its own landing prior (see core/schedulers/pos_lineage.py).
         # Tracker-style: the arena gates it on --lineage, the only mode that
@@ -4335,6 +4351,7 @@ class Fuzzer:
                 pca=self._pos_pca,
                 cmplog=self._pos_cmplog,
                 hotspot=self._pos_hotspot,
+                mutable=self._pos_mutable,
                 lineage=self._pos_lineage,
                 arms=pos_arena_arms,
             )
