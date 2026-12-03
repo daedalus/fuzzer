@@ -308,8 +308,32 @@ static void fuzz_gst_init(void) {
 
 /* Init at dlopen so registry/plugin setup never counts against an exec timeout. */
 
+/* 1 while an exec runs: still set at entry means the guard abandoned it. */
+static int g_in_exec;
+
+/* GStreamer is linked in, so its registry lock (typefind, factory lookups)
+ * is held by target code, where the shim's timer does not defer: a jump
+ * inside it left it held and every later exec blocked. Only this thread
+ * drives GStreamer here, so a held lock is the abandoned exec's. TAG_LOCK
+ * (static in gsttaglist.c) is out of reach. */
+static void repair_registry(void) {
+    GMutex *lock = GST_OBJECT_GET_LOCK(gst_registry_get());
+    g_mutex_trylock(lock);
+    g_mutex_unlock(lock);
+}
+
+static int fuzz_gst_exec(const unsigned char *buf, size_t size);
+
 __attribute__((visibility("default")))
 int fuzz_gstreamer(const unsigned char *buf, size_t size) {
+    if (g_in_exec) repair_registry();
+    g_in_exec = 1;
+    int rc = fuzz_gst_exec(buf, size);
+    g_in_exec = 0;
+    return rc;
+}
+
+static int fuzz_gst_exec(const unsigned char *buf, size_t size) {
     __afl_map_edge(0x3000);
     if (size < 8) { __afl_map_edge(0x3001); return 0; }
     fuzz_gst_init();

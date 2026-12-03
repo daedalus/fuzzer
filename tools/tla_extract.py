@@ -91,6 +91,7 @@ MACHINES = {
     "ffmpeg_read": "targets.ffmpeg_read_model:FfmpegRead",
     "loader_direct": "fuzzer_tool.adapters.fuzz_loader_model:LoaderDirect",
     "shim_timer": "fuzzer_tool.adapters.afl_timer_model:ShimTimer",
+    "gstreamer_read": "targets.gstreamer_read_model:GstreamerRead",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
