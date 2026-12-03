@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "glib_log_depth.h"
+#include "glib_quiet_print.h"
 
 extern void __afl_map_edge(unsigned int cur_loc);
 
@@ -283,6 +284,7 @@ static void fuzz_gst_init(void) {
         g_log_set_handler(NULL, quiet, drop_gst_log, NULL);  /* NULL domain */
         g_log_set_handler("GStreamer", quiet, drop_gst_log, NULL);
         g_test_log_set_fatal_handler(keep_running, NULL);
+        quiet_print();   /* g_assert text: "Bail out! ERROR:..." */
     }
     log_depth_find();
     gst_init(NULL, NULL);
