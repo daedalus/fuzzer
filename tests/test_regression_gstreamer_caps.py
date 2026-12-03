@@ -119,13 +119,11 @@ int gst_plugin_feature_rank_compare_func(const void *, const void *);
 GstElement *gst_element_factory_create(GstElementFactory *, const gchar *);
 GstCaps *gst_pad_get_current_caps(GstPad *);
 gboolean gst_caps_is_any(const GstCaps *);
-/* Registry lock repair: one stub lock, never contended. */
+/* Lock ledger: the --wrap targets, never contended. */
 typedef struct { int locked; } GMutex;
-static inline GstObject *gst_registry_get(void) { static GstObject r; return &r; }
-static inline GMutex *stub_object_lock(GstObject *o) { (void)o; static GMutex m; return &m; }
-#define GST_OBJECT_GET_LOCK(obj) stub_object_lock(obj)
-static inline gboolean g_mutex_trylock(GMutex *m) { int was = m->locked; m->locked = 1; return !was; }
-static inline void g_mutex_unlock(GMutex *m) { m->locked = 0; }
+static inline void __real_g_mutex_lock(GMutex *m) { m->locked = 1; }
+static inline gboolean __real_g_mutex_trylock(GMutex *m) { int was = m->locked; m->locked = 1; return !was; }
+static inline void __real_g_mutex_unlock(GMutex *m) { m->locked = 0; }
 #endif
 """
 

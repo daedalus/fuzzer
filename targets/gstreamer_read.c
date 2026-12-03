@@ -311,22 +311,70 @@ static void fuzz_gst_init(void) {
 /* 1 while an exec runs: still set at entry means the guard abandoned it. */
 static int g_in_exec;
 
-/* GStreamer is linked in, so its registry lock (typefind, factory lookups)
- * is held by target code, where the shim's timer does not defer: a jump
- * inside it left it held and every later exec blocked. Only this thread
- * drives GStreamer here, so a held lock is the abandoned exec's. TAG_LOCK
- * (static in gsttaglist.c) is out of reach. */
-static void repair_registry(void) {
-    GMutex *lock = GST_OBJECT_GET_LOCK(gst_registry_get());
-    g_mutex_trylock(lock);
-    g_mutex_unlock(lock);
+/* GStreamer is linked in, so its process-wide mutexes (registry, gstinfo.c's
+ * funcptr table, TAG_LOCK, ...) are taken by target code, where the shim's
+ * timer does not defer: a jump inside one left it held and every later exec
+ * blocked. The build links with --wrap=g_mutex_{lock,trylock,unlock}, so
+ * linked-in code's mutexes land in a per-thread ledger. Record before
+ * locking, drop after unlocking: a jump in either window (frequent: the
+ * wrappers run on every lock) leaves an entry for a free mutex, never a held
+ * one unrecorded. Overflow past the cap goes untracked. */
+#define FUZZ_GST_MAX_HELD 64
+static __thread GMutex *g_held[FUZZ_GST_MAX_HELD];
+static __thread int g_n_held;
+
+void __real_g_mutex_lock(GMutex *m);
+gboolean __real_g_mutex_trylock(GMutex *m);
+void __real_g_mutex_unlock(GMutex *m);
+
+static int held_push(GMutex *m) {
+    if (g_n_held == FUZZ_GST_MAX_HELD) return 0;
+    g_held[g_n_held++] = m;
+    return 1;
+}
+
+/* Unlock order is free, so swap the last entry into the hole. */
+static void held_drop(GMutex *m) {
+    for (int i = g_n_held - 1; i >= 0; i--) {
+        if (g_held[i] != m) continue;
+        g_held[i] = g_held[--g_n_held];
+        return;
+    }
+}
+
+void __wrap_g_mutex_lock(GMutex *m) {
+    held_push(m);
+    __real_g_mutex_lock(m);
+}
+
+gboolean __wrap_g_mutex_trylock(GMutex *m) {
+    int rec = held_push(m);
+    gboolean got = __real_g_mutex_trylock(m);
+    if (!got && rec) held_drop(m);
+    return got;
+}
+
+void __wrap_g_mutex_unlock(GMutex *m) {
+    __real_g_mutex_unlock(m);
+    held_drop(m);
+}
+
+/* Only this thread drives GStreamer here, so every mutex the abandoned exec
+ * recorded is its own or free. Trylock first: GLib aborts on unlocking a
+ * free mutex (a false SIGABRT crash), and after trylock it is held either way. */
+static void repair_locks(void) {
+    while (g_n_held) {
+        GMutex *m = g_held[--g_n_held];
+        __real_g_mutex_trylock(m);
+        __real_g_mutex_unlock(m);
+    }
 }
 
 static int fuzz_gst_exec(const unsigned char *buf, size_t size);
 
 __attribute__((visibility("default")))
 int fuzz_gstreamer(const unsigned char *buf, size_t size) {
-    if (g_in_exec) repair_registry();
+    if (g_in_exec) repair_locks();
     g_in_exec = 1;
     int rc = fuzz_gst_exec(buf, size);
     g_in_exec = 0;

@@ -1,16 +1,20 @@
-"""Regression: a jumped gstreamer_read exec left the registry lock held.
+"""Regression: a jumped gstreamer_read exec left a linked-in mutex held.
 
-GStreamer is linked into the target, so its registry lock (taken by typefind,
-gst_element_factory_make and plugin-feature loads) is held by target code and
-the shim's runtime-span deferral cannot protect it. A crash or timeout jump
-inside it left it held and every later exec blocked. Fix: an exec that finds
-the previous one abandoned (``g_in_exec`` still set) unlocks the registry
-lock; GStreamer runs single-threaded in this harness, so a held lock is the
-dead stack's.
+GStreamer is linked into the target, so its mutexes (the registry lock;
+static ones such as gstinfo.c's funcptr lock, which wedged the vendored
+1.28.9 build) are held by target code and the shim's runtime-span deferral
+cannot protect them. A crash or timeout jump inside one left it held and
+every later exec blocked. Fix: ``--wrap=g_mutex_*`` records them in a
+ledger, and an exec that finds the previous one abandoned (``g_in_exec``
+still set) unlocks it; GStreamer runs single-threaded in this harness, so a
+held lock is the dead stack's.
 
 The real target is built against system GStreamer with no plugins, and
-``--wrap`` on typefind. Letters (each input is 8 bytes of the letter):
+``--wrap`` on typefind and g_mutex_*. Letters (each input is 8 bytes of the letter):
     J  take the registry lock, then SIGSEGV        (abandoned holding it)
+    D  take a static mutex of linked-in code, SIGSEGV  (gstinfo.c's funcptr lock)
+    T  as D, through g_mutex_trylock
+    U  lock, real unlock, SIGSEGV before the ledger drop   (entry for a free mutex)
     C  SIGSEGV without the lock                    (abandoned, nothing held)
     Q  normal exec: typefind + factory lookups     (blocks on a leaked lock)
 """
@@ -35,18 +39,40 @@ HANG_S = 60
 DONE = 0  # fuzz_gstreamer's return
 CRASH = -signal.SIGSEGV
 GUARD_TIMEOUT_RC = -1
-_PLUGINS = ["typefindfunctions", "isomp4", "matroska", "wavparse", "avi", "flv", "subparse", "id3demux", "apetag", "auparse", "audioparsers", "videoparsersbad"]
+LOCK_WRAPS = [f"-Wl,--wrap=g_mutex_{f}" for f in ("lock", "trylock", "unlock")]
+_PLUGINS = [
+    "typefindfunctions",
+    "isomp4",
+    "matroska",
+    "wavparse",
+    "avi",
+    "flv",
+    "subparse",
+    "id3demux",
+    "apetag",
+    "auparse",
+    "audioparsers",
+    "videoparsersbad",
+]
 
 _WRAP = """
 #include <gst/gst.h>
 #include <gst/base/gsttypefindhelper.h>
 #include <signal.h>
+#include <string.h>
+static GMutex dbg;  /* stands for gstinfo.c's static __dbg_functions_mutex */
+void __real_g_mutex_unlock(GMutex *);
 GstCaps *__real_gst_type_find_helper_for_data(GstObject *, const guint8 *, gsize,
                                               GstTypeFindProbability *);
 GstCaps *__wrap_gst_type_find_helper_for_data(GstObject *o, const guint8 *d, gsize n,
                                               GstTypeFindProbability *p) {
     if (d[0] == 'J') GST_OBJECT_LOCK(gst_registry_get());
-    if (d[0] == 'J' || d[0] == 'C') raise(SIGSEGV);
+    if (d[0] == 'D' || d[0] == 'U') g_mutex_lock(&dbg);
+    if (d[0] == 'U') __real_g_mutex_unlock(&dbg);
+    if (d[0] == 'T' && !g_mutex_trylock(&dbg)) return NULL;
+    if (d[0] && strchr("DTUJC", d[0])) raise(SIGSEGV);  /* the ctor warms up on 0s */
+    g_mutex_lock(&dbg);
+    g_mutex_unlock(&dbg);
     return __real_gst_type_find_helper_for_data(o, d, n, p);
 }
 """
@@ -100,6 +126,7 @@ def _build(d: Path, target_text: str) -> Path:
     _cc([
         "-O1", "-shared", "-fPIC", "-include", str(SHIM), f"-I{TARGET.parent}", str(d / "t.c"),
         str(d / "wrap.o"), "-o", str(d / "t.so"), "-Wl,--wrap=gst_type_find_helper_for_data",
+        *LOCK_WRAPS,
         *_pkg("--cflags", "--libs"), "-ldl", "-lpthread", "-lrt",
     ])  # fmt: skip
     return d
@@ -132,6 +159,28 @@ def test_regression_gstreamer_registry_lock_repair(build):
 
 @requires_clang
 @requires_gst
+def test_regression_gstreamer_static_mutex_repair(build):
+    """A crash holding a static mutex of linked-in code: the next exec unlocks it."""
+    assert _rcs(build, "DQQ") == [CRASH, DONE, DONE]
+
+
+@requires_clang
+@requires_gst
+def test_static_mutex_repeated_and_trylock(build):
+    """Adversarial: back-to-back abandons on one mutex, one taken by trylock."""
+    assert _rcs(build, "DDTJQQ") == [CRASH] * 4 + [DONE] * 2
+
+
+@requires_clang
+@requires_gst
+def test_regression_gstreamer_repair_free_mutex(build):
+    """A jump between the real unlock and the ledger drop: repair must not unlock
+    a free mutex (GLib aborts: a false SIGABRT crash on the next exec)."""
+    assert _rcs(build, "UQ") == [CRASH, DONE]
+
+
+@requires_clang
+@requires_gst
 def test_repair_after_unlocked_abandon_is_harmless(build):
     """Adversarial: an abandon holding nothing; repeated jumps holding it."""
     assert _rcs(build, "CQJJQQ") == [CRASH, DONE, CRASH, CRASH, DONE, DONE]
@@ -142,7 +191,7 @@ def test_repair_after_unlocked_abandon_is_harmless(build):
 def test_registry_repair_removed_is_caught(tmp_path):
     """Falsification: without the repair the next exec blocks and times out."""
     text = TARGET.read_text()
-    old = "    if (g_in_exec) repair_registry();\n"
+    old = "    if (g_in_exec) repair_locks();\n"
     assert text.count(old) == 1
     d = _build(tmp_path, text.replace(old, ""))
     assert _rcs(d, "JQ") == [CRASH, GUARD_TIMEOUT_RC]
