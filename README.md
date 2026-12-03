@@ -283,6 +283,11 @@ What the counters buy:
 ### Observability
 Live stat line shows: GA/QEA gen/pop/species, MI observations, Elo meta-strategy, Replicator dynamics, Jaccard redundancy, Wasserstein diversity, mutual information, transfer entropy, FrameShift relations, Markov context count. Full explainability report via `--report`.
 
+### Edge Animation
+`tools/edge_gif.py` replays a corpus in discovery order (from `state.pkl.gz`): one frame per exec, one pixel per SHM slot, grey = hit-count bucket.
+
+![fuzzgoat edge animation: 68 execs, 8192 SHM slots](docs/images/edge_gif_fuzzgoat.gif)
+
 ### Distribution Diagnostics
 Online running statistics (Welford/Pébay) for mean, variance, skewness, excess kurtosis — detect tail-risk inputs, critical slowing down, corpus bloat pre-warning, and per-operator reward stability.
 
