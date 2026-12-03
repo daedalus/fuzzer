@@ -1505,7 +1505,10 @@ def save_crash(
         metadata = CrashMetadata()
 
     # A signature pruned from memory (_prune_crash_data) may still be on disk.
-    if not v.replaces and _cluster_files(crashes_dir, metadata.build_cluster_id(sig)):
+    # Only a full set counts: a kill mid-publish leaves a half set, which the
+    # save below replaces (it is evicted once the new set is on disk).
+    on_disk = _cluster_files(crashes_dir, metadata.build_cluster_id(sig))
+    if not v.replaces and _has_full_set(on_disk):
         return False
 
     # Store raw stderr (contains ASAN file:line diagnostics)
@@ -1561,17 +1564,17 @@ def save_crash(
 
     # Smaller trigger of a known signature: drop the old files only once this
     # one is on disk, so a failed write (ENOSPC) keeps the old reproducer.
+    # Also drops a half set left by a kill. A cluster with no other files is a no-op.
+    _evict_crash(crashes_dir, metadata.cluster_id, keep=base_name)
     if crash_min_sizes is not None:
-        if v.replaces:
-            _evict_crash(crashes_dir, metadata.cluster_id, keep=base_name)
         crash_min_sizes[sig] = len(data)
 
     return base_name
 
 
 def crash_saved(crashes_dir: Path, sig: str) -> bool:
-    """Whether signature *sig* has crash files in *crashes_dir* (``--log`` exit audit)."""
-    return bool(_cluster_files(crashes_dir, CrashMetadata().build_cluster_id(sig)))
+    """Whether signature *sig* has a full crash set in *crashes_dir* (``--log`` exit audit)."""
+    return _has_full_set(_cluster_files(crashes_dir, CrashMetadata().build_cluster_id(sig)))
 
 
 def crash_exists(crashes_dir: Path, base_name: str) -> bool:
@@ -1688,8 +1691,11 @@ def save_min_crash(crash_input: Path, data: bytes) -> None:
 # Shrunk reproducer of a saved crash (services/crash_shrink.py).
 MIN_CRASH_EXT = ".min"
 
-# Artifact extensions written per crash by save_crash().
-_CRASH_EXTS = (".bin", ".txt", ".sh", ".hex", ".json", MIN_CRASH_EXT)
+# Artifacts every save_crash() writes; a base with all of them is a full set.
+_CRASH_SET = frozenset((".bin", ".txt", ".sh", ".hex", ".json"))
+
+# Artifact extensions of a crash cluster (the .min is added later, optional).
+_CRASH_EXTS = (*sorted(_CRASH_SET), MIN_CRASH_EXT)
 
 
 # Novel crashes that failed --repro-gate, kept apart from crashes/.
@@ -1749,6 +1755,14 @@ def _cluster_files(crashes_dir: Path, cluster_id: str) -> list[Path]:
         for f in crashes_dir.glob(f"crash_*_{cluster_id}_*")
         if f.suffix in _CRASH_EXTS and f.name.split("_")[2] == cluster_id
     ]
+
+
+def _has_full_set(files: list[Path]) -> bool:
+    """Whether some base name among *files* has every artifact of _CRASH_SET."""
+    by_base: dict[str, set[str]] = {}
+    for f in files:
+        by_base.setdefault(f.stem, set()).add(f.suffix)
+    return any(exts >= _CRASH_SET for exts in by_base.values())
 
 
 def _evict_crash(crashes_dir: Path, cluster_id: str, keep: str) -> None:
