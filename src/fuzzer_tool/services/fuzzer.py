@@ -7,8 +7,10 @@ import itertools
 import logging
 import math
 import os
+import pwd
 import shutil
 import signal
+import socket
 import sys
 import tempfile
 import threading
@@ -11207,7 +11209,9 @@ class Fuzzer:
                 )
         print(f"[*] Seed: {self.seed}")
         self._report_rng_health()
-        print(f"[*] Fuzzer PID: {os.getpid()}")
+        print(
+            f"[*] Fuzzer PID: {os.getpid()} UID: {os.getuid()} GID: {os.getgid()} username: {pwd.getpwuid(os.getuid()).pw_name} hostname: {socket.gethostname()}"
+        )
         # Target profile summary
         if self._profile.functions:
             profile_cache = Path(self.target).with_suffix(
