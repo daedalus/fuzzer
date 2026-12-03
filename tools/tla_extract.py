@@ -92,6 +92,7 @@ MACHINES = {
     "loader_direct": "fuzzer_tool.adapters.fuzz_loader_model:LoaderDirect",
     "shim_timer": "fuzzer_tool.adapters.afl_timer_model:ShimTimer",
     "gstreamer_read": "targets.gstreamer_read_model:GstreamerRead",
+    "png_read": "targets.png_read_model:PngRead",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
@@ -162,6 +163,8 @@ _PARENT: dict[str, str | None] = {
     # afl_shim.c's siglongjmp (adapters/afl_shim_model.py): not an Exception, so a
     # bare `except Exception` in the model never swallows it.
     "_Jump": "BaseException",
+    # libpng's error longjmp to the target's setjmp (targets/png_read_model.py).
+    "_PngErr": "BaseException",
 }
 
 

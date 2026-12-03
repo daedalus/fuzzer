@@ -27,6 +27,23 @@ static jmp_buf png_jmpbuf;
  * cannot see locals declared after setjmp, so we use a static. */
 static unsigned char *volatile _row_ptr = NULL;
 
+/* Clear, then free: a guard jump (crash/timeout) between the two leaks the
+ * row instead of leaving _row_ptr dangling for the next exec to free again.
+ * Also reclaims an abandoned exec's row at the next exec's entry. */
+static void free_row(void) {
+    unsigned char *row = _row_ptr;
+    _row_ptr = NULL;
+    free(row);
+}
+
+/* Input read straight from the caller's buffer: no tmpfile, so a guard jump
+ * leaks no FILE or fd (each one used to; after RLIMIT_NOFILE jumps every
+ * exec returned 0 unparsed). */
+typedef struct {
+    const unsigned char *buf;
+    size_t size, off;
+} png_src;
+
 /* Custom error handler: longjmp back to setjmp — proper libpng error flow */
 static void png_error_handler(png_structp png_ptr, png_const_charp msg) {
     (void)png_ptr;
@@ -41,14 +58,17 @@ static void png_warning_handler(png_structp png_ptr, png_const_charp msg) {
 }
 
 static void user_read_data(png_structp png_ptr, png_bytep data, png_size_t length) {
-    FILE *f = (FILE *)png_get_io_ptr(png_ptr);
-    if (fread(data, 1, length, f) != length)
+    png_src *src = (png_src *)png_get_io_ptr(png_ptr);
+    if (length > src->size - src->off)
         png_error(png_ptr, "read error");
+    memcpy(data, src->buf + src->off, length);
+    src->off += length;
 }
 
 __attribute__((visibility("default")))
 int fuzz_png(const unsigned char *buf, size_t size) {
     __afl_map_edge(0x1000);
+    free_row();
     if (size < 8) { __afl_map_edge(0x1001); return 0; }
 
     /* Verify PNG signature */
@@ -64,29 +84,20 @@ int fuzz_png(const unsigned char *buf, size_t size) {
     if (!info_ptr) { __afl_map_edge(0x1006); png_destroy_read_struct(&png_ptr, NULL, NULL); return 0; }
     __afl_map_edge(0x1007);
 
-    /* Write buf to temp file — create before setjmp so it's in scope */
-    FILE *f = tmpfile();
-    if (!f) {
-        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-        return 0;
-    }
-    fwrite(buf, 1, size, f);
-    rewind(f);
+    png_src src = {buf, size, 0};
 
     /* setjmp: on error, longjmp returns here with val=1 */
     if (setjmp(png_jmpbuf)) {
         /* Error occurred — libpng called our handler which longjmp'd.
          * Clean up everything including the row buffer (tracked via static). */
         __afl_map_edge(0x1100);
-        free(_row_ptr);
-        _row_ptr = NULL;
+        free_row();
         png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-        fclose(f);
         return 1;
     }
     __afl_map_edge(0x1101);
 
-    png_set_read_fn(png_ptr, f, user_read_data);
+    png_set_read_fn(png_ptr, &src, user_read_data);
     __afl_map_edge(0x1102);
     png_read_info(png_ptr, info_ptr);
     __afl_map_edge(0x1103);
@@ -106,7 +117,6 @@ int fuzz_png(const unsigned char *buf, size_t size) {
     if (width > 16384 || height > 16384) {
         __afl_map_edge(0x1200);
         png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-        fclose(f);
         return 0;
     }
     __afl_map_edge(0x1201);
@@ -122,13 +132,12 @@ int fuzz_png(const unsigned char *buf, size_t size) {
             png_read_row(png_ptr, row, NULL);
             __afl_map_edge(0x1400 + (y & 0xFF));
         }
-        free(row);
-        _row_ptr = NULL;
+        free_row();
     }
     __afl_map_edge(0x1500);
 
     png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-    fclose(f);
+    return 0;
 }
 
 #ifdef __AFL_HAVE_MANUAL_CONTROL
