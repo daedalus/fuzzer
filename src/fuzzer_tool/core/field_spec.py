@@ -69,7 +69,11 @@ def default_values(size: int) -> tuple[int, ...]:
     return tuple(sorted(v for v in vals if 0 <= v <= mx))
 
 
-def parse_spec(spec: str) -> list[FieldDef]:
+MAX_FIELD_BYTES = 8  # integer field width cap (--isolate-fields)
+MAX_REGION_BYTES = 1 << 32  # byte-range width cap (--pos-mutable)
+
+
+def parse_spec(spec: str, max_size: int = MAX_FIELD_BYTES) -> list[FieldDef]:
     """Parse the ``--isolate-fields`` grammar; raises ``ValueError`` on bad input."""
     fields: list[FieldDef] = []
     for raw in spec.split(","):
@@ -80,8 +84,8 @@ def parse_spec(spec: str) -> list[FieldDef]:
         if m is None:
             raise ValueError(f"bad field spec {raw!r}; expected NAME@OFFSET:SIZE[be|le][=V|V...]")
         size = int(m["size"])
-        if not 1 <= size <= 8:
-            raise ValueError(f"field {m['name']!r}: size must be 1..8, got {size}")
+        if not 1 <= size <= max_size:
+            raise ValueError(f"field {m['name']!r}: size must be 1..{max_size}, got {size}")
         vals: tuple[int, ...] = ()
         if m["vals"]:
             try:
@@ -105,6 +109,21 @@ def parse_spec(spec: str) -> list[FieldDef]:
         if b.offset < a.end:
             raise ValueError(f"fields {a.name!r} and {b.name!r} overlap")
     return fields
+
+
+def parse_regions(spec: str) -> list[tuple[int, int]]:
+    """``--pos-mutable`` spec -> sorted ``[(start, end), ...]`` byte ranges.
+
+    Same grammar as :func:`parse_spec`, any width; byte order is irrelevant
+    and a value list is rejected (a range has no candidate values).
+    E.g. ``hdr@0:16,body@0x40:200`` -> ``[(0, 16), (64, 264)]``.
+    """
+    fields = parse_spec(spec, max_size=MAX_REGION_BYTES)
+    valued = [f.name for f in fields if f.values]
+    if valued:
+        raise ValueError(f"mutable region(s) {valued} take no value list")
+
+    return sorted((f.offset, f.end) for f in fields)
 
 
 def read_row(data: bytes, fields: Iterable[FieldDef]) -> tuple[int, ...] | None:

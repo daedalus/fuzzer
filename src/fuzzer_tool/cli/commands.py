@@ -44,6 +44,7 @@ from fuzzer_tool.core.crash_graph import Linkage
 from fuzzer_tool.core.dirichlet import AlphaMode
 from fuzzer_tool.core.edge_clusters import CLUSTER_JACCARD
 from fuzzer_tool.core.edge_density import edges_per_bit
+from fuzzer_tool.core.field_spec import parse_regions
 from fuzzer_tool.core.gravity import SpliceDonor
 from fuzzer_tool.core.mutations import load_dictionary
 from fuzzer_tool.core.nb_gate import DEFAULT_EPS, DEFAULT_LIFT, GateMode
@@ -1241,6 +1242,7 @@ def cmd_fuzz(args):
         pos_pca_rotation=getattr(args, "pos_pca_rotation", Rotation.PCA.value),
         pos_learn=getattr(args, "pos_learn", False),
         pos_hotspot=getattr(args, "pos_hotspot", False),
+        pos_mutable=getattr(args, "pos_mutable", None),
         seed_newest_scheduler=getattr(args, "seed_newest_scheduler", False),
         seed_fess_scheduler=getattr(args, "seed_fess_scheduler", False),
         fess_inherit=Switch.ON if getattr(args, "fess_inherit", False) else Switch.OFF,
@@ -4151,6 +4153,15 @@ def _pos_arena_arms_arg(value: str) -> tuple[str, ...]:
         raise argparse.ArgumentTypeError(str(e)) from None
 
 
+def _pos_mutable_arg(value: str) -> str:
+    """argparse ``type=`` for --pos-mutable; a bad spec is a usage error."""
+    try:
+        parse_regions(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+    return value
+
+
 def _sha1_bits(value: str) -> int:
     """argparse ``type=`` for --sha1-collide-bits; out of range is a usage error."""
     from fuzzer_tool.core.mutations.sha1_collide import MAX_BITS  # noqa: PLC0415
@@ -5566,6 +5577,15 @@ def _build_parser() -> _Parsers:
         "unsolved cmplog comparisons their bytes block, hottest first; solved ones "
         "drop out (soksolv hotspot table; core/schedulers/pos_hotspot.py). Needs "
         "cmplog. Opt-in: NOT implied by --position-arena or --hail-mary (unmeasured).",
+    )
+    fuzz_parser.add_argument(
+        "--pos-mutable",
+        type=_pos_mutable_arg,
+        default=None,
+        metavar="SPEC",
+        help="Position-arena arm over user-declared byte ranges (hodor bin_fields): "
+        "SPEC = NAME@OFFSET:SIZE,... e.g. hdr@0:16,body@0x40:200. An Elo prior, not a "
+        "filter. Needs --position-arena; NOT implied by it.",
     )
     fuzz_parser.add_argument(
         "--saliency-targets",
