@@ -1,0 +1,185 @@
+# Handover: what the God repo's verification method offers the fuzzer
+
+Date: 2026-12-03. Repo states surveyed: fuzzer `60373e0`, God (`daedalus/God`)
+`7187a32` (Gödel, Spinoza, Descartes).
+
+Status: **survey only**. No spec was written, TLC and Lean were not run in either
+repo. Claims about God come from reading its specs, configs, `check.py` and READMEs.
+Claims about the fuzzer come from reading `tools/tla/`, `tools/tla*.py`, the
+TLC-bound tests and `AGENTS.md`. Verify before relying on them (section 7).
+
+## 1. Question asked
+
+"What logic applies directly from the God repo to the fuzzer repo?"
+
+Short answer: none of the subject matter. The ontological axioms, modal collapse,
+Spinoza's attributes and Descartes' arguments have no counterpart here, and no God
+code can be reused as-is. What transfers is the **verification method**: how God
+states claims, how it shows they are not vacuous, how it shows each assumption is
+needed, how it checks liveness, and how it cross-checks TLC. About half of that the
+fuzzer already does. The gaps are listed below, ranked.
+
+## 2. What God does, in brief
+
+| God file | Technique |
+|---|---|
+| `godel/tla/Ontological.tla` | Every result is `Axioms => claim`. `NoModel == ~Axioms` must be **violated** (a model exists). Models are initial states: `Init == P \in SUBSET Props`, `Next == UNCHANGED P`. |
+| `godel/tla/README.md` | Admits `th_d2w2` passes **vacuously**: there are no models at that size. |
+| `godel/tla/check.py` | Independent brute-force Python version of the same semantics; prints model counts per size to compare with TLC. Prunes the search with an axiom (Ax2: exactly one of each `{φ, ¬φ}`). |
+| `Ontological.tla` `Ax4 == TRUE` | A simplification with its justification written next to it (under S5, Ax2 + Ax4 force P rigid, so nothing is lost). |
+| `spinoza/tla/Hombre.tla` | Refinement with hidden state: `Human == \EE n : Inner(n)!Spec /\ [](me = Part(n))`, theorem `Human => FeltFreedom`. A deterministic system looks nondeterministic through a partial view. |
+| `spinoza/tla/Deus.tla` | `Faithful`: injective projections, so each view's dynamics is a function. |
+| `descartes/tla/*_Leibniz.cfg`, `*_Kant.cfg`, `Trademark_NoAdequacy.cfg` | **One config per assumption, with that assumption dropped**; each must fail. |
+| `descartes/tla/Meditations.tla` | **Liveness**: `Completes == <>("ExternalWorld" \in known)` under `WF_vars(Next)`, `CHECK_DEADLOCK FALSE`. The Arnauld mode has a circular dependency (two steps each waiting on the other), and TLC reports it as a `Completes` violation. |
+| `*/lean/*.lean` | Hand proofs in core Lean 4 (no Mathlib) for the unbounded claims TLC cannot reach; frame conditions added only where a proof needs them; a concrete model proves consistency. |
+
+## 3. What the fuzzer already has (do not redo)
+
+- Mutated specs that must fail a named invariant: `test_arc_ports_tla_models.py`,
+  `test_cov_retry_model.py`, `test_crash_publish_model.py`, `test_tla_shim_table.py`
+  (via `run_shim_table.sh` and `run_kill_children.sh`).
+- Replay of the model's scenarios through the real code (CovRetry, CrashPublish,
+  ARC ports, `test_shim_claim_race.py` from a TLC trace).
+- `CovRetryWitness.cfg` and `CrashPublishWitness.cfg`. Note: these show **documented
+  divergences** (and what SIGKILL breaks). They do **not** show that an invariant's
+  guard is reachable, which is what God's `NoModel` does.
+- A bad-state control for the extracted crash model:
+  `test_regression_crash_publish_tla.py::_with_bad_init` ("non-vacuous invariant
+  control"), which adds a bad state to Init and checks that the invariant catches it.
+- `tools/tla_lean.py`: TLA+ fragment to Lean 4, checked by a **compiled bounded BFS**.
+  This is a second checker. It does not prove anything at unbounded size.
+
+## 4. Findings, ranked
+
+### F1. No liveness anywhere, although Hard Rule 64 requires it (highest value)
+
+- Evidence: `AGENTS.md` Hard Rule 64 says a model must "(a) state its safety
+  invariants **and liveness properties**". No `tools/tla/*.cfg` has a `PROPERTY` line,
+  no `tools/tla/*.tla` uses `WF_`, `SF_`, `<>` (as a temporal operator) or `~>`, and
+  none of `tools/tla_extract.py`, `tla_threads.py`, `tla_recover.py`, `tla_lean.py`
+  emits one. The built-in `NoHang` and `LoopBound` are invariants, not liveness.
+- God pattern: `Meditations.tla`, i.e. `Spec == Init /\ [][Next]_vars /\ WF_vars(Next)`,
+  `PROPERTY Completes`, `CHECK_DEADLOCK FALSE`. One config where it holds and one where a
+  circular dependency makes it fail.
+- Candidates:
+  - CrashPublish: a started save eventually returns to `idle` or `failed`
+    (`pc # "idle" ~> pc \in {"idle", "failed"}`) under `Kill = FALSE`.
+  - CovRetry: a retry sequence terminates.
+  - ShimTable / ShimTableRace: a claim attempt eventually claims or drops.
+  - KillChildren: every spawned child is eventually reaped.
+  - Extractor: emit `WF_vars(Next)` and a per-machine `<>` goal (for example "every
+    entry call eventually returns"), so the liveness half of Rule 64 is automatic.
+- Negative control, God-style: a config that adds a circular wait (two actions each
+  enabled only after the other) must violate the property.
+- Caveat: liveness checking in TLC is much slower than safety checking and does not
+  support symmetry sets. Keep the bounds small.
+
+### F2. Guard reachability for every `Guard => Claim` invariant
+
+- God pattern: `NoModel == ~Axioms` must be violated. Without it, `th_d2w2` passes
+  for the wrong reason.
+- Fuzzer exposure (rough count of top-level definitions containing `=>`):
+  CovRetry 9, CrashPublish 7, ShimTable 3, KillChildren 2, ShimTableRace 2,
+  FormatGate 1. Example: `KnownImpliesReproducer == (Quiet /\ sigKnown) => ...`;
+  nothing in the **unmutated** claim config (`CrashPublish.cfg`, `Kill = FALSE`) shows
+  that `Quiet /\ sigKnown` is ever reached.
+- Mutated specs that fail an invariant show the guard is reachable in the *mutated*
+  spec only. That is good evidence but not the same claim.
+- Action: for each such invariant add `Reach_<Name> == ~(Guard)` and a
+  `<Spec>Reach.cfg` listing them; the test asserts TLC reports **every** one as
+  violated. Cheap: one cfg and a few lines per spec, reusing the existing `_tlc` helpers.
+
+### F3. One failing config per assumption
+
+- God pattern: Descartes drops each premise in its own cfg (`_Leibniz`, `_Kant`,
+  `_NoAdequacy`) and expects a named violation.
+- Fuzzer today: mutations flip behaviour flags or code steps. The assumptions
+  themselves (`ASSUME` lines, Init restrictions, guards on actions that stand for an
+  environmental fact) are not each shown to be needed.
+- Action: list each spec's assumptions; for each, one mutation that removes it and
+  the invariant it should break. An assumption whose removal breaks nothing is either
+  redundant or the invariant is too weak; both are worth knowing.
+
+### F4. Compare state counts with an independent count
+
+- God pattern: `check.py` model counts are compared with TLC's distinct-state counts
+  per size (`README` table).
+- Fuzzer today: replays compare *properties*, not *counts*. A spec that is too
+  restrictive (prunes real behaviour) can still pass every property.
+- Action: in the replay tests that already enumerate the configuration space
+  (`TestCodeMatchesSpec` in `test_cov_retry_model.py` is the clearest), count the
+  distinct reachable states the real code produces and assert it matches TLC's
+  distinct-state count at the same bounds, or document the mapping when they differ
+  on purpose.
+- Side technique: prune enumeration with a constraint the axioms force (God's Ax2
+  pairs) before checking, when a replay or model gets too large.
+
+### F5. Use TLC as a pure enumerator for fixed rules
+
+- God pattern: `Init == X \in SUBSET Candidates`, `Next == UNCHANGED X`; each initial
+  state is one configuration, invariants are `Rules => Claim`.
+- Fuzzer fit: settings that never change at runtime: CLI flag compatibility,
+  scheduler/strategy combinations, operator registry rules. These are currently tested
+  case by case. Rule 64 exempts pure functions, so this is optional, not required.
+
+### F6. Write down why each simplification is safe
+
+- God pattern: `Ax4 == TRUE \* P rigid => ...` with the reason beside it.
+- Action: in each hand-written spec and in `Syscalls.tla`, put a one-line reason next
+  to each bound or dropped variable stating why it cannot hide a bug (or what it can
+  hide). Several specs already do this partly (for example `FormatGate.tla` and
+  `MdlSwap.tla` on stuttering); make it uniform.
+
+### F7. Make the "nondeterministic outcomes" abstraction an explicit refinement claim
+
+- God pattern: `Hombre.tla`, `THEOREM Human => FeltFreedom`: the full deterministic
+  system refines the partial, free-looking one.
+- Fuzzer fit:
+  - `Syscalls.tla` models I/O results as nondeterministic. That is only sound if the
+    real code's behaviours are a subset of the model's. Today this is assumed. State
+    it, and where a replay exists, assert each observed real trace is a behaviour of
+    the model.
+  - Unstable edges are the same effect: the target is deterministic given its full
+    state, but the bitmap is a partial view (`Part`). `Deus.tla`'s `Faithful` gives
+    the criterion: only an injective view has functional dynamics, and bitmap
+    collisions break injectivity. This is a framing for stability work
+    (`handover_stability_theory_2026-12-01.md`), not a task by itself.
+
+### F8. Lean for one unbounded result (lowest priority)
+
+- God pattern: hand proofs in core Lean 4, no Mathlib, abstract parameters, conditions
+  added only when a proof needs them. Both God READMEs note that TLC covers only
+  finite instances.
+- Fuzzer today: `tools/tla_lean.py` is a bounded BFS, so it doesn't lift any bound.
+- Candidate: prove `KnownImpliesReproducer` (CrashPublish, checked at `N = 2`,
+  `MaxSaves = 3`) for any N. Worth it only if the bound is a real concern.
+
+## 5. Not applicable
+
+- Ontological axioms, positiveness, essences, necessary existence, modal collapse,
+  uniqueness of God, Spinoza's IP14/IP15/IP18, Descartes' trademark argument: no
+  fuzzer counterpart.
+- `check.py` and the Lean files: nothing reusable as code.
+- God's `TLAPS` theorems (`Deus.tla`, `Hombre.tla`): the fuzzer has no TLAPS
+  toolchain; adding one is out of scope.
+
+## 6. Suggested order
+
+1. F2 (guard reachability): smallest change, applies to six specs, uses existing helpers.
+2. F1 (liveness): closes a stated Rule 64 requirement. Start with CrashPublish by hand,
+   then add `WF_vars(Next)` and a termination goal to `tla_extract.py`.
+3. F3 and F4 inside the same test files while they are open.
+4. F6 and F7 as comments and one replay assertion.
+5. F5 and F8 only if a concrete need appears.
+
+## 7. Verify before relying on this
+
+- The `=>` counts in F2 come from `grep -cE '^[A-Za-z]+ *==.*=>'`. They miss
+  multi-line definitions and include definitions that are not invariants. Read each spec.
+- "No liveness anywhere" (F1) comes from grepping `tools/tla/` and `tools/tla*.py`
+  for `PROPERTY`, `WF_`, `SF_`, `~>`, `liveness`. Liveness defined elsewhere (for
+  example generated at test time) would have been missed.
+- The claim that mutated specs show reachability only in the mutated spec (F2) is
+  general reasoning; individual mutations may in fact leave the guard path unchanged.
+- God results quoted here are from its READMEs; I did not re-run TLC, `check.py`
+  or Lean in God.
