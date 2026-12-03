@@ -7582,7 +7582,7 @@ extern int __asan_report_present(void) __attribute__((weak));
 
 /* Same deferral inside the private heap's lock. glibc's own locks (arenas,
  * stdio FILE locks) and a shared sanitizer runtime's (ASAN's allocator) are
- * covered below by pc; not covered: locks in other libraries, and a runtime
+ * covered below by pc and FILE-lock ownership; not covered: locks in other libraries, and a runtime
  * linked statically into the target. A jump from inside them leaves them held. */
 #if __AFL_PRIVATE_HEAP
 __AFL_GCC_NO_COV static int __afl_ph_held(void);
@@ -7747,6 +7747,52 @@ __AFL_GCC_NO_COV static int __afl_libc_defer(uintptr_t pc) {
     return 1;
 }
 
+/* A stdio FILE lock held by the guarded thread (flockfile, or a flush blocked
+ * in write) defers the jump wherever the pc is: a jump left it held, and the
+ * next thread to use that FILE waited forever. The budget's own period keeps
+ * ticking (the wait is for an unlock, not a libc exit); after STDIO_DEFER_US
+ * the tick jumps anyway (a lock never released). glibc only: open FILEs are
+ * linked from _IO_list_all through _chain; a FILE's _lock is _IO_lock_t,
+ * whose owner is THREAD_SELF == pthread_self() (layout stable since 2.2.5). */
+#define __AFL_TIMEOUT_STDIO_DEFER_US 1000000u
+static __thread uint32_t __afl_tick_stdio;    /* stdio deferrals this call */
+
+#ifdef __GLIBC__
+extern FILE *_IO_list_all;
+struct __afl_io_lock {
+    int lock;
+    int cnt;
+    void *owner;
+};
+#define __AFL_IO_USER_LOCK  0x8000   /* _IO_USER_LOCK: the FILE has no lock */
+#define __AFL_MAX_OPEN_FILES 4096    /* walk bound: a torn _chain cannot loop */
+
+/* 1 when this thread owns some open FILE's lock. Read-only walk. */
+__AFL_GCC_NO_COV static int __afl_stdio_held(void) {
+    void *self = (void *)pthread_self();
+    FILE *f = _IO_list_all;
+    for (int n = 0; f && n < __AFL_MAX_OPEN_FILES; f = f->_chain, n++) {
+        if (f->_flags & __AFL_IO_USER_LOCK || !f->_lock) continue;
+        if (((struct __afl_io_lock *)f->_lock)->owner == self) return 1;
+    }
+    return 0;
+}
+#else
+#define __afl_stdio_held() 0
+#endif
+
+/* 1 while a jump would leave a FILE lock held (see above). */
+__AFL_GCC_NO_COV static int __afl_stdio_defer(void) {
+    if (!__afl_stdio_held()) return 0;
+
+    uint64_t period = __afl_tick_of(__afl_timer_budget_us);
+    uint64_t cap = __AFL_TIMEOUT_STDIO_DEFER_US / period;
+    if (++__afl_tick_stdio > (cap ? cap : 1)) return 0;
+
+    __afl_tick_slow();   /* a libc deferral may have sped the tick */
+    return 1;
+}
+
 __AFL_GCC_NO_COV static void __afl_timeout_handler(int sig, siginfo_t *si, void *uc) {
     (void)sig;
     sigjmp_buf *jb = __afl_guard_jmp;
@@ -7758,10 +7804,12 @@ __AFL_GCC_NO_COV static void __afl_timeout_handler(int sig, siginfo_t *si, void 
         __afl_tick_deferred = 0;
         __afl_tick_parked = 0;
         __afl_tick_pc = 0;
+        __afl_tick_stdio = 0;
     }
     if (++__afl_tick_count <= __AFL_TIMEOUT_TICKS) return;
     if (__asan_report_present && __asan_report_present()) return;
     if (__afl_ph_held()) return;
+    if (__afl_stdio_defer()) return;
     if (__afl_libc_defer(__afl_sym_pc_of(uc))) return;
 
     __afl_tick_slow();
