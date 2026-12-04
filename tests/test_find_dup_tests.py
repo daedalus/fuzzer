@@ -132,7 +132,7 @@ def test_hits_carry_location_and_largest_group_first(tmp_path):
 
 
 # -- Sourcery review of PR #104 -------------------------------------------------
-def test_regression_self_bodies_keep_their_class(tmp_path):
+def test_regression_self_by_cls(tmp_path):
     """Identical `self.helper()` bodies in different classes call different helpers."""
     _write(
         tmp_path,
@@ -150,7 +150,7 @@ def test_regression_self_bodies_keep_their_class(tmp_path):
     assert fdt.find_dups([tmp_path]) == []
 
 
-def test_regression_async_is_not_sync(tmp_path):
+def test_regression_async_split(tmp_path):
     _write(
         tmp_path,
         "test_a.py",
@@ -165,7 +165,7 @@ def test_regression_async_is_not_sync(tmp_path):
     assert fdt.find_dups([tmp_path]) == []
 
 
-def test_regression_module_self_fixture_kept(tmp_path):
+def test_regression_self_fixture(tmp_path):
     """A module-level `self` parameter is a fixture, not a receiver."""
     _write(
         tmp_path,
@@ -181,7 +181,7 @@ def test_regression_module_self_fixture_kept(tmp_path):
     assert fdt.find_dups([tmp_path]) == []
 
 
-def test_regression_encoding_cookie(tmp_path):
+def test_regression_enc_cookie(tmp_path):
     (tmp_path / "test_latin.py").write_bytes(
         b"# -*- coding: latin-1 -*-\ndef test_one():\n    assert f('\xe9')\n"
     )
@@ -189,7 +189,7 @@ def test_regression_encoding_cookie(tmp_path):
     assert fdt.find_dups([tmp_path]) == []  # scanned, no abort
 
 
-def test_regression_uncollected_methods_ignored(tmp_path):
+def test_regression_uncollected(tmp_path):
     _write(
         tmp_path,
         "test_a.py",
@@ -210,12 +210,64 @@ def test_regression_uncollected_methods_ignored(tmp_path):
     assert fdt.find_dups([tmp_path]) == []
 
 
-def test_regression_overlapping_roots_scanned_once(tmp_path):
+def test_regression_test_false(tmp_path):
+    """A ``Test*`` class with ``__test__ = False`` is not collected."""
+    _write(
+        tmp_path,
+        "test_a.py",
+        """
+        class TestOff:
+            __test__ = False
+
+            def test_one(self):
+                assert f()
+
+        def test_two():
+            assert f()
+        """,
+    )
+    assert fdt.find_dups([tmp_path]) == []
+
+
+def test_regression_init_class(tmp_path):
+    """A ``Test*`` class defining ``__init__`` is not collected; nested ones neither."""
+    _write(
+        tmp_path,
+        "test_a.py",
+        """
+        class TestInit:
+            def __init__(self):
+                self.x = 1
+
+            def test_one(self):
+                assert f()
+
+            class TestInner:
+                def test_three(self):
+                    assert f()
+
+        class TestOn:
+            __test__ = True  # adversarial: explicit True is still collected
+
+            def test_four(self):
+                assert g()
+
+        def test_two():
+            assert f()
+
+        def test_five():
+            assert g()
+        """,
+    )
+    assert _names(fdt.find_dups([tmp_path])) == [{"test_four", "test_five"}]
+
+
+def test_regression_roots_once(tmp_path):
     path = _write(tmp_path, "test_a.py", "def test_one():\n    assert f()\n")
     assert fdt.find_dups([tmp_path, path, tmp_path]) == []
 
 
-def test_class_methods_still_match_module_copy(tmp_path):
+def test_method_matches_module(tmp_path):
     """Control: a method not using self still matches its module-level copy."""
     _write(
         tmp_path,

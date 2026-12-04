@@ -20,7 +20,7 @@ from .support.scripted_rng import ScriptedRng
 
 
 # -- #7: a stale top-weight position must not hide valid ones ------------------
-def test_regression_te_position_skips_stale_top():
+def test_regression_te_stale_top():
     byte_edges = {100: {1: 50}, 3: {1: 5}, 7: {2: 9}}
     assert get_te_weighted_position(byte_edges, input_length=10) == 7
     assert get_te_weighted_position({100: {1: 1}}, input_length=10) is None
@@ -28,14 +28,14 @@ def test_regression_te_position_skips_stale_top():
 
 
 # -- #143: band size 0 is a config error, not a ValueError deep in add() -------
-def test_regression_lsh_rejects_more_bands_than_perms():
+def test_regression_lsh_bands():
     with pytest.raises(ValueError, match="num_perm"):
         MinHashLSH(num_perm=4, num_bands=8)
     MinHashLSH(num_perm=8, num_bands=8)  # control: one value per band
 
 
 # -- #142: returned site snapshots are read-only -------------------------------
-def test_regression_site_snapshots_read_only(tmp_path):
+def test_regression_site_snap_ro(tmp_path):
     from fuzzer_tool.core.cmplog import CmplogCollector
 
     c = CmplogCollector(site_counts=True, workdir=str(tmp_path))
@@ -57,7 +57,7 @@ def _tracker():
     return et
 
 
-def test_regression_qea_promotion_updates_seed_key():
+def test_regression_qea_seed_key():
     qea = QEALifecycle(pop_size=4, generation_size=10_000)
     et = _tracker()
     qea.initialize([b"aaaa", b"bbbb", b"cccc", b"dddd"], et)
@@ -76,7 +76,7 @@ def _real_tracker(corpus, counts):
 
 
 @pytest.mark.parametrize("cls", [GALifecycle, QEALifecycle])
-def test_regression_resume_rescores_from_tracker(cls):
+def test_regression_resume_score(cls):
     corpus = [b"aaaa", b"bbbb", b"cccc"]
     life = cls(pop_size=3, generation_size=10_000)
     life.initialize(corpus, _real_tracker(corpus, [1, 1, 1]))
@@ -104,7 +104,7 @@ def _donor_bytes(pop: SubtreePopulation) -> set[bytes]:
     return {n.serialize() for pool in pop._pools.values() for n in pool}
 
 
-def test_regression_subtree_pool_follows_replaced_corpus():
+def test_regression_subtree_swap():
     corpus = [b'{"a":"OLD_ONE"}', b'{"b":"OLD_TWO"}']
     engine = _json_engine(corpus)
     buf = bytearray(b'{"key":"value"}')
@@ -118,7 +118,7 @@ def test_regression_subtree_pool_follows_replaced_corpus():
     assert not any(b"OLD_" in d for d in donors)
 
 
-def test_regression_subtree_pool_drops_removed_seeds():
+def test_regression_subtree_drop():
     corpus = [b'{"a":"KEEP"}', b'{"b":"GONE"}']
     engine = _json_engine(corpus)
     buf = bytearray(b'{"key":"value"}')
@@ -128,7 +128,7 @@ def test_regression_subtree_pool_drops_removed_seeds():
     assert not any(b"GONE" in d for d in _donor_bytes(engine._subtree_population))
 
 
-def test_regression_splice_skips_identical_donor():
+def test_regression_splice_donor():
     g = Grammar()
     g.parse('root = {"key":"value"}')
     tm = TreeMutator(g)
@@ -149,7 +149,7 @@ _UBSAN_TWO = (
 )
 
 
-def test_regression_later_ubsan_sites_saved(tmp_path, monkeypatch):
+def test_regression_ubsan_sites(tmp_path, monkeypatch):
     from fuzzer_tool.services.corpus_manager import CorpusManager
     from tests.test_regression_crash_triage_cost import _Fuzzer
 
@@ -166,7 +166,7 @@ def test_regression_later_ubsan_sites_saved(tmp_path, monkeypatch):
     assert f.crash_sigs.keys() == before.keys()
 
 
-def test_single_ubsan_site_saved_once(tmp_path, monkeypatch):
+def test_single_ubsan_site(tmp_path, monkeypatch):
     from fuzzer_tool.services.corpus_manager import CorpusManager
     from tests.test_regression_crash_triage_cost import _Fuzzer
 
@@ -179,7 +179,7 @@ def test_single_ubsan_site_saved_once(tmp_path, monkeypatch):
 
 
 # -- #450: services never import the CLI layer ---------------------------------
-def test_regression_services_do_not_import_cli():
+def test_regression_no_cli_import():
     import ast
     from pathlib import Path
 
@@ -195,7 +195,7 @@ def test_regression_services_do_not_import_cli():
 
 
 # -- #99: a newline-free FIFO stream cannot grow the carried partial forever ---
-def test_regression_fifo_partial_bounded(tmp_path):
+def test_regression_fifo_partial(tmp_path):
     from fuzzer_tool.core import cmplog
 
     c = cmplog.CmplogCollector(workdir=str(tmp_path))
@@ -212,7 +212,7 @@ def test_regression_fifo_partial_bounded(tmp_path):
 
 
 # -- #451: truncation must not cut rows a SWAP reordered -----------------------
-def test_regression_rpl_swap_not_cut():
+def test_regression_rpl_swap_cut():
     from fuzzer_tool.core.mutations.rpl import Op, mutate_rpl, parse_rpl
     from tests.test_rpl_mutator import _catalog, _rpl
 
@@ -225,7 +225,7 @@ def test_regression_rpl_swap_not_cut():
 
 
 # -- #461: progress elapsed time is monotonic ----------------------------------
-def test_regression_progress_monotonic(monkeypatch, capsys):
+def test_regression_progress_mono(monkeypatch, capsys):
     import time
 
     from fuzzer_tool.services import minimize
@@ -239,11 +239,10 @@ def test_regression_progress_monotonic(monkeypatch, capsys):
 
 
 # -- #295: saving a spectrum replaces the old file -----------------------------
-def test_regression_spectrum_save_replaces(tmp_path):
-    import sys
+def test_regression_spectrum_save(tmp_path, monkeypatch):
     from pathlib import Path
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
     import edge_hit_spectrum as ehs
 
     out = tmp_path / "spec.pkl"
@@ -258,12 +257,38 @@ def test_regression_spectrum_save_replaces(tmp_path):
     assert got.totals().tolist() == new.totals().tolist()
 
 
-# -- #293: a zero-load trial reports instead of dividing by zero ---------------
-def test_regression_funnel_zero_load():
-    import sys
+# -- #545 review: save uses a private temp file, never a fixed name -------------
+def test_regression_spectrum_tmp(tmp_path, monkeypatch):
     from pathlib import Path
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import edge_hit_spectrum as ehs
+
+    out = tmp_path / "spec.pkl"
+    stray = tmp_path / "spec.pkl.tmp"  # someone else's file at the old fixed name
+    stray.write_bytes(b"not ours")
+    sp = ehs.Spectrum()
+    sp.add({1: 5})
+    sp.save(out)
+    assert stray.read_bytes() == b"not ours"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["spec.pkl", "spec.pkl.tmp"]
+
+    # adversarial: a failed write leaves no temp behind and keeps the old file
+    def boom(self, items):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ehs.EdgePickleWriter, "write", boom)
+    with pytest.raises(OSError):
+        ehs.Spectrum().save(out)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["spec.pkl", "spec.pkl.tmp"]
+    assert ehs.Spectrum.load(out).totals().tolist() == [5]
+
+
+# -- #293: a zero-load trial reports instead of dividing by zero ---------------
+def test_regression_funnel_zero(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
     import sim_funnel_probe as sim
 
     from fuzzer_tool.core.rand_pool import RandPool

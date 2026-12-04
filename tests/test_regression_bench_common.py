@@ -45,13 +45,13 @@ def _bash(tmp_path: Path, script: str, **env: str) -> subprocess.CompletedProces
     )
 
 
-def test_regression_shm_cleanup_owner_exact(tmp_path):
+def test_regression_shm_owner(tmp_path):
     r = _bash(tmp_path, "cleanup_shm")
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "removed").read_text().split() == ["11"]  # not foobar's, not xfoo's
 
 
-def test_regression_retries_normalized(tmp_path):
+def test_regression_retries_norm(tmp_path):
     for raw in ("foo", "0", "-2", ""):
         r = _bash(tmp_path, 'echo "$BENCH_MAX_RETRIES"', BENCH_MAX_RETRIES=raw)
         assert r.returncode == 0, r.stderr

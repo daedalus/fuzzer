@@ -99,7 +99,7 @@ def test_target_wires_quiet_print():
     assert "quiet_print();" in block
 
 
-def test_regression_host_print_restored(run):
+def test_regression_host_print(run):
     """loud_print() hands g_print/g_printerr back to the host (twice-installed too)."""
     r = run("restore")
     assert r.returncode == 0
@@ -107,7 +107,7 @@ def test_regression_host_print_restored(run):
     assert r.stderr == b"err\n"
 
 
-def test_regression_assert_core_stays_in_tmp(run, tmp_path):
+def test_regression_core_in_tmp(run, tmp_path):
     """An aborting driver writes no core into the repository root."""
     before = {p.name for p in ROOT.iterdir() if p.name.startswith("core")}
     run("quiet")
