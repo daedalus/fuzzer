@@ -4515,12 +4515,16 @@ class OperatorEngine:
             # the whole corpus on every call.
             corpus = self.ctx.corpus
             next_idx = self._subtree_pop_next_idx
-            if next_idx > len(corpus):
-                next_idx = 0  # corpus was replaced/shrunk — restart harvesting
+            tail = getattr(self, "_subtree_pop_tail", None)
+            if next_idx > len(corpus) or (next_idx and corpus[next_idx - 1] is not tail):
+                # Replaced, shrunk or reordered: old donors may be gone.
+                self._subtree_population = SubtreePopulation()
+                next_idx = 0
             for seed in corpus[next_idx:]:
                 donor_tree = self._tree_mutator.parse(bytes(seed))
                 self._subtree_population.add(donor_tree, rng=rng)
             self._subtree_pop_next_idx = len(corpus)
+            self._subtree_pop_tail = corpus[-1] if corpus else None
 
             return bytearray(
                 self._tree_mutator.mutate_tree(

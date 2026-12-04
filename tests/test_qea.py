@@ -932,7 +932,8 @@ class TestIntegration:
 
         spec = Speciation(et, jaccard_threshold=0.3)
         species_map = spec.assign_species(qea.population)
-        assert len(species_map) >= 1
+        # disjoint edge sets at Jaccard 0.3: one species cannot hold them all
+        assert len(species_map) >= 2
 
     def test_full_lifecycle_no_crash(self):
         """Full init → pick → on_fuzz_result loop for 100 iterations."""

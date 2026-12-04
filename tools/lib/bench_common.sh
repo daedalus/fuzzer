@@ -7,20 +7,26 @@
 # Previous fuzzer runs (especially those killed by signals) leave
 # segments behind. Accumulation can cause shmget to fail or the
 # target to attach to stale segments.
+# Owner is column 3 of `ipcs -m`, matched exactly: a substring grep also hit
+# users whose names contain ours (foo vs foobar).
+_own_shm() {
+    ipcs -m 2>/dev/null | awk -v u="$(whoami)" '$3 == u {print $2}' || true
+}
+
 cleanup_shm() {
     local before shmids
-    before=$(ipcs -m 2>/dev/null | grep -c "$(whoami)" || true)
+    before=$(_own_shm | wc -l)
     # Capture matching SHM IDs into a variable first: under `set -o pipefail`,
     # piping straight into `while read` would abort the script (via `set -e`)
     # whenever grep finds no matches (the common case with no stale segments).
-    shmids=$(ipcs -m 2>/dev/null | grep "$(whoami)" | awk '{print $2}' || true)
+    shmids=$(_own_shm)
     if [[ -n "$shmids" ]]; then
         while read -r shmid; do
             ipcrm -m "$shmid" 2>/dev/null || true
         done <<< "$shmids"
     fi
     local after
-    after=$(ipcs -m 2>/dev/null | grep -c "$(whoami)" || true)
+    after=$(_own_shm | wc -l)
     if [[ "$before" -gt 0 ]]; then
         echo "[*] Cleaned $((before - after)) orphaned SHM segments ($before -> $after)"
     fi
@@ -125,6 +131,8 @@ check_coverage() {
 # on coverage-blind runs up to MAX_RETRIES (default 3) with SHM cleanup
 # between attempts.
 BENCH_MAX_RETRIES="${BENCH_MAX_RETRIES:-3}"
+# A positive integer or the default: `-le` on "foo" or 0 breaks the loop.
+[[ "$BENCH_MAX_RETRIES" =~ ^[1-9][0-9]*$ ]] || BENCH_MAX_RETRIES=3
 
 run_with_retry() {
     local log="$1"

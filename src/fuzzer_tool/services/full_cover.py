@@ -217,8 +217,7 @@ def _scan(
     dump_seeds = 0
     # Edge-set fingerprint -> the pool seed holding that exact set.
     twins: dict[bytes, str] = {}
-    start = time.time()
-    last = time.monotonic()
+    start = last = time.monotonic()
 
     for batch in iter_edges_pickle(dump_path):
         # Legacy dumps can hold empty dicts: no seeds, no status line.

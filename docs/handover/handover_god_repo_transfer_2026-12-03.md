@@ -50,7 +50,9 @@ fuzzer already does. The gaps are listed below, ranked.
   ARC ports, `test_shim_claim_race.py` from a TLC trace).
 - `CovRetryWitness.cfg` and `CrashPublishWitness.cfg`. Note: these show **documented
   divergences** (and what SIGKILL breaks). They do **not** show that an invariant's
-  guard is reachable, which is what God's `NoModel` does.
+  guard is reachable. God's `NoModel` does not show that either: it shows the axiom
+  set is satisfiable (some state satisfies `Axioms`). Guard reachability needs one
+  check per guard (F2).
 - A bad-state control for the extracted crash model:
   `test_regression_crash_publish_tla.py::_with_bad_init` ("non-vacuous invariant
   control"), which adds a bad state to Init and checks that the invariant catches it.
@@ -74,9 +76,12 @@ fuzzer already does. The gaps are listed below, ranked.
     (`pc # "idle" ~> pc \in {"idle", "failed"}`) under `Kill = FALSE`.
   - CovRetry: a retry sequence terminates.
   - ShimTable / ShimTableRace: a claim attempt eventually claims or drops.
-  - KillChildren: every spawned child is eventually reaped.
-  - Extractor: emit `WF_vars(Next)` and a per-machine `<>` goal (for example "every
-    entry call eventually returns"), so the liveness half of Rule 64 is automatic.
+  - KillChildren: once shutdown starts, every spawned child is eventually reaped
+    (the spec has no shutdown trigger and allows stuttering: add a shutdown action and
+    fairness on it and on child exit, or the goal fails on allowed behaviours).
+  - Extractor: emit a per-machine `<>` goal (for example "every entry call
+    eventually returns") with fairness on the actions that goal needs. `WF_vars(Next)`
+    alone only promises *some* step, not the one or the outcome the goal needs.
 - Negative control, God-style: a config that adds a circular wait (two actions each
   enabled only after the other) must violate the property.
 - Paired fairness, from Buddhism (`Samsara.cfg` / `Liberation.cfg`): for each liveness
@@ -111,9 +116,9 @@ fuzzer already does. The gaps are listed below, ranked.
   that `Quiet /\ sigKnown` is ever reached.
 - Mutated specs that fail an invariant show the guard is reachable in the *mutated*
   spec only. That is good evidence but not the same claim.
-- Action: for each such invariant add `Reach_<Name> == ~(Guard)` and a
-  `<Spec>Reach.cfg` listing them; the test asserts TLC reports **every** one as
-  violated. Cheap: one cfg and a few lines per spec, reusing the existing `_tlc` helpers.
+- Action: for each such invariant add `Reach_<Name> == ~(Guard)` and run each as its
+  own TLC check (TLC stops at the first violated invariant, so one cfg listing all of
+  them reports only one); the test asserts **every** one is violated. Cheap: one cfg and a few lines per spec, reusing the existing `_tlc` helpers.
 - Go one step further, as Epicurus does (`NoGodInAnyModel`, `NobodyIntervenes`):
   reachability of the guard alone can be met by a dull state. Also add a witness for
   each **interesting case** inside it. For `KnownImpliesReproducer`, show a reachable
@@ -131,8 +136,10 @@ fuzzer already does. The gaps are listed below, ranked.
   themselves (`ASSUME` lines, Init restrictions, guards on actions that stand for an
   environmental fact) are not each shown to be needed.
 - Action: list each spec's assumptions; for each, one mutation that removes it and
-  the invariant it should break. An assumption whose removal breaks nothing is either
-  redundant or the invariant is too weak; both are worth knowing.
+  the invariant it should break. A clean result only says the invariant holds in the
+  explored configuration without that premise: the cfg may still satisfy it (e.g.
+  `ShimTable_current.cfg` keeps `Gens = 3` after `ASSUME Gens >= 2` is removed), so
+  widen the cfg to violate the premise before calling it redundant or the invariant weak.
 
 ### F4. Compare state counts with an independent count
 
@@ -184,8 +191,9 @@ fuzzer already does. The gaps are listed below, ranked.
     the model.
   - Unstable edges are the same effect: the target is deterministic given its full
     state, but the bitmap is a partial view (`Part`). `Deus.tla`'s `Faithful` gives
-    the criterion: only an injective view has functional dynamics, and bitmap
-    collisions break injectivity. This is a framing for stability work
+    the criterion: a view has functional dynamics when states with the same view
+    always have the same next view. Injective suffices but is not needed; a bitmap
+    collision breaks it only when the colliding states then diverge. This is a framing for stability work
     (`handover_stability_theory_2026-12-01.md`), not a task by itself.
 
 ### F8. Lean for one unbounded result (lowest priority)

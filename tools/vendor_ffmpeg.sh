@@ -54,7 +54,6 @@ FFMPEG_UPSTREAM="https://github.com/FFmpeg/FFmpeg"
 FFMPEG_GIT_URL="${FFMPEG_GIT_URL:-$FFMPEG_UPSTREAM}"
 # Configure flags shared with build_targets.sh (asm off, explicit deps).
 . "$(dirname "$0")/lib/ffmpeg_config.sh"
-FFMPEG_FEATURE_FLAGS=$(ffmpeg_feature_flags)
 
 # ── Parse flags ──────────────────────────────────────────────────
 MODE="nosan"          # nosan | asan | fast
@@ -103,6 +102,9 @@ if [ "$TOP" -eq 0 ] && ! command -v "$CC" &>/dev/null; then
     echo "ERROR: $CC not found. Install clang: sudo apt install clang" >&2
     exit 1
 fi
+
+# Probe deps with the compiler this mode builds with (--fast: gcc).
+FFMPEG_FEATURE_FLAGS=$(FFMPEG_PROBE_CC="${FFMPEG_PROBE_CC:-$CC}" ffmpeg_feature_flags)
 
 # -fno-omit-frame-pointer: afl_shim.c's caller-context edge hashing walks
 # __builtin_return_address(1) into this library's frame (see FRAME_POINTER in

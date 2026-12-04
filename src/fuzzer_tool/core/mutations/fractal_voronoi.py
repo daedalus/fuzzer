@@ -159,7 +159,8 @@ class FractalVoronoiMutator(MutatorBase):
 
     The input buffer is mapped to a 2D grid and partitioned into cells
     via a multi-layer Voronoi hierarchy. Each cell is assigned a
-    sub-operator deterministically from its root hash. Boundary bytes
+    sub-operator deterministically from its root hash XOR a per-call salt
+    (0 when ``rng`` is None, so a call without an RNG is reproducible). Boundary bytes
     between cells receive blended mutations.
 
     Args:

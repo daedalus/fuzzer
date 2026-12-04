@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import sys
+import tokenize
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,55 +50,74 @@ def _strip_doc(body: list[ast.stmt]) -> list[ast.stmt]:
     return body[1:] if is_doc else body
 
 
-def _params(fn: _FuncDef) -> str:
-    # Drop a leading ``self`` so a method matches its module-level copy.
+def _params(fn: _FuncDef, method: bool) -> str:
+    # Drop a method's leading ``self`` so it matches its module-level copy;
+    # at module level ``self`` is an ordinary fixture.
     args = fn.args
     pos = args.args
-    if pos and pos[0].arg == SELF:
+    if method and pos and pos[0].arg == SELF:
         args = ast.arguments(**{**vars(args), "args": pos[1:]})
     return ast.dump(args)
 
 
-def _key(fn: _FuncDef) -> tuple | None:
+def _uses_self(body: list[ast.stmt]) -> bool:
+    return any(isinstance(n, ast.Name) and n.id == SELF for s in body for n in ast.walk(s))
+
+
+def _key(fn: _FuncDef, owner: str = "") -> tuple | None:
     body = _strip_doc(fn.body)
     if not body or (len(body) == 1 and isinstance(body[0], ast.Pass)):
         return None
 
     decos = tuple(ast.dump(d) for d in fn.decorator_list)
-    return (_params(fn), decos, tuple(ast.dump(s) for s in body))
+    # `self.helper()` resolves per class: identical text, different test.
+    receiver = owner if owner and _uses_self(body) else ""
+    kind = type(fn).__name__  # async and sync tests run differently
+    return (kind, receiver, _params(fn, bool(owner)), decos, tuple(ast.dump(s) for s in body))
+
+
+def _collected(tree: ast.Module):
+    """(owner, test function) pairs pytest collects: module-level tests and
+    methods of ``Test*`` classes (nested ``Test*`` classes too), never
+    anything inside a function."""
+    stack: list[tuple[str, list[ast.stmt]]] = [("", tree.body)]
+    while stack:
+        owner, body = stack.pop()
+        for node in body:
+            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                stack.append((node.name, node.body))
+            elif isinstance(node, _FuncDef) and node.name.startswith(TEST_PREFIX):
+                yield owner, node
 
 
 def _scan(path: Path, groups: dict) -> None:
-    # Module-level tests and methods of top-level/nested classes.
+    # tokenize.open honours the encoding cookie (PEP 263).
     try:
-        tree = ast.parse(path.read_text(), filename=str(path))
-    except SyntaxError as exc:
-        print(f"skip {path}: {exc.msg}", file=sys.stderr)
+        with tokenize.open(path) as fh:
+            tree = ast.parse(fh.read(), filename=str(path))
+    except (SyntaxError, UnicodeDecodeError) as exc:
+        print(f"skip {path}: {exc}", file=sys.stderr)
         return
 
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Module | ast.ClassDef):
+    for owner, fn in _collected(tree):
+        key = _key(fn, owner)
+        if key is None:
             continue
 
-        owner = node.name if isinstance(node, ast.ClassDef) else ""
-        for fn in node.body:
-            if not isinstance(fn, _FuncDef) or not fn.name.startswith(TEST_PREFIX):
-                continue
-
-            key = _key(fn)
-            if key is None:
-                continue
-
-            size = (fn.end_lineno or fn.lineno) - fn.lineno
-            groups[key].append(Hit(path, owner, fn.name, fn.lineno, size))
+        size = (fn.end_lineno or fn.lineno) - fn.lineno
+        groups[key].append(Hit(path, owner, fn.name, fn.lineno, size))
 
 
 def find_dups(roots: list[Path]) -> list[list[Hit]]:
     """Return groups of 2+ identical tests under *roots*, largest first."""
     groups: dict[tuple, list[Hit]] = defaultdict(list)
+    seen: set[Path] = set()  # overlapping roots: scan each file once
     for root in roots:
         files = [root] if root.is_file() else sorted(root.rglob(TEST_GLOB))
         for path in files:
+            if path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
             _scan(path, groups)
 
     dups = [g for g in groups.values() if len(g) > 1]

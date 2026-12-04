@@ -1024,6 +1024,7 @@ class CorpusManager:
             campaign_log.note_crash_error(verdict.signature)
             raise
         campaign_log.note_crash(verdict, counted_sig, result)
+        self._save_later_ubsan_sites(data, returncode, stderr, fault_addr)
         # Novel crashes return a base name string; duplicates return False.
         #
         # Publish the signature this crash was counted under, and the base
@@ -1059,6 +1060,35 @@ class CorpusManager:
         if alert and getattr(f, "_push", None) is not None:
             self._push_crash(result, returncode, stderr)
         return result
+
+    def _save_later_ubsan_sites(
+        self, data: bytes, returncode: int, stderr: str, fault_addr: int | None
+    ) -> None:
+        """Save one record per further UBSAN site this input reported.
+
+        The input-hash check would discard them (the input is already saved
+        under the first site), so only the signature decides here.
+        """
+        from fuzzer_tool.adapters.filesystem import classify_crash, save_crash
+        from fuzzer_tool.core.sanitizer import ubsan_report_tails
+
+        f = self.f
+        for tail in ubsan_report_tails(stderr)[1:]:
+            verdict = classify_crash(
+                data, returncode, tail, set(), f.crash_sigs, fault_addr=fault_addr
+            )
+            if not verdict.novel:
+                continue
+            save_crash(
+                data,
+                returncode,
+                tail,
+                f.crashes_dir,
+                f.crash_hashes,
+                f.crash_sigs,
+                fault_addr=fault_addr,
+                verdict=verdict,
+            )
 
     def _reproduces(self, data: bytes, verdict) -> bool:
         """True when one of ``repro_gate`` replays crashes as the same bug class.

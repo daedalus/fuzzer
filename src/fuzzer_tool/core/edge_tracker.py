@@ -620,6 +620,9 @@ class MinHashLSH:
     """
 
     def __init__(self, num_perm: int = 64, num_bands: int = 8, seed: int = 42):
+        # Each band needs at least one value: band_size 0 makes a zero step.
+        if num_bands < 1 or num_perm < num_bands:
+            raise ValueError(f"need 1 <= num_bands <= num_perm, got {num_bands} > {num_perm}")
         self.num_perm = num_perm
         self.num_bands = num_bands
         self.band_size = num_perm // num_bands

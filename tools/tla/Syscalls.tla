@@ -160,6 +160,11 @@ ReadExact(w, r, Ok(_, _), Raise(_, _)) ==
       [] w.procs[r] = "live"   -> Ok(w, "bytes") \/ Ok([w EXCEPT !.stale[r] = TRUE], "None")
       [] OTHER                 -> Ok(w, "bytes") \/ Ok(w, "None")
 
+\* reader.take_buffered(): the buffered bytes, no I/O. A live loader may still
+\* send the rest of a cut payload, so a stale reader stays stale.
+TakeBuffered(w, r, Ok(_, _), Raise(_, _)) ==
+    IF r = NONE THEN Raise(w, "AttributeError") ELSE Ok(w, "bytes")
+
 \* tempfile.TemporaryFile(): bounded like Spawn.
 FileOpen(w, Ok(_, _), Raise(_, _)) ==
     IF w.nfile = MaxProcs THEN FALSE

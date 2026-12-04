@@ -34,7 +34,8 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from types import MappingProxyType
 
 import numpy as np
 
@@ -208,6 +209,9 @@ CMPLOG_PAIRS_MAX = 5_000  # max unique operand pairs
 # as a named constant because collect_tokens()'s docstring referred to it by
 # name for a long time while it lived only as a local.
 CMPLOG_MAX_LINES_PER_READ = 10_000
+# Bytes of a newline-free FIFO tail carried to the next drain. Records are
+# one short line each; a longer tail is garbage and is dropped, not grown.
+_FIFO_PARTIAL_MAX = 64 * 1024
 # Coverage gains between halvings of the eviction credit accumulated by
 # tokens/pairs. Credit has to decay or it becomes permanent immunity, which
 # is what froze the pool before; halving keeps an operand that keeps proving
@@ -1570,6 +1574,8 @@ class CmplogCollector:
             # Reassemble lines split across drain boundaries. The carried
             # partial holds no newline, so it only extends the first line.
             self._fifo_partial += data
+            if len(self._fifo_partial) > _FIFO_PARTIAL_MAX:
+                self._fifo_partial = b""
             return self._parse_lines([], table) if table else []
         head = self._fifo_partial
         self._fifo_partial = data[last_nl + 1 :]
@@ -1907,18 +1913,18 @@ class CmplogCollector:
         self._sites.set_asserted(values)
 
     @property
-    def last_site_fired(self) -> dict[tuple[str, int], int]:
-        """Fires per site since the last reset (built on read)."""
-        return self._sites.last_fired()
+    def last_site_fired(self) -> Mapping[tuple[str, int], int]:
+        """Fires per site since the last reset (built on read; read-only view)."""
+        return MappingProxyType(self._sites.last_fired())
 
     @last_site_fired.setter
     def last_site_fired(self, values: dict[tuple[str, int], int]) -> None:
         self._sites.set_last_fired(values)
 
     @property
-    def last_site_asserted(self) -> dict[tuple[str, int], int]:
-        """Satisfied comparisons per site since the last reset."""
-        return self._sites.last_asserted
+    def last_site_asserted(self) -> Mapping[tuple[str, int], int]:
+        """Satisfied comparisons per site since the last reset (read-only view)."""
+        return MappingProxyType(self._sites.last_asserted)
 
     @last_site_asserted.setter
     def last_site_asserted(self, values: dict[tuple[str, int], int]) -> None:

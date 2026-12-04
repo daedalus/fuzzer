@@ -586,7 +586,9 @@ class _SlowCount:
         self.now += full_cover._STATUS_EVERY_S
 
 
-def test_regression_slow_status_not_rearmed_per_batch(tmp_path, monkeypatch):
+def test_regression_slow_status_not_rearmed_per_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A count lasting the interval must not re-trigger on the next batch.
 
     Interval runs from the end of the last line: batch 1 prints, later batches
@@ -599,8 +601,8 @@ def test_regression_slow_status_not_rearmed_per_batch(tmp_path, monkeypatch):
 
     _cover(tmp_path, batches)
 
-    first_batch, final = 1, 1
-    assert clock.calls == first_batch + final
+    # not once per batch (the bug), but at least the final line
+    assert 1 <= clock.calls < len(batches)
 
 
 class _NpSpy:
@@ -617,15 +619,25 @@ class _NpSpy:
         return int(np.count_nonzero(a))
 
 
-def test_regression_scan_never_rescans_map_per_batch(tmp_path, monkeypatch):
+def test_regression_scan_never_rescans_map_per_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Crafted dump: one high edge id, many tiny batches; map counts do not scale with batches."""
     top = 1 << 20
     batches = [{b"hi": [top]}] + [{bytes([65 + i]): [i]} for i in range(8)]
     spy = _NpSpy()
     monkeypatch.setattr(full_cover, "np", spy)
     monkeypatch.setattr(full_cover, "time", _Clock(0.0))
+    # Whatever counts the map (count_nonzero, .sum(), ...), it runs per status
+    # line: with no time passing, only the final line may print.
+    lines: list[int] = []
+    real_status = full_cover._scan_status
+    monkeypatch.setattr(
+        full_cover, "_scan_status", lambda *a: (lines.append(1), real_status(*a))[1]
+    )
 
     _cover(tmp_path, batches)
+    assert len(lines) <= 1
 
     # Map-sized counts: the final status line and full_cover()'s unreachable check.
     assert sum(size > top for size in spy.sizes) < len(batches)

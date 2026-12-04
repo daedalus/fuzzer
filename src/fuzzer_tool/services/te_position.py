@@ -50,10 +50,11 @@ def get_te_weighted_position(
 
     Returns position with highest TE to coverage, or None if no TE data.
     """
-    if not byte_edges:
+    # Stale TE data may name positions of a longer input: skip them first.
+    valid = [pos for pos in byte_edges if pos < input_length]
+    if not valid:
         return None
-    best_pos = max(byte_edges, key=lambda pos: sum(byte_edges[pos].values()))
-    return best_pos if best_pos < input_length else None
+    return max(valid, key=lambda pos: sum(byte_edges[pos].values()))
 
 
 def phase_lock(

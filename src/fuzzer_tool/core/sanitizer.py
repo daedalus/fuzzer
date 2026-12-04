@@ -562,6 +562,24 @@ def _ubsan_type(message: str) -> str:
     return _UBSAN_GENERIC_TYPE
 
 
+def ubsan_report_tails(stderr: str) -> list[str]:
+    """*stderr* from each distinct UBSAN site's report on (first one first).
+
+    Recover mode keeps running after a report, so one input can hit several
+    sites; each tail parses as that site's report.
+    """
+    if stderr.count(_UBSAN_RUNTIME_MARK) < 2:
+        return [stderr] if _UBSAN_RUNTIME_MARK in stderr else []
+    seen: set[str] = set()
+    tails = []
+    for m in _UBSAN_RUNTIME_RE.finditer(stderr):
+        if m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        tails.append(stderr[m.start() :])
+    return tails
+
+
 class SanitizerReport:
     """Parsed sanitizer output from a crashed process.
 

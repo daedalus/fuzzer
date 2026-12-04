@@ -30,6 +30,16 @@ _ffmpeg_links() {
         | ${FFMPEG_PROBE_CC:-clang} -x c - "$2" -o /dev/null 2>/dev/null
 }
 
+# True when <header> compiles and links with pkg-config's flags for <pc>.
+_ffmpeg_links_pc() {
+    local pcflags
+    pcflags=$(pkg-config --cflags --libs "$2" 2>/dev/null) || return 1
+    # Unquoted: the probe compiler and pkg-config's flags are word lists.
+    # shellcheck disable=SC2086
+    printf '#include <%s>\nint main(void){return 0;}\n' "$1" \
+        | ${FFMPEG_PROBE_CC:-clang} -x c - $pcflags -o /dev/null 2>/dev/null
+}
+
 # Print configure flags for every available dep. An absent one is dropped
 # with a warning on stderr: configure aborts on an --enable-X it cannot
 # satisfy, so a missing dev package costs one feature, not the build.
@@ -45,8 +55,9 @@ ffmpeg_feature_flags() {
         echo "note: $feature not found ($header, $lib) -- FFmpeg built without it" >&2
     done
 
-    # configure finds libxml2 through pkg-config.
-    if pkg-config --exists libxml-2.0 2>/dev/null; then
+    # configure finds libxml2 through pkg-config; a stale or foreign .pc file
+    # passes --exists, so also compile and link against what it reports.
+    if pkg-config --exists libxml-2.0 2>/dev/null && _ffmpeg_links_pc libxml/parser.h libxml-2.0; then
         flags="$flags --enable-libxml2"
     else
         echo "note: libxml2 not found (pkg-config libxml-2.0) -- no dash/imf demuxers" >&2

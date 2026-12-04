@@ -38,6 +38,7 @@ class TestIndividual:
         ind = Individual(data=b"test", seed_key="abc123")
         d = ind.to_dict()
         restored = Individual.from_dict(d)
+        assert seed_key(b"test") == seed_key(b"test")  # control: the reference is stable
         assert restored.seed_key == seed_key(b"test")
 
 

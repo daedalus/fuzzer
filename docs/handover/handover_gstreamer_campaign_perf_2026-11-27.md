@@ -2,7 +2,9 @@
 
 **Date:** 2026-11-26/27
 **Target:** `gstreamer_read_1.28.9_{asan,noasan}.so` (vendored, `tools/build_targets.sh`)
-**Status:** 0 crashes in ~1.02M execs. Seven fuzzer bugs found and merged (#470, #476-#481). Base-seed experiment done.
+**Status:** 0 crashes in ~1.02M execs. Fuzzer bugs fixed in #470, #476, #477, #478, #480 and #481 (two fixes); #479 only recorded the MC null budget result. Base-seed experiment done.
+
+**Unreconciled:** `tools/gen_ffmpeg_gst_seeds.py` also emits `gs_wav_blockalign_zero_take.wav`, listed there as a GStreamer SEGV. Replayed as an initial seed it should have produced a crash, so either it was not in this corpus (only the LZO seed is noted as excluded) or the 0-crash figure is wrong. Check the corpus before relying on it.
 
 ## 1. Campaigns
 
@@ -15,7 +17,7 @@
 | 9 | noasan | fresh, `--elo all` | 102k | 15.4k | 28 | 0 |
 | 10 | noasan | empty corpus, `--elo all`, `-m 8192` | 157k | 14.9k | 44 | 0 |
 
-All runs: `-D mkv.dict riff.dict isomp4.dict`, `--push-on-crash`. Corpus `~/fuzzing/corpus_gstreamer/` (seeds from `tools/gen_ffmpeg_gst_seeds.py --target gstreamer`, 9 MB LZO seed excluded). Coverage plateaus near 15.4k edges.
+All runs: `-D mkv.dict riff.dict isomp4.dict`, `--push-on-crash`. Runs 1-9: corpus `~/fuzzing/corpus_gstreamer/` (seeds from `tools/gen_ffmpeg_gst_seeds.py --target gstreamer`, 9 MB LZO seed excluded). Run 10: an empty on-disk corpus (only what the fuzzer itself seeds an empty corpus with). Coverage plateaus near 15.4k edges.
 
 ## 2. Bugs fixed
 
@@ -58,7 +60,7 @@ Question: from an empty corpus, does the fuzzer reach the base seeds?
 
 Edge sets: both 7,879; base-only 2,309; fuzzed-only 6,883.
 
-Reading: every container is found from nothing; the MP4 family lags (nested atoms with consistent sizes/offsets). Base-only edges are likely valid-file paths (track setup, sample tables) — not verified per function. Fuzzed-only edges are presumably error paths. **Conclusion: base seeds are needed; add them to the GStreamer corpus.** Artifacts: `~/fuzzing/experiments/gst_reach/` (`report.txt`, both edge pickles, `campaign.log`). Analysis script was ad hoc (not committed).
+Reading: from nothing the fuzzer reaches edges in every container's parser (edge overlap only: whether it produced files those parsers accept was not checked; error paths count too); the MP4 family lags (nested atoms with consistent sizes/offsets). Base-only edges are likely valid-file paths (track setup, sample tables) — not verified per function. Fuzzed-only edges are presumably error paths. **Conclusion: base seeds are needed; add them to the GStreamer corpus.** Artifacts: `~/fuzzing/experiments/gst_reach/` (`report.txt`, both edge pickles, `campaign.log`). Analysis script was ad hoc (not committed).
 
 ## 4. Open items
 

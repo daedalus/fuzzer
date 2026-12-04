@@ -230,6 +230,10 @@ def test_single_edge_lookups_match_batch_path():
     c = _fit(_random_seeds(rng))
     seen = sorted({e for s in _random_seeds(np.random.default_rng(11)).values() for e in s})
     unseen = [0, 7, 1 << 40, -3, int(c._heads.max()) + 1]  # adversarial: absent, past max
+    # control (Rule 46): the batch-path oracle agrees with a second run of itself
+    first = [(_leader_oracle(c, e, c._leader), _leader_oracle(c, e, c._medoid)) for e in seen]
+    again = [(_leader_oracle(c, e, c._leader), _leader_oracle(c, e, c._medoid)) for e in seen]
+    assert first == again
     for e in seen + unseen:
         assert c.cluster_of(e) == _leader_oracle(c, e, c._leader)
         assert c.medoid_of(e) == _leader_oracle(c, e, c._medoid)

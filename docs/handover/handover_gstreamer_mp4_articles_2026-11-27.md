@@ -57,9 +57,9 @@ Not in the post: harness, engine, coverage measurement.
 
 | Article technique | fuzzer-tool | Gap |
 |---|---|---|
-| Constrain input to `qtdemux` (A2) | `targets/gstreamer_read.c`: typefind → demuxer, pushed directly | none |
+| Constrain input to `qtdemux` (A2) | `targets/gstreamer_read.c`: typefind → demuxer, pushed directly | **partial**: an input that stops typefinding as MP4 goes to another demuxer; nothing forces `qtdemux` |
 | `stsd`-only mutation + ancestor size fixup (A3) | `mp4_stsd_mutate` + `mp4_path.splice`: walks the real tree, also fixes `stco`/`co64` | none |
-| 50% size repair (A3) | 50/50 repair draws in `mp4_stsd`, `mp4_atom` | none |
+| 50% size repair (A3) | `mp4_stsd`'s 50/50 draws repair entry counts and sample-entry sizes; `splice` always rewrites the `stsd` size itself. `mp4_atom` can leave a size stale, but on a random atom | **partial**: no targeted stale-`stsd`-size campaign |
 | Static templates (A3 limitation) | `mp4_atom_transplant` grafts donor atoms between corpus files | none |
 | Single atom (A3 limitation) | `mp4_atom_mutate`: ~25 atom types (`stts`, `stsc`, `stsz`, `trun`, `elst`, …) | none |
 | Video/audio only (A3 limitation) | `mp4_stsd.Kind.OTHER` is opaque: `tx3g`, `wvtt`, `stpp`, `c608` fields untouched | **yes** |
@@ -71,13 +71,14 @@ Not in the post: harness, engine, coverage measurement.
 ## TODO (ordered)
 
 1. **Calibration (do first).**
-   - Build GStreamer 1.28.1 (A's 3 bugs) and 1.24.9 (B's 8 `qtdemux` bugs): `tools/build_targets.sh --gstreamer-version=<v>`.
-   - Fuzz with the MP4 operators and count rediscoveries out of 11.
+   - Vendor, then build GStreamer 1.28.1 (A's bugs, incl. CVE-2026-46471) and 1.24.9 (B's 8 `qtdemux` bugs): `tools/vendor_gstreamer.sh --version=<v>`, then `tools/build_targets.sh --gstreamer-version=<v>` (build_targets skips a version that is not vendored).
+   - Positive control first: replay a known-crashing input per CVE (or a seed reaching its function) to show each bug is reachable by this harness; without it a low count measures the corpus, not the operators.
+   - Fuzz with the MP4 operators and count rediscoveries out of 12 (A's 4 incl. CVE-2026-46471, B's 8).
    - Record the result in `docs/AB_LEDGER.md` (Hard Rule 59), with an A/A control.
    - This decides whether items 2–4 are worth building.
 2. **ISOBMFF box-tree reshape.**
    - Add a size-first, header-inclusive layout to `parse_tlv` / `resize_tlv_value` (`core/structural_constraints.py`).
-   - That arms `tlv_reshape` for MP4, giving reparent and nest edits through Prüfer trees with no new operator.
+   - That arms `tlv_reshape` for MP4, giving reparent and nest edits through Prüfer trees. It also needs an ISOBMFF box schema (which types are containers, box-specific prefixes such as `meta`'s version/flags and `stsd`'s entry count): `tlv_reshape` serializes an internal node as its child frames only, so a schema-less reshape emits boxes `qtdemux` rejects.
    - Seeds: `tools/gen_isobmff_tree_seeds.py` (`prufer` shapes, labels from `isomp4.dict`), output under `~/fuzzing/`.
 3. **Field-aware text/subtitle sample entries** in `mp4_stsd` (`tx3g`, `wvtt`, `stpp`, `c608`).
 4. **`qtdemux` CVE seeds** in `gen_ffmpeg_gst_seeds.py` (`gs_` prefix), built from the 1.28.2 / 1.24.10 fix diffs.

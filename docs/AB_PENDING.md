@@ -40,7 +40,7 @@ Status: **U** unmeasured · **S** synthetic/harness only · **N** null/inconclus
 | Waypoint race (`--waypoints`) | Seeds stratified by deepest ICFG dominator of the target; active stratum's energy doubles while min distance sets records | U | `--set fuzzgoat_dir258`, `--waypoints` vs plain directed, time-to-target, A/A first |
 | Dead-target proofs (`--prove-dead`) | Drop directed targets proven unreachable over a byte-level relaxed call graph | U | `fuzzgoat_dir258` plus one dead target, `--prove-dead` vs off, time-to-target, A/A first |
 | Newest-seed picker (`--seed-newest-scheduler`) | Growing-tree pick: newest with prob p, else random | U | arms `seed-newest-p{0,30,60,100}`, `seed-round-robin` vs `baseline`; compare lineage shape |
-| Entropic seed (`--entropic-seed`) | libFuzzer Entropic energy | N | fuzzgoat null (9W/7L); png/grep, `--elo` vs weighted |
+| Entropic seed (`--entropic-seed`) | libFuzzer Entropic energy | N | fuzzgoat null (9W/7L); png/grep, `--elo` vs weighted. `bench_paired.py` has no entropic arm yet: add one (base `elo`) before running |
 | Good-Turing seed/op/pos (`--good-turing-seed`, `--op-good-turing`, `--pos-good-turing`, `--good-turing-estimator`) | Unseen-edge mass per seed / op / bin | U | `elo-good-turing-seed`, `elo-op-good-turing` vs `elo`, `pos-arena-good-turing`; prior sweep; add `elo-good-toulmin-seed` |
 | DPP seed arm (`--seed-dpp-scheduler`) | DPP over hashed edge sets | N | 5W/15L p=0.041 (Holm 0.083); `--reps 3`; as Elo arm vs `elo` |
 | Gram eigenvector seed arm (`--seed-gram-scheduler`, `--seed-gram-mode {peripheral,central}`) | Tickets from the top eigenvector of B = A Aᵀ (core-stripped incidence), matrix-free | N | `--set ffmpeg` (9.0.2 noasan, audio-only component set, 1 core), 10 seeds x 3 reps x 5k execs, sole arm vs `baseline`. peripheral W2 L8 (McNemar p=0.109), central W1 L9 (p=0.0215, Holm 0.043); med Δ edges -1043 / -983, noise 1216 / 1451. No A/A control, 10 cells; read as "no gain", not as a measured loss |
@@ -50,7 +50,7 @@ Status: **U** unmeasured · **S** synthetic/harness only · **N** null/inconclus
 | FESS cell novelty (`--fess-cell-novelty`) | Credit edges new to the seed's cell; prefer cells with recent in-cell novelty | U | `seed-fess-novelty` vs `seed-fess`; fuzzgoat (clang) 20 seeds x 10k + A/A |
 | Advisors (`--advisors`) | Per seed stage, i2s / token / cond advisors each run one free deduped move from recorded cmplog state | U | `advisors` vs `baseline`; fuzzgoat (clang) 20 seeds x 10k + A/A; FFmpeg if not NULL |
 | Plateau groups (`--plateau-groups`) | Seeds whose boring mutants take each other's exact path share one lottery currency | U | `plateau-groups` vs `seed-lottery-currency`; fuzzgoat (clang) 20 seeds x 10k + A/A; FFmpeg if not NULL |
-| Doppler energy (`--schedule doppler`) | Power-Doppler seed energy | U | vs `fast` |
+| Doppler energy (`--schedule doppler`) | Power-Doppler seed energy | U | vs `--schedule fast`; `bench_paired.py` has neither arm yet: add both (base `fast`) before running |
 | Consolidated seed arm | Merged seed-arm features | U | vs `p2c`/`drr` |
 | OS/net ports (`mlfq`, `stride`, `eevdf`, `bfq`, `sfq`, `codel`, `aimd`, `p2c`, `op_stride`, `op_p2c`) | Kernel/network schedulers as seed/op arms | U | each vs `seed_round_robin`/`drr` |
 | Classic op arms (`op_hrrn`, `op_qlearn`, `op_tabu`, `op_hill_climb`) | HRRN, Q-learning, tabu search, hill climbing as op arms | U | each vs `op_p2c`/`eps_greedy` under `--elo`; fuzzgoat (clang) 20 seeds x 10k + A/A |
@@ -109,11 +109,11 @@ All pair against `pos-arena-uniform`.
 | Hotspot (`--pos-hotspot`) | Offsets by unsolved-CondStmt count (soksolv) | U | `pos-arena-hotspot` on a cmplog target; must beat `cmplog` |
 | Mutable (`--pos-mutable SPEC`) | User-declared byte ranges (hodor) | U | fuzzgoat with a hand-written spec vs `pos-arena-uniform`; needs a bench arm taking a spec |
 | Kadane (`--pos-kadane`) | Max-excess window over bin rates | S | `pos-arena-kadane`; window hook rides with it |
-| effector / token / chunk / changed / rare_mask | Det-stage map, dict tokens, chunk kinds, path-hash credit, FairFuzz mask | U | `pos-arena-{…}` on png_read |
+| effector / token / chunk / changed / rare_mask | Det-stage map, dict tokens, chunk kinds, path-hash credit, FairFuzz mask | U | `pos-arena-{…}` on png_read; `pos-arena-effector` is not registered in `bench_paired.py` yet: add it first |
 | Consolidated (`--pos-consolidated`) | Merged learning arms | U | `pos-arena-consolidated` |
 | Centroid (`pos_centroid`, `--cluster-jaccard`) | Cluster medoid offsets | N | inside control; seeded corpus needed |
 | e-means (`--pos-emeans`, `--pos-emeans-tau`) | 1-D e-means codebook of gain offsets | S | `pos-arena-emeans`; then `pos-arena-emeans-revive` at tau 0.1 and 0.3 vs tau 0 (SuperEMeans post: 0.3 beat 0.1 at d >= 1024; faiss: revival hurts at d <= 2). Must beat `changed`/`kadane` |
-| Fibonacci vs round robin | Bin visit order | N | `--reps >= 3` on png_read |
+| Fibonacci vs round robin | Bin visit order | N | `--reps >= 3` on png_read (ledger #10-#12 null; fuzzgoat runs do not count, see TODO) |
 | Phase lock | Record-stride extrapolation of TE map | U | lock rate by stride; 64-byte TE cap cost |
 
 ## Operators

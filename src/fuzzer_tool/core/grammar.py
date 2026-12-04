@@ -1483,6 +1483,10 @@ class TreeMutator:
             donor = population.sample(target.rule, rng=rng)
             if donor is None or donor is target:
                 continue
+            # A donor harvested from this very input (or an equal subtree)
+            # would hand back the original bytes.
+            if donor.serialize() == target.serialize():
+                continue
             if target is tree:
                 # Root itself is the splice point: it has no parent to
                 # rewrite in place, so the donor subtree simply becomes the

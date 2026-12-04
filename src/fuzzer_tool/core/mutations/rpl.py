@@ -246,7 +246,7 @@ def mutate_rpl(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes | N
         _fix_catalog(hdr, old_len, len(gap))
 
     out = b"".join(hdr) + gap + b"".join(new_rows)
-    # A cut row would contradict the repaired count.
-    if recount and len(out) > max_len:
+    # A cut row would contradict the count (repaired or, for SWAP, kept).
+    if op in _FRAME_OPS and len(out) > max_len:
         return None
     return out[:max_len]

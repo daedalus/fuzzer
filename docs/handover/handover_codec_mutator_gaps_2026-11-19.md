@@ -81,7 +81,7 @@ Registry: ~320 ops over 8 bands. Byte/bit/numeric breadth is saturated; gaps are
 | ID | Op | Target | Note | Cost |
 |---|---|---|---|---|
 | N1 | `regex_ast_mutate` | grep, fgrep | Parse pattern → classes, quantifiers, groups, backrefs; mutate nodes. Only `regex_bomb` today. Pairs with TODO "Regex dictionary tokens". | M |
-| N2 | `check_digit_fix` | secp256k1, brainflayer | Base58Check, Luhn repair after mutation; `rs_fix`/`poly1305_fix` pattern. | S |
+| N2 | `check_digit_fix` | none yet: `secp256k1_read` (raw DER, fixed-width keys) and `brainflayer_read` (bloom trailer, raw hash160) carry no Base58Check or Luhn field; needs a target that parses one (address/IBAN/card text) | Base58Check, Luhn repair after mutation; `rs_fix`/`poly1305_fix` pattern. | S |
 | N3 | NAL emulation-prevention | ffmpeg | `nal.py` ignores `00 00 03`: unescape → mutate → re-escape. Do with C17. | S |
 
 ### N-tier 2 — open in `docs/TODO.md`, unbuilt
@@ -100,14 +100,15 @@ XML/HTML/SVG, PDF, YAML/TOML/INI, HTTP/1 (+chunked), bzip2/xz/zstd, pcap (only `
 
 ### Measurement debt (higher yield than new ops)
 
-Unmeasured, scripted-RNG tests only: FXT eight, the "eleven" numeric/text/merge ops, `arith_mid`, `bit_cross`, the 2026-09-30 ten, `token_repair`, `g711_mutate`, `tlul_mutate`, `line_code`. Each holds a scheduler slot. Fuzzgoat A/B (Rule 52), drop zero-yield arms.
+Unmeasured, scripted-RNG tests only (a subset; `docs/TODO.md` lists more, e.g. `bit_set`/`bit_clear`/`or_mask`, `rev_circuit`/`bit_swap_*`): FXT eight, the "eleven" numeric/text/merge ops, `arith_mid`, `bit_cross`, the 2026-09-30 ten, `token_repair`, `g711_mutate`, `tlul_mutate`, `line_code`. Each holds a scheduler slot. Fuzzgoat A/B (Rule 52), drop zero-yield arms — but only format-generic ones: fuzzgoat feeds no G.711, TL-UL or line-coded data, so those sniffers decline there and need a matching target before any prune decision.
 
 ## Sketch (C2, representative)
 
 ```python
 # core/mutations/opus.py
-_TOC_CODE_MASK = 0x03          # RFC 6716 §3.1
-_MAX_FRAMES = 48               # RFC 6716 §3.2.5
+_TOC_CODE_MASK = 0x03  # RFC 6716 §3.1
+_MAX_FRAMES = 48  # RFC 6716 §3.2.5
+
 
 def mutate(data: bytes, max_len: int, rng: RandPool) -> bytes:
     """Mutate one Opus packet's TOC / frame-count / length coding."""

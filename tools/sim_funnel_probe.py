@@ -539,7 +539,7 @@ def run_trial(
     miss = [table.lookup(e) for e in absent]
 
     return TrialStats(
-        1 - len(placed) / len(ids),
+        1 - len(placed) / len(ids) if ids else 0.0,
         *_summary(hits),
         *_summary(miss),
     )
