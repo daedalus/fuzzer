@@ -5279,7 +5279,8 @@ __AFL_NO_COV static size_t __afl_readable_len(const void *p, size_t want) {
  * A slot is one word: fingerprint high 48 bits | 16-bit generation (0 =
  * never written). 2^18 slots keep ffmpeg's ~85k distinct records per drain
  * near 30% load; 2^17 x 16 B slots (same 2 MB) overflowed the probe window
- * and re-emitted ~2% of repeats, and ran 20% slower. */
+ * and re-emitted ~2% of repeats, and ran slower (synthetic: 13.7 vs 8.6
+ * ns/record, PR #101). */
 #define CMPLOG_DEDUP_SLOTS  (1u << 18)
 #define CMPLOG_DEDUP_PROBES 8
 #define CMPLOG_DEDUP_GEN_MASK 0xffffULL
@@ -8751,11 +8752,20 @@ __AFL_GCC_NO_COV void __afl_signals_claim(void) {
  * owner and end this thread; returns only when no guard runs. */
 __AFL_GCC_NO_COV static void __afl_worker_jump(int code) {
     if (!__afl_guards_active || !__afl_exit_sig_ready()) return;
+    pthread_detach(pthread_self());
+
+    /* First escape wins: a second worker must not overwrite (or re-arm after
+     * the owner cleared) the code in flight; it waits for it and ends. */
+    sig_atomic_t none = 0;
+    if (!__atomic_compare_exchange_n((sig_atomic_t *)&__afl_exit_pending, &none, code, 0,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        while (__afl_exit_pending && __afl_guards_active)
+            usleep(__AFL_TIMEOUT_FAST_TICK_US);
+        pthread_exit(NULL);
+    }
     __afl_exit_tries = 0;
     __afl_exit_parked = 0;
     __afl_exit_pc = 0;
-    __afl_exit_pending = code;
-    pthread_detach(pthread_self());
 
     /* Re-sent while the owner defers (see __afl_exit_defer). */
     pthread_t owner = __atomic_load_n(&__afl_guard_owner, __ATOMIC_RELAXED);
