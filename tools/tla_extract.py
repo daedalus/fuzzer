@@ -3876,10 +3876,22 @@ def _build_trim_retire() -> Model:
     return Model(name, tla, inv)
 
 
+def _build_rand_pool() -> Model:
+    """TLA+ from the real RandPool driven at a 4-word pool (tools/tla_rand_pool.py)."""
+    import tla_rand_pool  # numpy: only this machine pays the import
+
+    seen, edges = tla_rand_pool.explore()
+    violations = tla_rand_pool.check(seen)
+    if violations:
+        raise ViolationError(f"rand pool invariants violated: {violations[:4]}")
+    return Model(*tla_rand_pool.emit(seen, edges))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
     "crash_publish": _build_crash_publish,
     "hang_dedup": _build_hang_dedup,
     "trim_retire": _build_trim_retire,
+    "rand_pool": _build_rand_pool,
 }
 
 # ── TLC ────────────────────────────────────────────────────────────
