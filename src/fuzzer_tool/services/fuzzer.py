@@ -5746,7 +5746,7 @@ class Fuzzer:
             # already preloaded via LD_PRELOAD by ldpreload_wrapper.py.
             target_is_ubsan = any(_detect_ubsan(t) for t in san_targets)
             if target_is_ubsan:
-                from fuzzer_tool.cli.ldpreload_wrapper import _UBSAN_DEFAULTS
+                from fuzzer_tool.adapters.sanitizer_env import _UBSAN_DEFAULTS
 
                 ubsan_opts = os.environ.get("UBSAN_OPTIONS", "")
                 opt_parts = [p for p in ubsan_opts.split(":") if p] if ubsan_opts else []
@@ -8911,7 +8911,7 @@ class Fuzzer:
     @staticmethod
     def _setup_asan_env(env: dict) -> None:
         """Set LD_PRELOAD and ASAN_OPTIONS for an ASAN-instrumented target."""
-        from fuzzer_tool.cli.ldpreload_wrapper import (
+        from fuzzer_tool.adapters.sanitizer_env import (
             ASAN_RELEASE_TO_OS,
             ASAN_STRICT_DEFAULTS,
             _resolve_asan,
@@ -8957,7 +8957,7 @@ class Fuzzer:
     @staticmethod
     def _setup_msan_env(env: dict) -> None:
         """Set MSAN_OPTIONS for an MSan-instrumented target (OSS-Fuzz defaults)."""
-        from fuzzer_tool.cli.ldpreload_wrapper import _MSAN_DEFAULTS
+        from fuzzer_tool.adapters.sanitizer_env import _MSAN_DEFAULTS
 
         msan_opts = env.get("MSAN_OPTIONS", "")
         opt_parts = [p for p in msan_opts.split(":") if p] if msan_opts else []
@@ -11371,6 +11371,7 @@ class Fuzzer:
                 ga_data = self._state_store.get("ga")
                 if self.resume and ga_data is not None:
                     self.ga.from_dict(ga_data)
+                    self.ga.rescore(self._edge_tracker)
                     print(f"[*] GA: loaded state from state store (gen={self.ga.generation})")
                 print(
                     f"[*] GA: pop_size={self.ga.pop_size}, "
@@ -11415,6 +11416,7 @@ class Fuzzer:
                 qea_data = self._state_store.get("qea")
                 if self.resume and qea_data is not None:
                     self.qea.from_dict(qea_data)
+                    self.qea.rescore(self._edge_tracker)
                     print(f"[*] QEA: loaded state from state store (gen={self.qea.generation})")
                 print(
                     f"[*] QEA: pop_size={self.qea.pop_size}, "

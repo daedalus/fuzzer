@@ -513,6 +513,16 @@ class GALifecycle:
         self.population = [Individual.from_dict(d) for d in data.get("population", [])]
         self.generator_stats = data.get("generator_stats", self.generator_stats)
 
+    def rescore(self, edge_tracker: EdgeTracker) -> None:
+        """Re-read each individual's edges and refit fitness after a resume.
+
+        Saved edge counts and fitness date from the save; coverage (and the
+        tracker's keys) may have moved since.
+        """
+        for ind in self.population:
+            ind.edge_count = len(edge_tracker.seed_edges.get(ind.seed_key, ()))
+        self._evaluate_all(edge_tracker)
+
     def save(self, path: Path):
         """Persist GA state to disk (legacy interface)."""
         path.write_text(json.dumps(self.to_dict(), indent=2))

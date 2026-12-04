@@ -992,6 +992,7 @@ class QEALifecycle:
                 # (Δθ=0, no rotation) with the elitist replacement they
                 # presuppose.
                 parent.best_collapsed = self._last_collapsed
+                parent.seed_key = key16(parent.best_collapsed)  # scored by the new best
                 parent.edge_count = edge_count
             if self.use_correlation and self._last_parent.coupling is not None:
                 update_couplings(
@@ -1232,6 +1233,16 @@ class QEALifecycle:
         self.species_count = data.get("species_count", 0)
         self.population = [QEAIndividual.from_dict(d) for d in data.get("population", [])]
         self.generator_stats = data.get("generator_stats", self.generator_stats)
+
+    def rescore(self, edge_tracker: EdgeTracker) -> None:
+        """Re-read each individual's edges and refit fitness after a resume.
+
+        Saved edge counts and fitness date from the save; coverage (and the
+        tracker's keys) may have moved since.
+        """
+        for ind in self.population:
+            ind.edge_count = len(edge_tracker.seed_edges.get(ind.seed_key, ()))
+        self._evaluate_all(edge_tracker)
 
     def save(self, path: Path):
         """Persist QEA state to disk (legacy interface)."""
