@@ -1243,6 +1243,7 @@ class QEALifecycle:
         for ind in self.population:
             ind.edge_count = len(edge_tracker.seed_edges.get(ind.seed_key, ()))
         self._evaluate_all(edge_tracker)
+        self._update_stats()  # report.py reads best/avg before the next generation
 
     def save(self, path: Path):
         """Persist QEA state to disk (legacy interface)."""

@@ -195,6 +195,11 @@ class _DeadProc:
         return 1
 
 
+def _no_killpg(monkeypatch):
+    # _DeadProc has no real pid; _abandon's killpg(None) would raise TypeError.
+    monkeypatch.setattr("fuzzer_tool.adapters.forkserver.os.killpg", lambda *_: None)
+
+
 def _armed(runner, t: FakeTime):
     runner.attach_backoff(_backoff(t))
     t.advance(SHORT_LIFE)
@@ -206,6 +211,7 @@ class TestForkserverSite:
         t = FakeTime()
         r = ForkserverRunner("/fake/target")
         monkeypatch.setattr(r, "start", lambda: False)
+        _no_killpg(monkeypatch)
         _armed(r, t)
         r._ready = True
         r._proc = _DeadProc()
@@ -219,6 +225,7 @@ class TestForkserverSite:
         monkeypatch.setattr("time.sleep", slept.append)
         r = ForkserverRunner("/fake/target")
         monkeypatch.setattr(r, "start", lambda: False)
+        _no_killpg(monkeypatch)
         r._ready = True
         r._proc = _DeadProc()
 

@@ -887,6 +887,9 @@ class CmplogCollector:
         # -- carried over so a line split across two drains isn't parsed
         # (and discarded) as two partial records.
         self._fifo_partial: bytes = b""
+        # Set when a line outgrew _FIFO_PARTIAL_MAX: bytes through its
+        # newline are dropped, so its tail is never parsed as a record.
+        self._fifo_discard = False
         self.tokens: list[bytes] = []
         self._token_set: set[bytes] = set()
         # Operand pairs: (operand_a, operand_b) for input-to-state matching
@@ -1569,16 +1572,32 @@ class CmplogCollector:
         _FifoDrain, so there is no on-disk backlog to manage.
         """
         data = self._fifo.drain() if self._fifo else b""
+
+        # Finish dropping an overlong line: skip through its newline.
+        if self._fifo_discard:
+            nl = data.find(b"\n")
+            if nl == -1:
+                return self._parse_lines([], table) if table else []
+            self._fifo_discard = False
+            data = data[nl + 1 :]
+
         last_nl = data.rfind(b"\n")
         if last_nl == -1:
             # Reassemble lines split across drain boundaries. The carried
             # partial holds no newline, so it only extends the first line.
-            self._fifo_partial += data
-            if len(self._fifo_partial) > _FIFO_PARTIAL_MAX:
+            if len(self._fifo_partial) + len(data) > _FIFO_PARTIAL_MAX:
                 self._fifo_partial = b""
+                self._fifo_discard = True
+            else:
+                self._fifo_partial += data
             return self._parse_lines([], table) if table else []
+
+        # Carry the trailing partial line, under the same cap.
         head = self._fifo_partial
-        self._fifo_partial = data[last_nl + 1 :]
+        self._fifo_partial = b""
+        self._fifo_discard = len(data) - last_nl - 1 > _FIFO_PARTIAL_MAX
+        if not self._fifo_discard:
+            self._fifo_partial = data[last_nl + 1 :]
 
         # Same cap as the file path: the remainder is dropped, not deferred.
         # Cap before joining, so dropped lines are never copied.

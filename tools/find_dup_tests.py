@@ -76,15 +76,31 @@ def _key(fn: _FuncDef, owner: str = "") -> tuple | None:
     return (kind, receiver, _params(fn, bool(owner)), decos, tuple(ast.dump(s) for s in body))
 
 
+def _test_off(node: ast.stmt) -> bool:
+    """``__test__ = False`` in a class body (pytest's opt-out)."""
+    if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Constant):
+        return False
+    named = any(isinstance(t, ast.Name) and t.id == "__test__" for t in node.targets)
+    return named and node.value.value is False
+
+
+def _collectable(cls: ast.ClassDef) -> bool:
+    """pytest skips ``Test*`` classes with ``__init__`` or ``__test__ = False``."""
+    if not cls.name.startswith("Test"):
+        return False
+    init = any(isinstance(n, _FuncDef) and n.name == "__init__" for n in cls.body)
+    return not init and not any(_test_off(n) for n in cls.body)
+
+
 def _collected(tree: ast.Module):
     """(owner, test function) pairs pytest collects: module-level tests and
-    methods of ``Test*`` classes (nested ``Test*`` classes too), never
+    methods of collectable ``Test*`` classes (nested ones too), never
     anything inside a function."""
     stack: list[tuple[str, list[ast.stmt]]] = [("", tree.body)]
     while stack:
         owner, body = stack.pop()
         for node in body:
-            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            if isinstance(node, ast.ClassDef) and _collectable(node):
                 stack.append((node.name, node.body))
             elif isinstance(node, _FuncDef) and node.name.startswith(TEST_PREFIX):
                 yield owner, node

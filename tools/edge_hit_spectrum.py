@@ -49,6 +49,9 @@ class Ctx(Enum):
     OFF = "0"
 
 
+_FILE_MODE = 0o666  # open(2) default before umask
+
+
 class Spectrum:
     """Summed hit counts per edge, kept in first-seen order."""
 
@@ -86,13 +89,27 @@ class Spectrum:
     def save(self, path: Path) -> None:
         # A fresh file, renamed over *path*: EdgePickleWriter appends to an
         # existing pickle and skips keys it already holds (stale spectrum).
-        tmp = Path(f"{path}.tmp")
-        tmp.unlink(missing_ok=True)
+        # mkstemp: unique, O_EXCL-created, so no fixed name to clobber or race.
+        path = Path(path)
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        os.close(fd)
+        tmp = Path(name)
+
+        # mkstemp makes 0600; keep the umask-derived mode a plain open() gave.
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(tmp, _FILE_MODE & ~umask)
+
         writer = EdgePickleWriter(tmp)
-        writer.open()
-        writer.write([(IDS_KEY, self.ids()), (TOTALS_KEY, self.totals())])
-        writer.close()
-        os.replace(tmp, path)
+        try:
+            writer.open()
+            writer.write([(IDS_KEY, self.ids()), (TOTALS_KEY, self.totals())])
+            writer.close()
+            os.replace(tmp, path)
+        except BaseException:
+            writer.close()
+            tmp.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def load(cls, path: Path) -> Spectrum:

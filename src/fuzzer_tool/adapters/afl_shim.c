@@ -7034,11 +7034,27 @@ static int __afl_guard_index(int sig);
  * threads at once, the latest outermost one wins. */
 static volatile int __afl_guards_active = 0;
 static pthread_t __afl_guard_owner;
-/* __AFL_JMP_EXIT | status from a worker's exit(), for the owner. */
+/* __AFL_JMP_EXIT | status from a worker's exit(), for the owner. Atomic
+ * everywhere: workers write it, the owner (and its handler) take it. */
 static volatile sig_atomic_t __afl_exit_pending = 0;
+/* A worker claimed an escape. Held from the claim until the frame that
+ * took it has popped (or the next outermost entry): clearing pending in the
+ * handler re-opened the claim, and a second worker ran the landing again
+ * with its own code. */
+static volatile int __afl_exit_claimed = 0;
+static __thread int __afl_exit_took = 0;   /* this landing took a worker's escape */
 /* si_addr of the last guarded crash on this thread; read by
  * __afl_last_fault_addr() (guard-page overread labelling). */
 static __thread uintptr_t __afl_guard_fault = 0;
+
+/* Test seam: -D__AFL_TEST_LANDING_HOOK=fn calls fn(code) at the top of
+ * the landing, to force a race into its window. Absent: no code. */
+#ifdef __AFL_TEST_LANDING_HOOK
+void __AFL_TEST_LANDING_HOOK(int code);
+#define __afl_test_landing(code) __AFL_TEST_LANDING_HOOK(code)
+#else
+#define __afl_test_landing(code) ((void)0)
+#endif
 
 /* siglongjmp values: a signal number, or one of these escape codes. */
 #define __AFL_JMP_EXIT     0x100   /* | (status & 0xFF): exit()/_exit() in the guard */
@@ -8646,14 +8662,16 @@ __AFL_GCC_NO_COV uintptr_t __afl_last_fault_addr(void) {
  * itself only (pthread_exit):
  *
  *   owner: guard ─► entry ─► pthread_join ··· EXIT_SIG ─► siglongjmp ─► status
- *   worker:                  exit(5) ─► pending=5, pthread_kill, pthread_exit
+ *   worker:                  exit(5) ─► claim, pending=5, pthread_kill, pthread_exit
  *
  * A pending status is dropped at the next outermost guard, so a late
  * signal cannot end a later call. Residual: a worker that exits while the
  * owner is already joining it stays unjoined (its stack is not freed). */
 __AFL_GCC_NO_COV static void __afl_guard_enter(void) {
     __atomic_store_n(&__afl_guard_owner, pthread_self(), __ATOMIC_RELAXED);
-    __afl_exit_pending = 0;
+    /* Relaxed, as the plain stores were: a seq_cst one is a locked xchg per call. */
+    __atomic_store_n(&__afl_exit_pending, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&__afl_exit_claimed, 0, __ATOMIC_RELAXED);
     __afl_guards_active = 1;
 }
 
@@ -8686,11 +8704,12 @@ __AFL_GCC_NO_COV static int __afl_exit_defer(uintptr_t pc) {
 __AFL_GCC_NO_COV static void __afl_exit_handler(int sig, siginfo_t *si, void *uc) {
     (void)sig; (void)si;
     sigjmp_buf *jb = __afl_guard_jmp;
-    int code = __afl_exit_pending;
+    int code = __atomic_load_n(&__afl_exit_pending, __ATOMIC_ACQUIRE);
     if (!jb || !code) return;
     if (__afl_exit_defer(__afl_sym_pc_of(uc))) return;
-    __afl_exit_pending = 0;
+    __atomic_store_n(&__afl_exit_pending, 0, __ATOMIC_RELAXED);
     __afl_guard_timed = 0;
+    __afl_exit_took = 1;
     siglongjmp(*jb, code);
 }
 
@@ -8754,22 +8773,24 @@ __AFL_GCC_NO_COV static void __afl_worker_jump(int code) {
     if (!__afl_guards_active || !__afl_exit_sig_ready()) return;
     pthread_detach(pthread_self());
 
-    /* First escape wins: a second worker must not overwrite (or re-arm after
-     * the owner cleared) the code in flight; it waits for it and ends. */
-    sig_atomic_t none = 0;
-    if (!__atomic_compare_exchange_n((sig_atomic_t *)&__afl_exit_pending, &none, code, 0,
+    /* First escape wins until its frame pops: a later worker neither
+     * overwrites the code in flight nor re-arms it while the owner's landing
+     * runs (the landing would run twice). It waits and ends. */
+    int none = 0;
+    if (!__atomic_compare_exchange_n(&__afl_exit_claimed, &none, 1, 0,
                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-        while (__afl_exit_pending && __afl_guards_active)
+        while (__atomic_load_n(&__afl_exit_pending, __ATOMIC_ACQUIRE) && __afl_guards_active)
             usleep(__AFL_TIMEOUT_FAST_TICK_US);
         pthread_exit(NULL);
     }
+    __atomic_store_n(&__afl_exit_pending, code, __ATOMIC_RELEASE);
     __afl_exit_tries = 0;
     __afl_exit_parked = 0;
     __afl_exit_pc = 0;
 
     /* Re-sent while the owner defers (see __afl_exit_defer). */
     pthread_t owner = __atomic_load_n(&__afl_guard_owner, __ATOMIC_RELAXED);
-    while (__afl_exit_pending && __afl_guards_active) {
+    while (__atomic_load_n(&__afl_exit_pending, __ATOMIC_ACQUIRE) && __afl_guards_active) {
         __afl_exit_tries++;
         pthread_kill(owner, __AFL_EXIT_SIG);
         usleep(__AFL_TIMEOUT_FAST_TICK_US);
@@ -8842,7 +8863,10 @@ __AFL_GCC_NO_COV static int __afl_guard_run(int (*entry)(const uint8_t *, size_t
          * joined after the worker detached (EINVAL) and returned. Take it
          * as the handler would; after the swap a late signal finds 0. */
         int pend = __atomic_exchange_n(&__afl_exit_pending, 0, __ATOMIC_SEQ_CST);
-        if (pend) siglongjmp(jb, pend);
+        if (pend) {
+            __afl_exit_took = 1;
+            siglongjmp(jb, pend);
+        }
         __afl_guard_jmp = prev;
         __afl_guard_timed = prev_timed;
         __afl_tick_slow();   /* returned while a libc deferral sped the tick */
@@ -8857,6 +8881,7 @@ __AFL_GCC_NO_COV static int __afl_guard_run(int (*entry)(const uint8_t *, size_t
         return rc & 0xFF;
     }
 
+    __afl_test_landing(code);
     __afl_wguard_land(wg_prev);
     /* The LTL sink's open(2) is interruptible, and a jump from inside
      * __ltl_open's CAS->store window left the fd in LTL_FD_OPENING for
@@ -8875,6 +8900,11 @@ __AFL_GCC_NO_COV static int __afl_guard_run(int (*entry)(const uint8_t *, size_t
     /* A crash or exit after a libc deferral: the same budget would keep
      * the fast tick and time the next call out (__afl_timer_budget no-ops). */
     __afl_tick_slow();
+    /* Frame popped: a later worker escape belongs to the outer frame. */
+    if (__afl_exit_took) {
+        __afl_exit_took = 0;
+        __atomic_store_n(&__afl_exit_claimed, 0, __ATOMIC_SEQ_CST);
+    }
     if (!prev) __afl_guard_leave();
     if (restore_budget) __afl_timer_budget(prev_budget);
     __afl_ph_unwind(ph_prev);
@@ -8921,7 +8951,8 @@ __AFL_GCC_NO_COV static void __afl_guard_atfork_child(void) {
     __afl_timer_state = 0;      /* POSIX timers are not inherited */
     __afl_timer_budget_us = 0;
     __afl_guards_active = 0;    /* the parent's guards are not the child's */
-    __afl_exit_pending = 0;
+    __atomic_store_n(&__afl_exit_pending, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&__afl_exit_claimed, 0, __ATOMIC_RELAXED);
     __afl_ph_fork_reset();
 }
 

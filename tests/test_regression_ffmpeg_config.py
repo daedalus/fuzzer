@@ -31,16 +31,16 @@ def _flags(tmp_path: Path, cc_ok: bool, pc_ok: bool) -> str:
     return r.stdout
 
 
-def test_regression_libxml2_needs_a_link(tmp_path):
+def test_regression_libxml2_link(tmp_path):
     # a .pc file exists but nothing compiles against it: no --enable-libxml2
     assert "--enable-libxml2" not in _flags(tmp_path, cc_ok=False, pc_ok=True)
 
 
-def test_libxml2_enabled_when_it_links(tmp_path):
+def test_libxml2_links_enabled(tmp_path):
     assert "--enable-libxml2" in _flags(tmp_path, cc_ok=True, pc_ok=True)  # control
 
 
-def test_regression_vendor_probes_after_mode_compiler():
+def test_regression_probe_order():
     # --fast builds with gcc: the probes must run after CC is chosen, with it
     src = VENDOR.read_text()
     probe = src.index("ffmpeg_feature_flags)")

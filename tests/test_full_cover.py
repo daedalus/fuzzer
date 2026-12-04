@@ -586,9 +586,7 @@ class _SlowCount:
         self.now += full_cover._STATUS_EVERY_S
 
 
-def test_regression_slow_status_not_rearmed_per_batch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_regression_status_rearm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A count lasting the interval must not re-trigger on the next batch.
 
     Interval runs from the end of the last line: batch 1 prints, later batches
@@ -619,9 +617,7 @@ class _NpSpy:
         return int(np.count_nonzero(a))
 
 
-def test_regression_scan_never_rescans_map_per_batch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_regression_map_rescan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Crafted dump: one high edge id, many tiny batches; map counts do not scale with batches."""
     top = 1 << 20
     batches = [{b"hi": [top]}] + [{bytes([65 + i]): [i]} for i in range(8)]

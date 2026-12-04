@@ -265,7 +265,7 @@ def test_regression_stderr_short(fake_loader, monkeypatch, tmp_path):
 # -- Sourcery review of PRs #500 / #502 ------------------------------------------
 
 
-def test_regression_start_timeout_is_configurable(fake_loader):
+def test_regression_start_timeout(fake_loader):
     """A slow-but-valid target can get a longer (or shorter) READY deadline."""
     env, pids = fake_loader
     r = ForkserverRunner("/fake/target", env=env("silent"), start_timeout=0.3)
@@ -278,7 +278,7 @@ def test_regression_start_timeout_is_configurable(fake_loader):
         r.stop()
 
 
-def test_regression_handshake_read_error(fake_loader, monkeypatch):
+def test_regression_handshake_err(fake_loader, monkeypatch):
     """An OSError reading READY abandons the loader instead of escaping start()."""
     env, pids = fake_loader
 
@@ -295,7 +295,7 @@ def test_regression_handshake_read_error(fake_loader, monkeypatch):
         r.stop()
 
 
-def test_regression_failed_start_memfd(fake_loader):
+def test_regression_start_memfd(fake_loader):
     """stop() after a failed start still closes the runner's own memfd."""
     env, _pids = fake_loader
     r = ForkserverRunner("/fake/target", env=env("bogus"))
@@ -305,7 +305,7 @@ def test_regression_failed_start_memfd(fake_loader):
     assert r._memfd is None
 
 
-def test_regression_failed_start_kills_children(fake_loader):
+def test_regression_start_kills(fake_loader):
     """A failed start reaps the loader's process group, not just the loader."""
     env, pids = fake_loader
     r = ForkserverRunner("/fake/target", env=env("child"))
@@ -322,7 +322,7 @@ def test_regression_failed_start_kills_children(fake_loader):
         r.stop()
 
 
-def test_regression_abandon_wait_bounded(fake_loader, monkeypatch):
+def test_regression_abandon_wait(fake_loader, monkeypatch):
     """_abandon() waits with a timeout: an unreapable loader cannot block forever."""
     env, _pids = fake_loader
     seen = []
@@ -341,7 +341,7 @@ def test_regression_abandon_wait_bounded(fake_loader, monkeypatch):
         r.stop()
 
 
-def test_regression_unexpected_retune_reply(fake_loader):
+def test_regression_bad_retune(fake_loader):
     """A malformed TIMEOUT reply replaces the loader instead of keeping it ready."""
     env, pids = fake_loader
     r = ForkserverRunner("/fake/target", timeout=0.2, env=env("badretune"))
@@ -361,7 +361,7 @@ def _slowerr(env, tmp_path, monkeypatch, late_s=0.8):
     return ForkserverRunner("/fake/target", timeout=0.2, env=loader_env)
 
 
-def test_regression_short_stderr_kept(fake_loader, monkeypatch, tmp_path):
+def test_regression_short_stderr(fake_loader, monkeypatch, tmp_path):
     """The part of a cut stderr payload that arrived is returned, for crash parsing."""
     env, _pids = fake_loader
     r = _slowerr(env, tmp_path, monkeypatch)
@@ -372,7 +372,7 @@ def test_regression_short_stderr_kept(fake_loader, monkeypatch, tmp_path):
         r.stop()
 
 
-def test_regression_respawn_deferred(fake_loader, monkeypatch, tmp_path):
+def test_regression_respawn_defer(fake_loader, monkeypatch, tmp_path):
     """No loader starts inside the call that cut short (its constructors would
     write coverage into this input's map); the next run_one starts one."""
     env, pids = fake_loader
@@ -387,7 +387,7 @@ def test_regression_respawn_deferred(fake_loader, monkeypatch, tmp_path):
         r.stop()
 
 
-def test_regression_failed_respawn_retried(fake_loader, monkeypatch, tmp_path):
+def test_regression_respawn_retry(fake_loader, monkeypatch, tmp_path):
     """A respawn that fails once is retried by a later run_one, not left dead."""
     env, _pids = fake_loader
     r = _slowerr(env, tmp_path, monkeypatch)
@@ -410,7 +410,7 @@ def test_regression_failed_respawn_retried(fake_loader, monkeypatch, tmp_path):
         r.stop()
 
 
-def test_regression_no_respawn_after_stop(fake_loader, monkeypatch, tmp_path):
+def test_regression_stop_respawn(fake_loader, monkeypatch, tmp_path):
     """After stop(), a pending respawn never starts a loader nobody tracks."""
     env, pids = fake_loader
     r = _slowerr(env, tmp_path, monkeypatch)
