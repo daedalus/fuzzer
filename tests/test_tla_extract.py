@@ -578,3 +578,70 @@ def test_regression_initial_state_violation_parsed():
     found = tla_extract._violations(log)
     assert set(found) == {"SetupCleanup"}
     assert "OSError" in found["SetupCleanup"] and "Finished" not in found["SetupCleanup"]
+
+
+# ── CLI dogfood regressions ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("target", ["fuzzer_tool.nosuch:X", "fuzzer_tool.adapters.shm:Nope"])
+def test_regression_bad_target_no_traceback(target, capsys):
+    assert tla_extract.main([target]) == 2
+    assert target in capsys.readouterr().err
+
+
+def test_regression_drift_on_py_machine(capsys):
+    assert tla_extract.main(["trim_retire", "--c-drift"]) == 2
+    err = capsys.readouterr().err
+    assert "trim_retire" in err and "known:" not in err
+
+
+def test_regression_drift_missing_tree_sitter(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "tree_sitter_c", None)  # import raises ImportError
+    assert tla_extract.main(["png_read", "--c-drift"]) == 2
+    assert "pip install" in capsys.readouterr().err
+
+
+def test_regression_drift_keeps_check(monkeypatch, tmp_path):
+    ran = []
+    monkeypatch.setattr(tla_extract, "c_drift", lambda cls: ran.append("drift") or 1)
+    monkeypatch.setattr(tla_extract, "_run_checks", lambda *a: ran.append("check") or 0)
+    rc = tla_extract.main(["png_read", "--c-drift", "--check", "--out", str(tmp_path)])
+    assert ran == ["drift", "check"]
+    assert rc == 1  # worst of drift (1) and check (0)
+
+
+def test_drift_only_writes_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(tla_extract, "c_drift", lambda cls: 0)
+    assert tla_extract.main(["png_read", "--c-drift", "--out", str(tmp_path)]) == 0
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("flag", ["--max-procs", "--max-calls"])
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_regression_nonpositive_bound_rejected(flag, value, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        tla_extract.main(["forkserver", flag, value, "--out", str(tmp_path)])
+    assert e.value.code == 2
+    assert not any(tmp_path.iterdir())
+
+
+@needs_tlc
+def test_regression_tlc_timeout_no_traceback(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(tla_extract, "_TLC_TIMEOUT", 0.01)
+    assert tla_extract.main(["png_read", "--check", "--out", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "timed out" in out and "  ok" not in out
+
+
+def test_regression_py_violation_exits_1(monkeypatch, capsys):
+    monkeypatch.setattr(tla_extract, "_check_trim", lambda seen: [("NoLostSeed", None)])
+    assert tla_extract.main(["trim_retire"]) == 1
+    assert "NoLostSeed" in capsys.readouterr().err
+
+
+def test_py_extract_error_still_exits_2(monkeypatch):
+    def boom():
+        raise tla_extract.ExtractError("x")
+
+    monkeypatch.setitem(tla_extract.PY_MACHINES, "trim_retire", boom)
+    assert tla_extract.main(["trim_retire"]) == 2

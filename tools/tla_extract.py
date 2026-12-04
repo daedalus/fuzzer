@@ -173,6 +173,10 @@ class ExtractError(Exception):
     """Source falls outside the supported subset."""
 
 
+class ViolationError(ExtractError):
+    """A Python-built model's explorer found a violated invariant (exit 1, not 2)."""
+
+
 class VKind(Enum):
     """Abstract value kind at compile time."""
 
@@ -3587,7 +3591,7 @@ def _build_crash_publish() -> Model:
     seen, edges = explore_crash()
     violations = _check_crash(seen)
     if violations:
-        raise ExtractError(f"crash publish invariants violated: {violations[:4]}")
+        raise ViolationError(f"crash publish invariants violated: {violations[:4]}")
     name, tla, inv = emit_crash(seen, edges)
     return Model(name, tla, inv)
 
@@ -3597,7 +3601,7 @@ def _build_hang_dedup() -> Model:
     seen, edges = explore_hang()
     violations = _check_hang(seen)
     if violations:
-        raise ExtractError(f"hang dedup invariants violated: {violations[:4]}")
+        raise ViolationError(f"hang dedup invariants violated: {violations[:4]}")
     name, tla, inv = emit_hang(seen, edges)
     return Model(name, tla, inv)
 
@@ -3866,7 +3870,7 @@ def _build_trim_retire() -> Model:
     seen, edges = explore_trim()
     violations = _check_trim(seen)
     if violations:
-        raise ExtractError(f"trim retire invariants violated: {violations[:4]}")
+        raise ViolationError(f"trim retire invariants violated: {violations[:4]}")
     name, tla, inv = emit_trim(seen, edges)
     return Model(name, tla, inv)
 
@@ -3932,9 +3936,13 @@ def _run_tlc(spec_dir: Path, module: str, cfg: str, jar: Path, workers: int) -> 
         "-metadir", str(spec_dir / "states"),
         "-config", cfg, module,
     ]  # fmt: skip
-    proc = subprocess.run(
-        cmd, cwd=spec_dir, capture_output=True, text=True, timeout=_TLC_TIMEOUT, check=False
-    )
+    # A timeout is no verdict (run_spec reports it), not a traceback.
+    try:
+        proc = subprocess.run(
+            cmd, cwd=spec_dir, capture_output=True, text=True, timeout=_TLC_TIMEOUT, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return "", f"TLC timed out after {_TLC_TIMEOUT}s"
     return proc.stdout, proc.stderr
 
 
@@ -4077,14 +4085,21 @@ _EXTERNAL_SPECS: dict[str, Callable[[type], None]] = {"push": _mark_push}
 
 
 def _resolve(target: str) -> type:
+    if target in PY_MACHINES:
+        raise ExtractError(f"{target!r} is built in Python: no class, no C source")
     spec = MACHINES.get(target, target)
     if ":" not in spec:
         raise ExtractError(
             f"unknown machine {target!r}; known: "
             f"{sorted(set(MACHINES) | set(PY_MACHINES))} or module:Class"
         )
+
+    # A typo in module:Class is a usage error, not a crash.
     mod, _, name = spec.partition(":")
-    cls = getattr(importlib.import_module(mod), name)
+    try:
+        cls = getattr(importlib.import_module(mod), name)
+    except (ImportError, AttributeError) as e:
+        raise ExtractError(f"cannot resolve {target!r}: {e}") from e
     attach = _EXTERNAL_SPECS.get(target)
     if attach is not None and not hasattr(cls, tla.MACHINE_ATTR):
         attach(cls)
@@ -4100,12 +4115,24 @@ def c_drift(cls: type) -> int:
     if src is None:
         print(f"[!] {mod.__name__} declares no C_SOURCE", file=sys.stderr)
         return 2
-    parsed = c_frontend.parse(_ROOT / src)
+    try:
+        parsed = c_frontend.parse(_ROOT / src)
+    except ImportError as e:
+        print(f"[!] {e}: pip install -e '.[tla]'", file=sys.stderr)
+        return 2
     bad = mod.check_c(parsed)
     for b in bad:
         print(f"[drift] {b}")
     print(f"[*] {src}: {len(parsed.functions)} functions parsed, {len(bad)} drift finding(s)")
     return 1 if bad else 0
+
+
+def _bound(text: str) -> int:
+    """A bound >= 1: 0 makes the state space vacuous and every invariant a false "ok"."""
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {n}")
+    return n
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -4117,8 +4144,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="output dir (default ~/fuzzing/tla/<machine>/)")
     ap.add_argument("--check", action="store_true", help="run the model checker on every invariant")
     ap.add_argument("--backend", choices=[b.value for b in Backend], default=Backend.TLC.value)
-    ap.add_argument("--max-procs", type=int, default=Bounds.max_procs)
-    ap.add_argument("--max-calls", type=int, default=Bounds.max_calls)
+    ap.add_argument("--max-procs", type=_bound, default=Bounds.max_procs)
+    ap.add_argument("--max-calls", type=_bound, default=Bounds.max_calls)
     ap.add_argument("--jar", type=Path, default=None)
     ap.add_argument(
         "--c-drift",
@@ -4126,24 +4153,33 @@ def main(argv: list[str] | None = None) -> int:
         help="parse the machine's C source with tree-sitter-c and report drift from the model",
     )
     args = ap.parse_args(argv)
-    if args.c_drift:
-        return c_drift(_resolve(args.machine))
-
-    out = args.out or Path.home() / "fuzzing" / "tla" / args.machine.replace(":", "_")
-    bounds = Bounds(args.max_procs, args.max_calls)
     try:
-        builder = PY_MACHINES.get(args.machine)
-        model = builder() if builder is not None else extract(_resolve(args.machine))
+        return _main(args)
+    except ViolationError as e:
+        print(f"[!] {e}", file=sys.stderr)
+        return 1
     except ExtractError as e:
         print(f"[!] {e}", file=sys.stderr)
         return 2
+
+
+def _main(args: argparse.Namespace) -> int:
+    """Drift and/or extract + check; exit code is the worst of the steps run."""
+    drift = c_drift(_resolve(args.machine)) if args.c_drift else 0
+    if args.c_drift and not args.check:
+        return drift
+
+    out = args.out or Path.home() / "fuzzing" / "tla" / args.machine.replace(":", "_")
+    bounds = Bounds(args.max_procs, args.max_calls)
+    builder = PY_MACHINES.get(args.machine)
+    model = builder() if builder is not None else extract(_resolve(args.machine))
     for h in model.havoc:
         print(f"[havoc] {h}")
     if not args.check:
         write(model, out, bounds)
         print(f"[*] wrote {out}/{model.name}.tla")
         return 0
-    return _run_checks(model, out, bounds, Backend(args.backend), args.jar)
+    return max(drift, _run_checks(model, out, bounds, Backend(args.backend), args.jar))
 
 
 def _run_checks(model: Model, out: Path, bounds: Bounds, backend: Backend, jar: Path | None) -> int:
