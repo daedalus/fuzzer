@@ -22,13 +22,31 @@ def _violations(c_text: str, tmp: Path) -> set[str]:
     c.write_text(c_text)
     py = tmp / "shim_guard_c.py"
     py.write_text(c_to_tla.generate(c))
-    res = tla_extract.check(tla_extract.extract(c_to_tla.load(py)), tmp / "tla", _JAR, tla_extract.Bounds())
+    res = tla_extract.check(
+        tla_extract.extract(c_to_tla.load(py)), tmp / "tla", _JAR, tla_extract.Bounds()
+    )
     assert res.completed
     return set(res.violations)
 
 
 def test_shim_c_generates_a_model_that_holds(tmp_path):
     assert _violations(_C, tmp_path) == set()
+
+
+def test_regression_c_to_tla_end_jump_lands(tmp_path):
+    """__afl_guard_run's own siglongjmp(jb, pend) after entry() (#536) lands in the
+    live frame: the generated ``end`` must catch it like every event, not leak it."""
+    import ast
+
+    c = tmp_path / "afl_shim.c"
+    c.write_text(_C)
+    tree = ast.parse(c_to_tla.generate(c))
+    end = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "end")
+    tries = [n for n in end.body if isinstance(n, ast.Try)]
+    assert len(tries) == 1, ast.unparse(end)
+    (handler,) = tries[0].handlers
+    assert "_Jump" in ast.unparse(handler.type)
+    assert "self._land()" in ast.unparse(handler)
 
 
 def _once(old: str, new: str, nth: int = 0) -> str:
@@ -46,9 +64,17 @@ def _short_id(v) -> str:
     ("name", "mutated", "expected"),
     [
         # crash handler jumps without checking a frame exists
-        ("crash_no_frame_check", _once("if (jb && __afl_guard_mine()) {", "if (__afl_guard_mine()) {"), "NoJumpToDeadFrame"),
+        (
+            "crash_no_frame_check",
+            _once("if (jb && __afl_guard_mine()) {", "if (__afl_guard_mine()) {"),
+            "NoJumpToDeadFrame",
+        ),
         # worker exit signal jumps with no frame
-        ("exit_no_frame_check", _once("if (!jb || !code) return;", "if (!code) return;"), "NoJumpToDeadFrame"),
+        (
+            "exit_no_frame_check",
+            _once("if (!jb || !code) return;", "if (!code) return;"),
+            "NoJumpToDeadFrame",
+        ),
         # tick jumps with no frame and no timed call (dropping only `!jb` is an equivalent
         # mutant: __afl_guard_timed is set only while a frame is live, and TLC agrees)
         ("tick_no_guards", _once("if (!jb || !__afl_guard_timed ||", "if ("), "NoJumpToDeadFrame"),
