@@ -23,6 +23,7 @@ Protocol:
 
 import contextlib
 import logging
+import math
 import os
 import signal
 import subprocess
@@ -54,6 +55,17 @@ def _check_argv(argv: list[str]) -> None:
     for arg in argv:
         if "\n" in arg or len(arg.encode()) > _MAX_ARG_LEN:
             raise ValueError(f"forkserver argv entry not sendable: {arg!r}")
+
+
+def _parse_echo(parts: list[str]) -> float | None:
+    """Finite seconds from a ``TIMEOUT_OK <s>`` reply, else None (bad reply)."""
+    if len(parts) < 2 or parts[0] != "TIMEOUT_OK":
+        return None
+    try:
+        seconds = float(parts[1])
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) else None
 
 
 def _drain_stream(stream, sink: list) -> None:
@@ -200,6 +212,7 @@ def _ensure_compiled() -> str | None:
         "log.",
         "time.monotonic",
         "_check_argv",
+        "_parse_echo",
         "_clean_env",
         "MemfdInput",
         "threading.Thread",
@@ -411,8 +424,20 @@ class ForkserverRunner:
         self._backoff.failed(Failure.DEATH)
         if self._stopped:
             return False
-        self._respawn_owed = not self.start()
-        return not self._respawn_owed
+        if self.start():
+            self._respawn_owed = False
+            return True
+        self._owe_respawn()
+        return False
+
+    def _owe_respawn(self) -> None:
+        """Leave the respawn to the next run_one.
+
+        ``_ready`` stays set: runner.py only calls run_one while it holds,
+        so clearing it would strand the runner on spawn for good.
+        """
+        self._respawn_owed = True
+        self._ready = True
 
     def _abandon(self) -> None:
         """Kill and reap the loader, dropping any reply it still owes.
@@ -462,7 +487,7 @@ class ForkserverRunner:
         ``ExecutionRunner.is_crash``).
         """
         if not self._ready or not self._proc:
-            if self._respawn_owed and self._proc is None and not self._stopped:
+            if self._respawn_owed and not self._stopped:
                 return self._restart_retry(data, -2)
             return -2, ""
 
@@ -483,10 +508,8 @@ class ForkserverRunner:
         header = self._reader.readline(deadline)
         if header is None:
             log.warning("Forkserver timed out after %.1fs, restarting", self.timeout)
-            proc = self._proc
-            _kill_loader(proc)
-            _close_streams(proc)
-            self._ready = False
+            # Drop the dead reference too: a failed respawn must stay owed.
+            self._abandon()
             return self._restart_retry(data, -1)
 
         return self._read_result(header, deadline)
@@ -497,15 +520,20 @@ class ForkserverRunner:
         ``_restarting`` guards against unbounded recursion when the fresh
         loader dies too.
         """
-        if self._restarting or self._stopped:
+        if self._stopped:
+            return fail_rc, ""
+        if self._restarting:
+            # The fresh loader died too: the next run_one retries.
+            self._owe_respawn()
             return fail_rc, ""
 
         self._restarting = True
         try:
             self._backoff.failed(Failure.DEATH)
-            self._respawn_owed = not self.start()
-            if not self._respawn_owed:
+            if self.start():
+                self._respawn_owed = False
                 return self.run_one(data)
+            self._owe_respawn()
         finally:
             self._restarting = False
         return fail_rc, ""
@@ -535,7 +563,7 @@ class ForkserverRunner:
                 stderr = partial.decode(errors="replace")
                 self._abandon()
                 self._backoff.failed(Failure.DEATH)
-                self._respawn_owed = True
+                self._owe_respawn()
             else:
                 stderr = raw.decode(errors="replace")
 
@@ -562,6 +590,9 @@ class ForkserverRunner:
         apply the value instead.
         """
         if not (seconds > 0):
+            return False
+        if self._respawn_owed:
+            # No loader to confirm; keep the deadline the respawn will use.
             return False
         if not self._ready or not self._proc:
             self.timeout = seconds
@@ -590,11 +621,12 @@ class ForkserverRunner:
             return False
 
         parts = (reply or b"").decode(errors="replace").split()
-        if len(parts) >= 2 and parts[0] == "TIMEOUT_OK":
+        echo = _parse_echo(parts)
+        if echo is not None:
             # Trust the loader's echo, not the request: it clamps, and the
             # two sides disagreeing about the deadline is the whole failure
             # mode being fixed here.
-            self.timeout = float(parts[1])
+            self.timeout = echo
             return True
 
         # A desynchronized loader: its later replies cannot be trusted either.
