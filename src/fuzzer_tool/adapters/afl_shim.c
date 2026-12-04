@@ -5244,6 +5244,15 @@ __AFL_NO_COV static void __afl_cmp_dump_sites(void) {
 extern void *__asan_region_is_poisoned(void *p, size_t n)
     __attribute__((weak));
 
+/* Prefix of [p, p+want) ASAN has not poisoned; all of it without ASAN. */
+__AFL_NO_COV static size_t __afl_unpoisoned_len(const void *p, size_t want) {
+    if (__asan_region_is_poisoned) {
+        const void *bad = __asan_region_is_poisoned((void *)p, want);
+        if (bad) want = (size_t)((const char *)bad - (const char *)p);
+    }
+    return want;
+}
+
 __AFL_NO_COV static size_t __afl_readable_len(const void *p, size_t want) {
     static size_t page_size = 0;
     if (!p || want == 0) return 0;
@@ -5254,11 +5263,7 @@ __AFL_NO_COV static size_t __afl_readable_len(const void *p, size_t want) {
     uintptr_t addr = (uintptr_t)p;
     size_t to_page_end = page_size - (size_t)(addr & (uintptr_t)(page_size - 1));
     if (want > to_page_end) want = to_page_end;
-    if (__asan_region_is_poisoned) {
-        const void *bad = __asan_region_is_poisoned((void *)p, want);
-        if (bad) want = (size_t)((const char *)bad - (const char *)p);
-    }
-    return want;
+    return __afl_unpoisoned_len(p, want);
 }
 
 /* ── Per-drain record dedup ───────────────────────────────────────────
@@ -5388,15 +5393,41 @@ __AFL_NO_COV static uint64_t __afl_bytes_fp(const unsigned char *a, const unsign
 /* ── Layer 1 record: two byte buffers ─────────────────────────────────
  * result == 0 is dropped: an already-satisfied comparison is exactly the
  * "looks unsolved but is solved" pollution the pair pool must not carry. */
+__AFL_NO_COV static void __afl_cmplog_emit(const void *a, const void *b, size_t k, size_t n,
+                                           int result);
+
+/* Nothing to record: no sink, paused, empty, or already satisfied. */
+__AFL_NO_COV static inline int __afl_cmplog_skip(const void *a, const void *b, size_t n,
+                                                 int result) {
+    return (__afl_cmplog_fd < 0 && !__afl_rec) || __afl_cmplog_paused || !a || !b || n == 0 ||
+           result == 0;
+}
+
+/* Operands of unknown extent: clamp each at its page end, since the next
+ * page may be unmapped. Both are hexdumped at the same width, so the record
+ * is as wide as the shorter readable side. */
 __AFL_NO_COV static void __afl_cmplog_bytes(const void *a, const void *b, size_t n, int result) {
-    if ((__afl_cmplog_fd < 0 && !__afl_rec) || __afl_cmplog_paused || !a || !b || n == 0 ||
-        result == 0)
-        return;
+    if (__afl_cmplog_skip(a, b, n, result)) return;
     size_t k = n > CMPLOG_MAX_OPERAND ? CMPLOG_MAX_OPERAND : n;
-    /* Both operands are hexdumped at the same width, so the record can only
-     * be as wide as the shorter readable side. */
     size_t ka = __afl_readable_len(a, k), kb = __afl_readable_len(b, k);
-    k = ka < kb ? ka : kb;
+    __afl_cmplog_emit(a, b, ka < kb ? ka : kb, n, result);
+}
+
+/* Operands the caller has just read in full (a failed memchr/memrchr scan,
+ * its own needle buffer): no page clamp. The clamp cut a window crossing a
+ * page to its front, so memrchr's tail window became the head again:
+ *   window buf+36..buf+99, page ends at +68 -> record buf+36..buf+67 */
+__AFL_NO_COV static void __afl_cmplog_bytes_read(const void *a, const void *b, size_t n,
+                                                 int result) {
+    if (__afl_cmplog_skip(a, b, n, result)) return;
+    size_t k = n > CMPLOG_MAX_OPERAND ? CMPLOG_MAX_OPERAND : n;
+    size_t ka = __afl_unpoisoned_len(a, k), kb = __afl_unpoisoned_len(b, k);
+    __afl_cmplog_emit(a, b, ka < kb ? ka : kb, n, result);
+}
+
+/* Dedup, then write one record of width k (k <= CMPLOG_MAX_OPERAND). */
+__AFL_NO_COV static void __afl_cmplog_emit(const void *a, const void *b, size_t k, size_t n,
+                                           int result) {
     if (k == 0) return;
     uint64_t fp = __afl_bytes_fp((const unsigned char *)a, (const unsigned char *)b, k, n, result);
     if (!__afl_cmplog_acquire()) return;
@@ -5940,7 +5971,7 @@ __AFL_NO_COV void *memchr(const void *s, int c, size_t n) {
         size_t k = n > CMPLOG_MAX_OPERAND ? CMPLOG_MAX_OPERAND : n;
         unsigned char needle[CMPLOG_MAX_OPERAND];
         for (size_t i = 0; i < k; i++) needle[i] = (unsigned char)c;
-        __afl_cmplog_bytes(s, needle, k, -1);
+        __afl_cmplog_bytes_read(s, needle, k, -1);
     }
     return result;
 }
@@ -6214,7 +6245,7 @@ __AFL_NO_COV void *memrchr(const void *s, int c, size_t n) {
         unsigned char needle[CMPLOG_MAX_OPERAND];
         for (size_t i = 0; i < CMPLOG_MAX_OPERAND; i++) needle[i] = (unsigned char)c;
         size_t k = n > CMPLOG_MAX_OPERAND ? CMPLOG_MAX_OPERAND : n;
-        __afl_cmplog_bytes((const unsigned char *)s + (n - k), needle, k, -1);
+        __afl_cmplog_bytes_read((const unsigned char *)s + (n - k), needle, k, -1);
     }
     return result;
 }

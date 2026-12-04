@@ -255,6 +255,13 @@ FFMPEG_803_TARGETS: list[tuple[str, str]] = [
     ("/root/fuzzing/builds/ffmpeg_read_8.0.3_noasan.so", "-D dictionaries/wav.dict"),
 ]
 
+# gstreamer: GStreamer 1.28.9 noasan (tools/vendor_gstreamer.sh, then
+# tools/build_targets.sh). Same dictionary as `ffmpeg`, so the two media sets
+# differ by library alone. Empty-corpus cells. Not comparable with others.
+GSTREAMER_TARGETS: list[tuple[str, str]] = [
+    ("/root/fuzzing/builds/gstreamer_read_1.28.9_noasan.so", "-D dictionaries/wav.dict"),
+]
+
 # Target -> seed pack (holds seeds/, the layout load_corpus reads). Listed
 # targets start each cell from a copy of it instead of an empty corpus.
 SEED_DIRS: dict[str, Path] = {
@@ -278,6 +285,7 @@ TARGET_SETS: dict[str, list[tuple[str, str]]] = {
     "ffmpeg_ijon": FFMPEG_IJON_TARGETS,
     "ffmpeg_asan": FFMPEG_ASAN_TARGETS,
     "ffmpeg_803": FFMPEG_803_TARGETS,
+    "gstreamer": GSTREAMER_TARGETS,
 }
 
 # ── Seeds ──────────────────────────────────────────────────────────────

@@ -212,6 +212,61 @@ def test_regression_memrchr_logs_searched_tail(tmp_path):
     assert tail in recs, recs
 
 
+# memrchr's 64-byte tail window placed to cross a page boundary 32 bytes in:
+# the writer's page clamp kept the window's front (the head-anchored record the
+# tail fix removed). The real call already read all n bytes, so no clamp.
+_PAGE_SPLIT_SRC = """
+    #include <string.h>
+    #include <sys/mman.h>
+    #include <unistd.h>
+    int main(void) {
+        long pg = sysconf(_SC_PAGESIZE);
+        char *m = mmap(0, 3 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) return 2;
+        if (GUARD) mprotect(m + 2 * pg, pg, PROT_NONE);
+        char *buf = m + BUF_AT;
+        memset(buf, 'H', 50);
+        memset(buf + 50, 'T', LEN - 50);
+        return FN(buf, 'Z', LEN) != 0;
+    }
+"""
+
+
+def _page_split(tmp_path, fn: str, buf_at: str, length: int, guard: int) -> list[str]:
+    src = (
+        _PAGE_SPLIT_SRC.replace("FN", fn)
+        .replace("BUF_AT", buf_at)
+        .replace("LEN", str(length))
+        .replace("GUARD", str(guard))
+    )
+    exe = _build(tmp_path, src, "-D__AFL_CMPLOG=1", "-fno-builtin", "-D_GNU_SOURCE")
+    return [x.split()[1] for x in _cmplog_records(exe, tmp_path)]
+
+
+@requires_clang
+def test_regression_memrchr_tail_across_page(tmp_path):
+    """Window buf+36..buf+99 crosses the page end 32 bytes in: record the full tail."""
+    recs = _page_split(tmp_path, "memrchr", "pg - 36 - 32", 100, guard=0)
+    tail = ("48" * 14) + ("54" * 50)
+    assert tail in recs, recs
+
+
+@requires_clang
+def test_regression_memchr_head_across_page(tmp_path):
+    """memchr's 64-byte head window crossing a page keeps all 64 bytes, not 32."""
+    recs = _page_split(tmp_path, "memchr", "pg - 32", 100, guard=0)
+    head = ("48" * 50) + ("54" * 14)
+    assert head in recs, recs
+
+
+@requires_clang
+def test_adversarial_known_extent_stops_at_n(tmp_path):
+    """Haystack ends flush against a PROT_NONE page: no read past n, no crash."""
+    recs = _page_split(tmp_path, "memrchr", "2 * pg - 60", 60, guard=1)
+    tail = ("48" * 50) + ("54" * 10)
+    assert tail in recs, recs
+
+
 # ── Segment refusal ────────────────────────────────────────────────────
 
 
