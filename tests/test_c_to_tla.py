@@ -35,7 +35,10 @@ def test_shim_c_generates_a_model_that_holds(tmp_path):
     assert _violations(_C, tmp_path) == set()
 
 
-_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+# Deferred bodies: run only when called. A class body runs at definition.
+_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+# Statements the generator emits inside end's try; anything else is a deviation.
+_TRY_OK = (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.If, ast.Expr, ast.Raise, ast.Pass)
 
 
 def _raises(nodes: list[ast.AST]) -> list[ast.Raise]:
@@ -61,19 +64,38 @@ def _is_land(stmt: ast.stmt) -> bool:
     return isinstance(stmt, ast.Expr) and ast.unparse(stmt.value) == "self._land()"
 
 
+def _shape_problems(body: ast.Try) -> list[str]:
+    """Deviations from the generated template: statements, causes, clauses."""
+    bad = []
+    stmts = [n for st in body.body for n in ast.walk(st) if isinstance(n, ast.stmt)]
+    bad += [
+        f"unexpected {type(n).__name__} in try body" for n in stmts if not isinstance(n, _TRY_OK)
+    ]
+    if any(isinstance(n, ast.Raise) and n.cause is not None for n in stmts):
+        bad.append("raise with a cause")
+    if body.orelse or body.finalbody:
+        bad.append("else/finally clause")
+    return bad
+
+
 def _end_problems(end: ast.FunctionDef) -> list[str]:
     """Why a generated ``end`` would leak a jump; empty when every jump lands.
 
-    end must be one try; its body raises only ``_Jump`` (at least once: the #536
-    pending jump); nothing raises in a handler, else or finally; the only handler
-    is ``except _Jump`` and it calls ``self._land()`` unconditionally. Whether the
-    raise is reachable is the TLC test's job (test_shim_c_generates_a_model_that_holds).
+    Whitelist of the generator's template, not a blacklist of bad forms:
+
+        try:
+            <assignments, if, calls>   raise _Jump()   (at least once, no ``from``)
+        except _Jump:
+            self._land()                (the handler's only statement)
+
+    Whether the raise is reachable is the TLC test's job
+    (test_shim_c_generates_a_model_that_holds).
     """
     if len(end.body) != 1 or not isinstance(end.body[0], ast.Try):
         return ["body not wholly inside one try"]
 
     body = end.body[0]
-    bad = []
+    bad = _shape_problems(body)
     raises = _raises(body.body)
     if not raises:
         bad.append("no raise inside the try")
@@ -82,11 +104,13 @@ def _end_problems(end: ast.FunctionDef) -> list[str]:
     if _raises([*body.handlers, *body.orelse, *body.finalbody]):
         bad.append("raise outside the try body")
 
-    # Any other handler could catch the jump first and swallow it.
-    jumps = [h for h in body.handlers if _is_jump(h.type)]
-    if len(jumps) != len(body.handlers):
+    # One handler, the bare name _Jump (``except _Jump():`` catches nothing),
+    # landing as its only statement: no exit can skip the landing.
+    handlers = body.handlers
+    named = [h for h in handlers if isinstance(h.type, ast.Name) and h.type.id == "_Jump"]
+    if len(named) != len(handlers):
         bad.append("handler other than _Jump")
-    if len(jumps) != 1 or not any(_is_land(st) for st in jumps[0].body):
+    if len(named) != 1 or len(named[0].body) != 1 or not _is_land(named[0].body[0]):
         bad.append("no _Jump handler that lands")
     return bad
 
@@ -221,3 +245,33 @@ def _short_id(v) -> str:
 @needs_tlc
 def test_c_mutants_are_caught(tmp_path, name, mutated, expected):
     assert expected in _violations(mutated, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "problem"),
+    [
+        (
+            "nested_handler",
+            "        if self._havoc():\n            raise _Jump()\n",
+            "        try:\n            raise _Jump()\n        except _Jump:\n            pass\n",
+            "unexpected Try",
+        ),
+        (
+            "early_return",
+            "        self._land()",
+            "        return\n        self._land()",
+            "no _Jump handler",
+        ),
+        ("raise_from", "raise _Jump()", "raise _Jump() from 1", "raise with a cause"),
+        ("call_handler", "except _Jump:", "except _Jump():", "no _Jump handler"),
+        (
+            "class_raise",
+            "        self._in_entry = False\n",
+            "        self._in_entry = False\n        class C:\n            raise RuntimeError()\n",
+            "raise other than _Jump",
+        ),
+    ],
+)
+def test_regression_end_check_holes(name, old, new, problem):
+    """Review on #544: checker holes closed by whitelisting the generated template."""
+    test_adversarial_end_check(name, old, new, problem)
