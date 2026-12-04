@@ -24,12 +24,16 @@ the scan alone: random input 64 B-1 KiB 4-15x faster, 32-byte tokens up to
 keep the scan. Zero-filled input with a run piece (``00 00``) goes to the
 scan; the gate costs +0.5 us there (<= 4.5%, inside run-to-run noise).
 
-The scalar form is the test oracle (``tests/test_bitap.py``).
+One kernel, ``near_matches(.., lo)``, reports lo <= substitutions <= k for
+every input; ``_pigeon`` / ``_scan`` / ``_within`` are thin wrappers. The
+scalar form is the test oracle (``tests/test_bitap.py``); bounded SAIR and
+TLA+ checks: ``docs/handover/handover_sair_bitap_2026-12-04.md``.
 """
 
 from __future__ import annotations
 
 import functools
+from enum import Enum
 
 import numpy as np
 
@@ -53,18 +57,58 @@ def max_errors(m: int) -> int:
     return min(MAX_ERRORS, m // MIN_REPAIR_LEN)
 
 
-def near_matches(data: bytes, token: bytes, k: int) -> np.ndarray:
-    """Start offsets where ``token`` occurs with 1..k substitutions (exact excluded)."""
+class Band(Enum):
+    """Lowest substitution count reported: NEAR drops exact hits, WITHIN keeps them."""
+
+    NEAR = 1
+    WITHIN = 0
+
+
+# Bound once: a per-call enum lookup costs ~0.3 us (+40%) on 64 B inputs.
+_NEAR = Band.NEAR.value
+_WITHIN = Band.WITHIN.value
+_EMPTY = np.empty(0, np.intp)
+
+
+def near_matches(data: bytes, token: bytes, k: int, lo: int = _NEAR) -> np.ndarray:
+    """Start offsets where ``token`` occurs with lo..k substitutions, ascending.
+
+    Total: empty token, short data or k < lo -> []. Default lo excludes exact
+    hits; ``_within`` passes _WITHIN. The filter runs on small inputs or long
+    pieces, the scan otherwise or when the filter declines.
+    """
     m = len(token)
-    if m == 0 or len(data) < m:
-        return np.empty(0, np.intp)
+    if m == 0 or k < lo or len(data) < m:
+        return _EMPTY
 
     if len(data) <= PIGEON_MAX_LEN or m // (k + 1) >= PIGEON_MIN_PIECE:
         pieces = _pieces(token, k)
-        hits = None if pieces is None else _pigeon(data, token, k, pieces)
+        hits = None if pieces is None else _filter(data, token, k, pieces, lo)
         if hits is not None:
             return hits
-    return _scan(data, token, k)
+    return _count(data, token, k, lo)
+
+
+def _pigeon(data: bytes, token: bytes, k: int) -> np.ndarray | None:
+    """Filter path only; None when pieces are unusable or input is dense."""
+    m = len(token)
+    if m == 0 or k < _NEAR or len(data) < m:
+        return _EMPTY
+    pieces = _pieces(token, k)
+    return None if pieces is None else _filter(data, token, k, pieces, _NEAR)
+
+
+def _scan(data: bytes, token: bytes, k: int) -> np.ndarray:
+    """Scan path only, 1..k substitutions."""
+    m = len(token)
+    if m == 0 or k < _NEAR or len(data) < m:
+        return _EMPTY
+    return _count(data, token, k, _NEAR)
+
+
+def _within(data: bytes, token: bytes, k: int) -> list[int]:
+    """0..k substitutions, exact hits kept: the scalar-Bitap contract."""
+    return near_matches(bytes(data), token, k, _WITHIN).tolist()
 
 
 @functools.lru_cache(maxsize=PIECE_CACHE)
@@ -72,7 +116,8 @@ def _pieces(token: bytes, k: int) -> tuple[tuple[int, bytes], ...] | None:
     """k+1 (offset, piece) cuts of ``token``; None when one is a single-byte run.
 
     A run (``00 00``) matches everywhere in zero-filled input: candidates
-    would only be thrown away.
+    would only be thrown away. A one-byte piece is a run, so the filter
+    needs len(token) >= 2(k+1).
     """
     size = len(token) // (k + 1)
     if size == 0:
@@ -85,7 +130,7 @@ def _pieces(token: bytes, k: int) -> tuple[tuple[int, bytes], ...] | None:
     return cuts
 
 
-def _pigeon(data: bytes, token: bytes, k: int, pieces) -> np.ndarray | None:
+def _filter(data: bytes, token: bytes, k: int, pieces, lo: int) -> np.ndarray | None:
     """Filter-then-verify; None past PIGEON_MAX_CANDIDATES (dense: scan instead).
 
     k substitutions hit at most k of the k+1 pieces, so one matches exactly
@@ -94,11 +139,11 @@ def _pigeon(data: bytes, token: bytes, k: int, pieces) -> np.ndarray | None:
     m = len(token)
     last = len(data) - m
     cands: set[int] = set()
-    for lo, piece in pieces:
+    for off, piece in pieces:
         i = data.find(piece)
         while i >= 0:
-            if 0 <= i - lo <= last:
-                cands.add(i - lo)
+            if 0 <= i - off <= last:
+                cands.add(i - off)
                 if len(cands) > PIGEON_MAX_CANDIDATES:
                     return None
             i = data.find(piece, i + 1)
@@ -106,12 +151,12 @@ def _pigeon(data: bytes, token: bytes, k: int, pieces) -> np.ndarray | None:
     hits = []
     for st in sorted(cands):
         miss = sum(a != b for a, b in zip(data[st : st + m], token, strict=True))
-        if 0 < miss <= k:
+        if lo <= miss <= k:
             hits.append(st)
     return np.array(hits, np.intp)
 
 
-def _scan(data: bytes, token: bytes, k: int) -> np.ndarray:
+def _count(data: bytes, token: bytes, k: int, lo: int) -> np.ndarray:
     """Every offset: mismatch counters, one numpy pass per token byte."""
     m = len(token)
     n = len(data) - m + 1
@@ -119,7 +164,7 @@ def _scan(data: bytes, token: bytes, k: int) -> np.ndarray:
     miss = np.zeros(n, np.uint8 if m < 256 else np.uint32)
     for j, c in enumerate(token):
         miss += text[j : j + n] != c
-    return np.flatnonzero((miss > 0) & (miss <= k))
+    return np.flatnonzero((miss >= lo) & (miss <= k))
 
 
 def token_repair(data: bytes, tokens, start: int, *, rng) -> bytes | None:
