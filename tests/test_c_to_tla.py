@@ -42,9 +42,13 @@ def test_regression_c_to_tla_end_jump_lands(tmp_path):
     c.write_text(_C)
     tree = ast.parse(c_to_tla.generate(c))
     end = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "end")
-    tries = [n for n in end.body if isinstance(n, ast.Try)]
-    assert len(tries) == 1, ast.unparse(end)
-    (handler,) = tries[0].handlers
+
+    # The whole body is the try: nothing runs (or raises) outside it.
+    assert len(end.body) == 1 and isinstance(end.body[0], ast.Try), ast.unparse(end)
+    body = end.body[0]
+    assert any(isinstance(n, ast.Raise) for s in body.body for n in ast.walk(s)), ast.unparse(end)
+
+    (handler,) = body.handlers
     assert "_Jump" in ast.unparse(handler.type)
     assert "self._land()" in ast.unparse(handler)
 
