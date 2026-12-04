@@ -72,11 +72,17 @@ class Spec:
     invariants: dict[str, str] = field(default_factory=dict)
     assume: dict[str, object] = field(default_factory=dict)
     snap_fn: str = ""  # C function whose return value the `enter` glue stores in `snap`
-    end_events: tuple[str, ...] = ()  # events that end the guarded call (glue: in_call off, restored recorded)
+    end_events: tuple[
+        str, ...
+    ] = ()  # events that end the guarded call (glue: in_call off, restored recorded)
 
 
 SHIM_GUARD = Spec(
-    state={"__afl_guard_jmp": "_jmp", "__afl_guard_timed": "_timed", "__afl_handlers_live": "_live"},
+    state={
+        "__afl_guard_jmp": "_jmp",
+        "__afl_guard_timed": "_timed",
+        "__afl_handlers_live": "_live",
+    },
     inline={
         "__afl_install_crash_handlers",
         "__afl_restore_crash_handlers",
@@ -125,7 +131,10 @@ SHIM_WGUARD = Spec(
     events={
         "open": ("__afl_wguard_mp_open", None),
         # environment: a bracket closes only what its own thread opened since the call began
-        "close": ("__afl_wguard_mp_close", "self._tdepth > 0 and (not self._in_call or self._tdepth > self._snap)"),
+        "close": (
+            "__afl_wguard_mp_close",
+            "self._tdepth > 0 and (not self._in_call or self._tdepth > self._snap)",
+        ),
         "land": ("__afl_wguard_land", "self._in_call"),
     },
     snap_fn="__afl_wguard_snap",
@@ -138,7 +147,14 @@ SHIM_WGUARD = Spec(
         # the call ended, by return or by siglongjmp: the brackets were back at their entry count
         "LandRestores": "self._restored",
     },
-    assume={"_depth": 0, "_tdepth": 0, "_snap": 0, "_writable": False, "_in_call": False, "_restored": True},
+    assume={
+        "_depth": 0,
+        "_tdepth": 0,
+        "_snap": 0,
+        "_writable": False,
+        "_in_call": False,
+        "_restored": True,
+    },
 )
 
 SPECS = {"guard": SHIM_GUARD, "wguard": SHIM_WGUARD}
@@ -207,7 +223,11 @@ class Translator:
     def _is_int(self, n) -> bool:
         t = n.type
         if t in ("parenthesized_expression", "cast_expression"):
-            inner = n.named_children[0] if t == "parenthesized_expression" else n.child_by_field_name("value")
+            inner = (
+                n.named_children[0]
+                if t == "parenthesized_expression"
+                else n.child_by_field_name("value")
+            )
             return self._is_int(inner)
         if t == "identifier":
             txt = self.p.text(n)
@@ -215,8 +235,13 @@ class Translator:
         if t == "call_expression":
             target = self._atomic_target(n)
             return target is not None and target in self.sp.ints
-        if t == "binary_expression" and self.p.text(n.child_by_field_name("operator")) in self._ARITH:
-            return self._is_int(n.child_by_field_name("left")) or self._is_int(n.child_by_field_name("right"))
+        if (
+            t == "binary_expression"
+            and self.p.text(n.child_by_field_name("operator")) in self._ARITH
+        ):
+            return self._is_int(n.child_by_field_name("left")) or self._is_int(
+                n.child_by_field_name("right")
+            )
         return False
 
     def iexpr(self, n) -> tuple[str, set[str]]:
@@ -241,7 +266,10 @@ class Translator:
         if t == "binary_expression":
             op = self.p.text(n.child_by_field_name("operator"))
             if op in ("+", "-"):
-                (a, ra), (b, rb) = self.iexpr(n.child_by_field_name("left")), self.iexpr(n.child_by_field_name("right"))
+                (a, ra), (b, rb) = (
+                    self.iexpr(n.child_by_field_name("left")),
+                    self.iexpr(n.child_by_field_name("right")),
+                )
                 return f"({a} {op} {b})", ra | rb
         if t == "call_expression":
             target = self._atomic_target(n)
@@ -255,11 +283,27 @@ class Translator:
                     self.locals.add(tmp)
                     self.int_locals.add(tmp)
                     self.pre.append(S("assign_local", text=tmp, expr=fld))
-                    self.pre.append(S("assign_field", text=self.sp.ints[target], expr=f"({fld} {op} {amount})", reads=reads))
+                    self.pre.append(
+                        S(
+                            "assign_field",
+                            text=self.sp.ints[target],
+                            expr=f"({fld} {op} {amount})",
+                            reads=reads,
+                        )
+                    )
                     return f"\x00{tmp}\x00", {tmp} | reads
-                self.pre.append(S("assign_field", text=self.sp.ints[target], expr=f"({fld} {op} {amount})", reads=reads))
+                self.pre.append(
+                    S(
+                        "assign_field",
+                        text=self.sp.ints[target],
+                        expr=f"({fld} {op} {amount})",
+                        reads=reads,
+                    )
+                )
                 return fld, reads
-        raise SystemExit(f"[!] cannot translate integer expression exactly: {txt!r} (line {n.start_point[0] + 1})")
+        raise SystemExit(
+            f"[!] cannot translate integer expression exactly: {txt!r} (line {n.start_point[0] + 1})"
+        )
 
     # ── expressions: (python text, locals read) ──
     def expr(self, n) -> tuple[str, set[str]]:
@@ -295,15 +339,15 @@ class Translator:
             return "True", set()
         if t == "binary_expression":
             op = self.p.text(n.child_by_field_name("operator"))
-            l, r = n.child_by_field_name("left"), n.child_by_field_name("right")
-            if op in self._CMP and (self._is_int(l) or self._is_int(r)):
-                (a, ra), (b, rb) = self.iexpr(l), self.iexpr(r)
+            lhs, rhs = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if op in self._CMP and (self._is_int(lhs) or self._is_int(rhs)):
+                (a, ra), (b, rb) = self.iexpr(lhs), self.iexpr(rhs)
                 return f"({a} {op} {b})", ra | rb
             if op in ("&&", "||"):
-                (a, ra), (b, rb) = self.expr(l), self.expr(r)
+                (a, ra), (b, rb) = self.expr(lhs), self.expr(rhs)
                 return f"({a} {'and' if op == '&&' else 'or'} {b})", ra | rb
-            if op in ("==", "!=") and self.p.text(r) in ("0", "NULL"):
-                a, ra = self.expr(l)
+            if op in ("==", "!=") and self.p.text(rhs) in ("0", "NULL"):
+                a, ra = self.expr(lhs)
                 return (f"(not {a})" if op == "==" else a), ra
         if t == "call_expression":
             f = n.child_by_field_name("function")
@@ -317,8 +361,12 @@ class Translator:
         out: list[S] = []
         items = list(nodes)
         for i, n in enumerate(items):
-            if n.type == "if_statement" and in_loop and self._is_jump(n.child_by_field_name("consequence")) \
-                    and n.child_by_field_name("alternative") is None:
+            if (
+                n.type == "if_statement"
+                and in_loop
+                and self._is_jump(n.child_by_field_name("consequence"))
+                and n.child_by_field_name("alternative") is None
+            ):
                 # `if (c) continue;` -> the rest of the body runs only when not c
                 cond, reads = self.expr(n.child_by_field_name("condition"))
                 rest = self.block(items[i + 1 :], in_loop)
@@ -370,7 +418,11 @@ class Translator:
             body = self.stmt(n.child_by_field_name("consequence"), in_loop)
             alt = n.child_by_field_name("alternative")
             orelse = self.stmt(alt.named_children[0], in_loop) if alt is not None else []
-            return [S("if", expr=cond, reads=reads, body=body, orelse=orelse)] if body or orelse else []
+            return (
+                [S("if", expr=cond, reads=reads, body=body, orelse=orelse)]
+                if body or orelse
+                else []
+            )
         if t in ("for_statement", "while_statement", "do_statement"):
             body_node = n.child_by_field_name("body")
             body = self.stmt(body_node, True) if body_node is not None else []
@@ -390,7 +442,10 @@ class Translator:
                 f = self.sp.ints[arg]
                 sym = "+" if "++" in self.p.text(e) else "-"
                 return [S("assign_field", text=f, expr=f"(self.{f} {sym} 1)")]
-        if e.type == "assignment_expression" and self.p.text(e.child_by_field_name("left")) in self.sp.ints:
+        if (
+            e.type == "assignment_expression"
+            and self.p.text(e.child_by_field_name("left")) in self.sp.ints
+        ):
             lhs = self.p.text(e.child_by_field_name("left"))
             f, op = self.sp.ints[lhs], self.p.text(e.child_by_field_name("operator"))
             val, reads = self.iexpr(e.child_by_field_name("right"))
@@ -402,7 +457,9 @@ class Translator:
         if e.type == "assignment_expression":
             lhs = self.p.text(e.child_by_field_name("left"))
             op = self.p.text(e.child_by_field_name("operator"))
-            val, reads = self.expr(e.child_by_field_name("right")) if op == "=" else ("self._havoc()", set())
+            val, reads = (
+                self.expr(e.child_by_field_name("right")) if op == "=" else ("self._havoc()", set())
+            )
             if lhs in self.sp.state:
                 return [S("assign_field", text=self.sp.state[lhs], expr=val, reads=reads)]
             if lhs in self.locals:
@@ -441,9 +498,12 @@ class Translator:
             taken = self._eval_cond(n.child_by_field_name("condition"))
         skip = {"#if", "#ifdef", "#ifndef", "#endif", "identifier", "preproc_arg"}
         body = [
-            c for c in n.children
-            if c.type not in skip and c.type not in ("preproc_else", "preproc_elif", "preproc_elifdef")
-            and c is not n.child_by_field_name("condition") and c is not n.child_by_field_name("name")
+            c
+            for c in n.children
+            if c.type not in skip
+            and c.type not in ("preproc_else", "preproc_elif", "preproc_elifdef")
+            and c is not n.child_by_field_name("condition")
+            and c is not n.child_by_field_name("name")
         ]
         alt = n.child_by_field_name("alternative")
         if taken:
@@ -456,7 +516,9 @@ class Translator:
 
     def _eval_cond(self, c) -> bool:
         text = self.p.text(c)
-        text = re.sub(r"defined\s*\(?\s*(\w+)\s*\)?", lambda m: str(int(m.group(1) in self.sp.defines)), text)
+        text = re.sub(
+            r"defined\s*\(?\s*(\w+)\s*\)?", lambda m: str(int(m.group(1) in self.sp.defines)), text
+        )
         text = re.sub(r"[A-Za-z_]\w*", lambda m: str(self.sp.defines.get(m.group(0), 0)), text)
         text = text.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
         try:
@@ -484,15 +546,23 @@ class Translator:
         fn = self.p.functions[self.sp.run_fn][0]
         self.locals = set()
         members = self._flatten(self._members(fn.child_by_field_name("body")))
-        pre, land, i = [], [], 0
+        pre, i = [], 0
         while i < len(members) and "sigsetjmp" not in self.p.text(members[i]):
             pre.append(members[i])
             i += 1
         setjmp = members[i]
-        code = self._decl_name(setjmp.children_by_field_name("declarator")[0].child_by_field_name("declarator"))
+        code = self._decl_name(
+            setjmp.children_by_field_name("declarator")[0].child_by_field_name("declarator")
+        )
         branch = members[i + 1]
-        assert branch.type == "if_statement" and self.p.text(branch.child_by_field_name("condition")).replace(" ", "") == f"({code}==0)", "sigsetjmp pattern changed"
-        before, after = self._split_at_call(self._members(branch.child_by_field_name("consequence")))
+        assert (
+            branch.type == "if_statement"
+            and self.p.text(branch.child_by_field_name("condition")).replace(" ", "")
+            == f"({code}==0)"
+        ), "sigsetjmp pattern changed"
+        before, after = self._split_at_call(
+            self._members(branch.child_by_field_name("consequence"))
+        )
         tail = members[i + 2 :]
         self.locals.add(code)
         return self.block(pre) + self.block(before), self.block(after), self.block(tail)
@@ -559,7 +629,11 @@ def _prune(ss: list[S], live: set[str]) -> list[S]:
 
 def _render(ss: list[S], ind: str, promoted: set[str]) -> list[str]:
     def sub(e: str) -> str:
-        return re.sub(r"\x00(\w+)\x00", lambda m: f"self._{m.group(1)}" if m.group(1) in promoted else m.group(1), e)
+        return re.sub(
+            r"\x00(\w+)\x00",
+            lambda m: f"self._{m.group(1)}" if m.group(1) in promoted else m.group(1),
+            e,
+        )
 
     out: list[str] = []
     for s in ss:
@@ -615,7 +689,10 @@ def generate_events(c_path: Path, spec: Spec) -> str:
     tr = Translator(parsed, spec)
     fns = {_norm(c): tr.func(c) for c in [spec.snap_fn, *(c for c, _ in spec.events.values())]}
     st = ",\n".join(
-        [*(f'        "{f}": tla.Kind.BOOL' for f in spec.bools), *(f'        "{f}": tla.Kind.INT' for f in spec.int_fields)]
+        [
+            *(f'        "{f}": tla.Kind.BOOL' for f in spec.bools),
+            *(f'        "{f}": tla.Kind.INT' for f in spec.int_fields),
+        ]
     )
     inv = ",\n".join(f"        {k!r}: {v!r}" for k, v in spec.invariants.items())
     L = [
@@ -649,10 +726,17 @@ def generate_events(c_path: Path, spec: Spec) -> str:
         "",
     ]
     for ev, (cfn, req) in spec.events.items():
-        dec = f'    @tla.entry(tla.Phase.CALL, requires="{req}")' if req else "    @tla.entry(tla.Phase.CALL)"
+        dec = (
+            f'    @tla.entry(tla.Phase.CALL, requires="{req}")'
+            if req
+            else "    @tla.entry(tla.Phase.CALL)"
+        )
         L += [dec, f"    def {ev}(self):", f'        """{cfn}"""', f"        self.{_norm(cfn)}()"]
         if ev in spec.end_events:
-            L += ["        self._in_call = False", "        self._restored = self._tdepth == self._snap"]
+            L += [
+                "        self._in_call = False",
+                "        self._restored = self._tdepth == self._snap",
+            ]
         L.append("")
     src = "\n".join(L)
     _no_dead_code(src)
@@ -716,13 +800,21 @@ def _generate_frame(c_path: Path, spec: Spec = SHIM_GUARD) -> str:
         '    @tla.entry(tla.Phase.CALL, requires="self._in_entry")',
         "    def end(self):",
         "        # entry(..) returned: the rest of the code == 0 branch",
-        *_render(end, "        ", promoted),
-        "        self._in_entry = False",
-        "        self._handed_back = False",
+        "        try:",
+        *_render(end, "            ", promoted),
+        "            self._in_entry = False",
+        "            self._handed_back = False",
+        "        except _Jump:",
+        "            # siglongjmp(jb, ..) from the frame's own function: lands in the live frame",
+        "            self._land()",
         "",
     ]
     for ev, (cfn, req) in spec.events.items():
-        dec = f'    @tla.entry(tla.Phase.CALL, requires="{req}")' if req else "    @tla.entry(tla.Phase.CALL)"
+        dec = (
+            f'    @tla.entry(tla.Phase.CALL, requires="{req}")'
+            if req
+            else "    @tla.entry(tla.Phase.CALL)"
+        )
         L += [
             dec,
             f"    def {ev}(self):",
@@ -748,7 +840,7 @@ def _no_dead_code(src: str) -> None:
         for attr in ("body", "orelse"):
             blk = getattr(node, attr, None)
             if isinstance(blk, list):
-                for a, b in zip(blk, blk[1:]):
+                for a in blk[:-1]:
                     if isinstance(a, ast.Return | ast.Raise):
                         raise SystemExit(f"[!] generated code is unreachable after line {a.lineno}")
         if isinstance(node, ast.Name) and node.id in ("timeout_us", "si"):
@@ -796,7 +888,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     a = ap.parse_args(argv)
     spec = SPECS[a.spec]
-    out = a.out or Path.home() / "fuzzing" / "tla" / ("shim_guard_c" if a.spec == "guard" else "shim_wguard_c")
+    out = a.out or Path.home() / "fuzzing" / "tla" / (
+        "shim_guard_c" if a.spec == "guard" else "shim_wguard_c"
+    )
     bounds = tla_extract_bounds(spec)
     return run(a.c, out, a.check, bounds, spec)
 
