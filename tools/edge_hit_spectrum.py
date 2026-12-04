@@ -84,10 +84,15 @@ class Spectrum:
         return rank_corr(ranks, totals)
 
     def save(self, path: Path) -> None:
-        writer = EdgePickleWriter(path)
+        # A fresh file, renamed over *path*: EdgePickleWriter appends to an
+        # existing pickle and skips keys it already holds (stale spectrum).
+        tmp = Path(f"{path}.tmp")
+        tmp.unlink(missing_ok=True)
+        writer = EdgePickleWriter(tmp)
         writer.open()
         writer.write([(IDS_KEY, self.ids()), (TOTALS_KEY, self.totals())])
         writer.close()
+        os.replace(tmp, path)
 
     @classmethod
     def load(cls, path: Path) -> Spectrum:

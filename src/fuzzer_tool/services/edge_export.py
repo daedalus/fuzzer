@@ -421,7 +421,7 @@ def _replay_all(seeds, target, timeout, file_mode, target_args, exec_mode, func,
             replay = _runner_replay(runner)
 
         n, done_of = _progress_basis(limit, seeds.total, done)
-        start_time = time.time()
+        start_time = time.monotonic()
         unique: set[int] = set()
         total_ids = 0
         max_ids = 0

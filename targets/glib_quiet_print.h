@@ -1,4 +1,4 @@
-/* Silence g_print/g_printerr process-wide.
+/* Silence g_print/g_printerr process-wide, restorably.
  *
  * g_assert() failures bypass log handlers: g_assertion_message writes
  * "**\nERROR:..." via g_printerr and "Bail out! ERROR:..." via g_print, then
@@ -11,9 +11,26 @@
 
 static void drop_print(const gchar *msg) { (void)msg; }
 
+/* The host's handlers, kept so loud_print() (or unloading the target) can
+ * hand them back: in-process, the handlers are process-wide. */
+static GPrintFunc saved_print, saved_printerr;
+static int print_quieted;
+
 static void quiet_print(void) {
-    g_set_print_handler(drop_print);
-    g_set_printerr_handler(drop_print);
+    GPrintFunc p = g_set_print_handler(drop_print);
+    GPrintFunc e = g_set_printerr_handler(drop_print);
+    if (print_quieted) return;  /* a second call must not save our own no-op */
+    saved_print = p;
+    saved_printerr = e;
+    print_quieted = 1;
+}
+
+/* Restore the host's handlers; also runs when the target is unloaded. */
+__attribute__((destructor)) static void loud_print(void) {
+    if (!print_quieted) return;
+    g_set_print_handler(saved_print);
+    g_set_printerr_handler(saved_printerr);
+    print_quieted = 0;
 }
 
 #endif

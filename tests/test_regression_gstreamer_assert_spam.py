@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ROOT / "targets"
 SIGABRT = 6
 
-# Modes: loud (no handlers), quiet (handlers, assert), print (handlers, plain g_print).
+# Modes: loud (no handlers), quiet (handlers, assert), print (handlers, plain g_print),
+# restore (handlers installed then restored, plain g_print).
 DRIVER = r"""
 #include <glib.h>
 #include <string.h>
@@ -30,7 +31,12 @@ int main(int argc, char **argv)
     (void)argc;
     const char *mode = argv[1];
     if (strcmp(mode, "loud")) quiet_print();
-    if (!strcmp(mode, "print")) { g_print("out\n"); g_printerr("err\n"); return 0; }
+    if (!strcmp(mode, "restore")) { quiet_print(); loud_print(); }
+    if (!strcmp(mode, "print") || !strcmp(mode, "restore")) {
+        g_print("out\n");
+        g_printerr("err\n");
+        return 0;
+    }
     g_assert(argc < 0);
     return 0;
 }
@@ -56,7 +62,8 @@ def run(tmp_path_factory):
     assert built.returncode == 0, built.stderr
 
     def _run(mode: str) -> subprocess.CompletedProcess:
-        return subprocess.run([str(exe), mode], capture_output=True, timeout=30)
+        # cwd: an aborting driver's core file lands in pytest's tmp tree
+        return subprocess.run([str(exe), mode], capture_output=True, timeout=30, cwd=d)
 
     return _run
 
@@ -90,3 +97,19 @@ def test_target_wires_quiet_print():
     gate = src.index('if (!g_getenv("FUZZ_GST_VERBOSE"))')
     block = src[gate : src.index("}", gate)]
     assert "quiet_print();" in block
+
+
+def test_regression_host_print_restored(run):
+    """loud_print() hands g_print/g_printerr back to the host (twice-installed too)."""
+    r = run("restore")
+    assert r.returncode == 0
+    assert r.stdout == b"out\n"
+    assert r.stderr == b"err\n"
+
+
+def test_regression_assert_core_stays_in_tmp(run, tmp_path):
+    """An aborting driver writes no core into the repository root."""
+    before = {p.name for p in ROOT.iterdir() if p.name.startswith("core")}
+    run("quiet")
+    after = {p.name for p in ROOT.iterdir() if p.name.startswith("core")}
+    assert after == before

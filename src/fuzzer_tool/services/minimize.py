@@ -80,7 +80,7 @@ def _print_progress(
     *estimated_total_edges* optional: projected total distinct edges if all seeds processed.
     *verb* leads the line, e.g. ``Scanned`` for full-cover's dump read.
     """
-    elapsed = time.time() - start_time
+    elapsed = time.monotonic() - start_time  # callers start with time.monotonic()
     live_kb = None
     with contextlib.suppress(Exception):
         live_kb = libc_mem.current_rss() >> 10
@@ -644,7 +644,7 @@ def _minimize_with_coverage(
         if oversized:
             print(f"[*] Kept unreplayed: {len(oversized)} seeds over {max_seed_bytes} bytes")
 
-        start_time = time.time()
+        start_time = time.monotonic()
         unique_edges = set()
         replayed_counts: list[int] = []
         timeouts = 0
