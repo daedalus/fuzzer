@@ -163,6 +163,7 @@ class TestMutate:
         data = _rpl(["100 , 10 ; 20", "130 , 11 ; 21"], pad=6)
         out = mutate_rpl(data, rng=ScriptedRng(randints=[Op.DUP, 0]))
         assert out.split(b"\n")[14] == b"000002"
+        assert len(parse_rpl(out)[2]) == 3  # the count claims rows that exist
         assert out[_catalog(out) :] == b"".join(parse_rpl(out)[2])
 
     # Leading zeros do not count toward the int32 digit cap.

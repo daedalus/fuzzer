@@ -9,16 +9,21 @@ from fuzzer_tool.core.rand_pool import RandPool
 from fuzzer_tool.services.corpus_manager import seed_key
 
 CORPUS = [b"seed_%d" % i for i in range(4)]
-EDGES_PER_SEED = 5
+# Distinct per seed: a seed mapped to another seed's edges shows up.
+EDGES = [2, 3, 5, 7]
 
 
 def _tracker() -> EdgeTracker:
     """Tracker keyed the way the fuzzer keys it (corpus_manager.seed_key)."""
     et = EdgeTracker()
-    for i, data in enumerate(CORPUS):
-        et.seed_edges[seed_key(data)] = {i * 10 + j for j in range(EDGES_PER_SEED)}
+    for i, (data, n) in enumerate(zip(CORPUS, EDGES, strict=True)):
+        et.seed_edges[seed_key(data)] = {i * 10 + j for j in range(n)}
     et.cumulative_edges = set(range(10 * len(CORPUS)))
     return et
+
+
+def _counts(population) -> dict[bytes, int]:
+    return {bytes(getattr(i, "data", b"") or i.best_collapsed): i.edge_count for i in population}
 
 
 # --- seed key -----------------------------------------------------------
@@ -28,16 +33,17 @@ def test_regression_ga_seed_key_mismatch():
     """GA keyed by sha256 while the tracker keys by XXH64: every lookup missed."""
     ga = GALifecycle(pop_size=10)
     ga.initialize(CORPUS, _tracker())
-    assert [i.edge_count for i in ga.population] == [EDGES_PER_SEED] * len(CORPUS)
+    assert _counts(ga.population) == dict(zip(CORPUS, EDGES, strict=True))
 
 
 def test_regression_qea_seed_key_mismatch():
     qea = QEALifecycle(pop_size=10)
     qea.initialize(CORPUS, _tracker())
-    assert [i.edge_count for i in qea.population] == [EDGES_PER_SEED] * len(CORPUS)
+    assert _counts(qea.population) == dict(zip(CORPUS, EDGES, strict=True))
 
 
 def test_individual_key_matches_corpus_scheme():
+    assert seed_key(b"abc") == seed_key(b"abc")  # control: the reference is stable
     assert Individual(data=b"abc").seed_key == seed_key(b"abc")
 
 
@@ -97,9 +103,13 @@ def test_clone_of_empty_parent():
     """Adversarial: real ops on an empty parent must not raise."""
     ga = GALifecycle(pop_size=3, elite_fraction=0.34, crossover_rate=0.0, mutation_rate=0.0)
     ga._rng = RandPool(seed=7)
-    ga.population = [Individual(data=b"", fitness=1.0) for _ in range(3)]
+    before = [Individual(data=b"", fitness=1.0) for _ in range(3)]
+    ga.population = list(before)
     ga._evolve(EdgeTracker())
-    assert all(isinstance(o.data, bytes) for o in ga.population)
+    assert len(ga.population) == len(before)
+    offspring = [o for o in ga.population if all(o is not p for p in before)]
+    assert offspring  # bred: a no-op _evolve leaves only the old objects
+    assert all(isinstance(o.data, bytes) for o in offspring)
 
 
 # --- QEA resume -----------------------------------------------------------

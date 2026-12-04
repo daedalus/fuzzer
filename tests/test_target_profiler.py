@@ -236,6 +236,14 @@ class TestFormatOperatorPriors:
         priors = format_operator_priors(p)
         assert "dict_replace" in priors
 
+    def test_interesting_strings_boost(self):
+        p = TargetProfile()
+        assert "dict_insert" not in format_operator_priors(p)  # control: nothing extracted
+        p.interesting_strings = [b"token"]
+        priors = format_operator_priors(p)
+        assert "dict_insert" in priors
+        assert "dict_replace" in priors
+
     def test_priors_are_positive_finite_floats(self):
         p = TargetProfile()
         p.format_signature = "gzip"
