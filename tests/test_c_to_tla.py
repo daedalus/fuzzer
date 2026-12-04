@@ -35,25 +35,58 @@ def test_shim_c_generates_a_model_that_holds(tmp_path):
     assert _violations(_C, tmp_path) == set()
 
 
+_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _raises(nodes: list[ast.AST]) -> list[ast.Raise]:
+    """Raises under *nodes* that run as part of them: nested defs never do."""
+    out, stack = [], list(nodes)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, _NESTED):
+            continue
+        if isinstance(n, ast.Raise):
+            out.append(n)
+        stack.extend(ast.iter_child_nodes(n))
+    return out
+
+
+def _is_jump(node: ast.expr | None) -> bool:
+    """Exactly ``_Jump`` or ``_Jump(...)``; ``_JumpOther`` is not a jump."""
+    target = node.func if isinstance(node, ast.Call) else node
+    return isinstance(target, ast.Name) and target.id == "_Jump"
+
+
+def _is_land(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.Expr) and ast.unparse(stmt.value) == "self._land()"
+
+
 def _end_problems(end: ast.FunctionDef) -> list[str]:
     """Why a generated ``end`` would leak a jump; empty when every jump lands.
 
-    end must be one try, every raise in it ``raise _Jump(...)`` (at least one: the
-    #536 pending jump), caught by a ``_Jump`` handler that calls ``self._land()``.
+    end must be one try; its body raises only ``_Jump`` (at least once: the #536
+    pending jump); nothing raises in a handler, else or finally; the only handler
+    is ``except _Jump`` and it calls ``self._land()`` unconditionally. Whether the
+    raise is reachable is the TLC test's job (test_shim_c_generates_a_model_that_holds).
     """
     if len(end.body) != 1 or not isinstance(end.body[0], ast.Try):
         return ["body not wholly inside one try"]
 
     body = end.body[0]
-    raises = [n for s in body.body for n in ast.walk(s) if isinstance(n, ast.Raise)]
     bad = []
+    raises = _raises(body.body)
     if not raises:
         bad.append("no raise inside the try")
-    if any(not r.exc or "_Jump" not in ast.unparse(r.exc).split("(")[0] for r in raises):
+    if any(not _is_jump(r.exc) for r in raises):
         bad.append("raise other than _Jump")
+    if _raises([*body.handlers, *body.orelse, *body.finalbody]):
+        bad.append("raise outside the try body")
 
-    handlers = [h for h in body.handlers if h.type is not None and ast.unparse(h.type) == "_Jump"]
-    if len(handlers) != 1 or "self._land()" not in ast.unparse(handlers[0]):
+    # Any other handler could catch the jump first and swallow it.
+    jumps = [h for h in body.handlers if _is_jump(h.type)]
+    if len(jumps) != len(body.handlers):
+        bad.append("handler other than _Jump")
+    if len(jumps) != 1 or not any(_is_land(st) for st in jumps[0].body):
         bad.append("no _Jump handler that lands")
     return bad
 
@@ -108,6 +141,47 @@ def test_adversarial_end_check(name, old, new, problem):
         assert found == []
     else:
         assert any(problem in f for f in found), (name, found)
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "problem"),
+    [
+        (
+            "raise_in_handler",
+            "self._land()",
+            "self._land()\n        raise RuntimeError()",
+            "raise outside the try body",
+        ),
+        (
+            "raise_in_finally",
+            "        self._land()\n",
+            "        self._land()\n    finally:\n        raise RuntimeError()\n",
+            "raise outside the try body",
+        ),
+        ("lookalike_raise", "raise _Jump()", "raise _JumpOther()", "raise other than _Jump"),
+        (
+            "shadowing_handler",
+            "    except _Jump:",
+            "    except Exception:\n        pass\n    except _Jump:",
+            "handler other than _Jump",
+        ),
+        (
+            "conditional_land",
+            "        self._land()",
+            "        if False:\n            self._land()",
+            "no _Jump handler",
+        ),
+        (
+            "nested_def_raise",
+            "        if self._havoc():\n            raise _Jump()\n",
+            "        def _f():\n            raise _Jump()\n",
+            "no raise",
+        ),
+    ],
+)
+def test_adversarial_end_review(name, old, new, problem):
+    """Review on #543: escaping raises, lookalikes, shadowing, conditional landing."""
+    test_adversarial_end_check(name, old, new, problem)
 
 
 def _once(old: str, new: str, nth: int = 0) -> str:
