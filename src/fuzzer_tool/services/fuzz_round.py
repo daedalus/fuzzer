@@ -2333,10 +2333,9 @@ class FuzzRound:
             probe.check(self._mutated)
 
     def _last_seed_edges(self) -> int:
-        tracker = self._f._edge_tracker
-        if not hasattr(tracker, "_last_seed_key"):
-            return 0
-        return len(tracker.seed_edges.get(tracker._last_seed_key, set()))
+        # Same key _record_edges stored under (the picked seed).
+        f = self._f
+        return len(f._edge_tracker.seed_edges.get(f._seed_key(self._data), ()))
 
     def _feed_population(self) -> None:
         f = self._f

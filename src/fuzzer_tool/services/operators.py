@@ -4515,16 +4515,22 @@ class OperatorEngine:
             # the whole corpus on every call.
             corpus = self.ctx.corpus
             next_idx = self._subtree_pop_next_idx
-            tail = getattr(self, "_subtree_pop_tail", None)
-            if next_idx > len(corpus) or (next_idx and corpus[next_idx - 1] is not tail):
-                # Replaced, shrunk or reordered: old donors may be gone.
+            scanned = getattr(self, "_subtree_pop_scanned", [])
+            # No growth (the common case): compare in place, no slice copy.
+            prefix = corpus if len(corpus) == next_idx else corpus[:next_idx]
+            if prefix != scanned:
+                # Replaced (trim swaps f.corpus[idx] in place), shrunk or
+                # reordered: old donors may be gone. List != is C-speed and
+                # identity-first, so an untouched prefix costs one pass.
                 self._subtree_population = SubtreePopulation()
-                next_idx = 0
-            for seed in corpus[next_idx:]:
+                next_idx, scanned = 0, []
+            fresh = corpus[next_idx:]
+            for seed in fresh:
                 donor_tree = self._tree_mutator.parse(bytes(seed))
                 self._subtree_population.add(donor_tree, rng=rng)
+            scanned.extend(fresh)
             self._subtree_pop_next_idx = len(corpus)
-            self._subtree_pop_tail = corpus[-1] if corpus else None
+            self._subtree_pop_scanned = scanned
 
             return bytearray(
                 self._tree_mutator.mutate_tree(

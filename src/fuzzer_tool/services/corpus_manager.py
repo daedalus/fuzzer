@@ -68,6 +68,11 @@ _TIMEOUTS = "timeouts"
 # Never in the in-memory corpus, so no kept set names them.
 _PROTECTED = frozenset((_IRREPLACEABLE, _CRASHING, _TIMEOUTS))
 
+# Extra UBSAN sites saved per crashing input beyond the first. Recover mode
+# rarely hits more than a handful of real sites; the cap stops a target that
+# echoes input-shaped "runtime error:" lines minting crash sets per exec.
+_UBSAN_EXTRA_SITES_MAX = 8
+
 # Weizz tag-map keys carried across --resume (see weizz_tags.attach_tags_to_meta).
 _WEIZZ_TAG_KEYS = (
     "weizz_tags_rle",
@@ -1073,9 +1078,19 @@ class CorpusManager:
         from fuzzer_tool.core.sanitizer import ubsan_report_tails
 
         f = self.f
-        for tail in ubsan_report_tails(stderr)[1:]:
+        tails = ubsan_report_tails(stderr)[1 : 1 + _UBSAN_EXTRA_SITES_MAX]
+        blocklist = f.crash_blocklist if f.crash_blocklist else None
+        allowlist = f.crash_allowlist if f.crash_allowlist else None
+        for tail in tails:
             verdict = classify_crash(
-                data, returncode, tail, set(), f.crash_sigs, fault_addr=fault_addr
+                data,
+                returncode,
+                tail,
+                set(),
+                f.crash_sigs,
+                fault_addr=fault_addr,
+                crash_blocklist=blocklist,
+                crash_allowlist=allowlist,
             )
             if not verdict.novel:
                 continue
@@ -1087,6 +1102,8 @@ class CorpusManager:
                 f.crash_hashes,
                 f.crash_sigs,
                 fault_addr=fault_addr,
+                crash_blocklist=blocklist,
+                crash_allowlist=allowlist,
                 verdict=verdict,
             )
 
