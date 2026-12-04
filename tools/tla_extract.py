@@ -36,6 +36,9 @@ a continuation reached from more than one place is emitted once as a LET.
                waitpid(WNOHANG) reads WIFEXITED; unmodeled -> havoc: conditions over
                it take both branches ([havoc]); a join keeps whether a havoc is None
 
+Liveness: a model module's LIVENESS (name -> (p, q), p ~> q) is checked under
+Spec with weak fairness of each FAIR entry, taken without the call budget.
+
 Invariants: NoOrphan, NoHang, NoUncaught, RecursionBound, NoDesync, SetupCleanup,
 NoStaleKill, NoFatalSignal, LoopBound, NoShmLeak (+ NoDanglingSeg with SEGMENT fields),
 NoFdUseAfterClose,
@@ -94,6 +97,7 @@ MACHINES = {
     "shim_timer": "fuzzer_tool.adapters.afl_timer_model:ShimTimer",
     "gstreamer_read": "targets.gstreamer_read_model:GstreamerRead",
     "png_read": "targets.png_read_model:PngRead",
+    "glib_quiet_print": "targets.glib_quiet_print_model:GlibQuietPrint",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
@@ -366,15 +370,18 @@ class Model:
     tla: str
     invariants: list[str]
     havoc: list[str] = field(default_factory=list)
+    properties: list[str] = field(default_factory=list)  # temporal: checked under Spec
 
     def cfg(self, bounds: "Bounds") -> str:
-        """TLC config checking every invariant in one run."""
+        """TLC config checking every invariant (and temporal property) in one run."""
+        head = "SPECIFICATION Spec\n" if self.properties else "INIT Init\nNEXT Next\n"
+        props = f"PROPERTY {' '.join(self.properties)}\n" if self.properties else ""
         return (
-            "INIT Init\nNEXT Next\n"
-            f"CONSTANTS MaxProcs = {bounds.max_procs}\n          MaxCalls = {bounds.max_calls}\n"
+            head
+            + f"CONSTANTS MaxProcs = {bounds.max_procs}\n          MaxCalls = {bounds.max_calls}\n"
             f"          MaxQueue = {bounds.max_queue}\n"
             f"          IntMax = {bounds.max_int}\n"
-            f"INVARIANT {' '.join(self.invariants)}\n"
+            f"INVARIANT {' '.join(self.invariants)}\n" + props
         )
 
 
@@ -2324,14 +2331,37 @@ class Emitter:
     def _havoc_params(fn: ast.FunctionDef) -> Env:
         return {a.arg: HAVOC for a in fn.args.args[1:] + fn.args.kwonlyargs}
 
-    def _call(self, name: str, es: tla.EntrySpec) -> str:
+    def _call(self, name: str, es: tla.EntrySpec, prefix: str = "Call") -> str:
         fn = self.comp._methods[name]
         guard = f" /\\ {self.comp.pure(es.requires)}" if es.requires else ""
         body = self.comp.body(
             fn, "w", self._havoc_params(fn), self._done(name), self._crash(name, es)
         )
-        live = '~w.hung /\\ w.setup = "" /\\ w.calls < MaxCalls'
-        return f"Call_{name} ==\n  {live}{guard} /\\ (\n{body}\n)\n"
+        # Fair_<m>: the same step without the call budget, for WF only. A run that
+        # spends the budget while it stays enabled is then not fair, so excluded.
+        budget = "" if prefix == "Fair" else " /\\ w.calls < MaxCalls"
+        live = f'~w.hung /\\ w.setup = ""{budget}'
+        return f"{prefix}_{name} ==\n  {live}{guard} /\\ (\n{body}\n)\n"
+
+    def _liveness(self, calls: dict[str, tla.EntrySpec]) -> list[str]:
+        """The module's LIVENESS (name -> (p, q): p ~> q) and FAIR entries (WF)."""
+        mod = sys.modules[self.cls.__module__]
+        live: dict[str, tuple[str, str]] = getattr(mod, "LIVENESS", {})
+        if not live:
+            return []
+        fair = getattr(mod, "FAIR", ())
+        unknown = [n for n in fair if n not in calls]
+        if unknown:
+            raise ExtractError(f"{self.cls.__qualname__}: FAIR names no CALL entry {unknown}")
+        wf = "".join(f" /\\ WF_w(Fair_{n})" for n in fair)
+        return [
+            *(self._call(n, calls[n], "Fair") for n in fair),
+            f"Spec == Init /\\ [][Next]_w{wf}",
+            *(
+                f"{n} == ({self.comp.pure(p)}) ~> ({self.comp.pure(q)})"
+                for n, (p, q) in live.items()
+            ),
+        ]
 
     def _held(self) -> str:
         """Proc ids the object can still reach: PROC/PID fields plus PROCSET members."""
@@ -2408,6 +2438,7 @@ class Emitter:
         actions = [self._call(n, es) for n, es in calls]
         signal_ops = [*self._handler_ops(), self._fire()] if self.comp.signals else []
         invariants = self._invariants()
+        temporal = self._liveness(dict(calls))
         nxt = " \\/ ".join([f"Call_{n}" for n, _ in calls] + ["Die"])
         havoc = "\n".join(f"\\*   {h}" for h in self.comp.havoc) or "\\*   none"
         text = "\n".join(
@@ -2426,11 +2457,13 @@ class Emitter:
                 'Die == ~w.hung /\\ \\E w2 \\in Died(w) : w\' = [w2 EXCEPT !.last = "<loader died>"]',
                 f"Next == {nxt}",
                 *invariants,
+                *temporal,
                 "====",
             ]
         )
         inv_names = [i.split(" ==", 1)[0] for i in invariants]
-        return Model(name, text, inv_names, list(self.comp.havoc))
+        props = [t.split(" ==", 1)[0] for t in temporal if "~>" in t.split(" ==", 1)[1]]
+        return Model(name, text, inv_names, list(self.comp.havoc), props)
 
 
 def extract(cls: type) -> Model:
@@ -3918,6 +3951,9 @@ def write(model: Model, out: Path, bounds: Bounds) -> None:
 _STATES_RE = re.compile(r"(\d+) distinct states found")
 _DONE = "Model checking completed. No error has been found."
 _NO_VERDICT = "TLC_ERROR"
+_TEMPORAL = "<temporal>"
+# Older TLC names no property ("properties were"): check() then charges every one.
+_TEMPORAL_RE = re.compile(r"Temporal propert(?:y (\w+) was|ies were) violated")
 # One report per violating state under -continue; the trace runs to the next "Error:"
 # line or the closing summary.
 _VIOLATION_RE = re.compile(
@@ -4002,6 +4038,10 @@ def run_spec(
     states = int(found[-1]) if found else 0
     if _DONE in log and states > 0:
         return CheckResult(True, violations, states)
+    hit = _TEMPORAL_RE.search(log)
+    if hit and states > 0:
+        violations[hit.group(1) or _TEMPORAL] = log[hit.start() :]
+        return CheckResult(True, violations, states)
 
     violations[_NO_VERDICT] = "TLC error (no verdict):\n" + (log + err)[-4000:]
     return CheckResult(False, violations, states)
@@ -4011,12 +4051,16 @@ def check(model: Model, out: Path, jar: Path, bounds: Bounds) -> CheckResult:
     """Run TLC over every invariant; collect each violated one's trace."""
     write(model, out, bounds)
     res = run_spec(out, model.name, jar)
+    if _TEMPORAL in res.violations:
+        trace = res.violations.pop(_TEMPORAL)
+        for p in model.properties:
+            res.violations[p] = trace
     if res.completed:
         return res
 
     # A parse or runtime error is no verdict: never report an unviolated invariant as ok.
     error = res.violations.pop(_NO_VERDICT)
-    for inv in model.invariants:
+    for inv in [*model.invariants, *model.properties]:
         res.violations.setdefault(inv, error)
     return res
 
@@ -4228,7 +4272,7 @@ def _report(model: Model, label: str, res: CheckResult, bounds: Bounds) -> None:
         f"[*] {model.name} ({label}): {res.states} states, "
         f"bounds procs={bounds.max_procs} calls={bounds.max_calls}"
     )
-    for inv in model.invariants:
+    for inv in [*model.invariants, *model.properties]:
         print(f"  {'FAIL' if inv in res.violations else 'ok  '} {inv}")
     for inv, trace in res.violations.items():
         print(f"\n[{inv}] counterexample:\n{_summarize(trace) or trace}")
