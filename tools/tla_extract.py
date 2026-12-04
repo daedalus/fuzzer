@@ -315,6 +315,7 @@ _TYPED_OPS = {
     (HType.PROC, "stdout.fileno"): ("Fileno", VKind.HANDLE, HType.FD),
     (HType.READER, "readline"): ("ReadLineT", VKind.STR, None),
     (HType.READER, "read_exact"): ("ReadExact", VKind.STR, None),
+    (HType.READER, "take_buffered"): ("TakeBuffered", VKind.STR, None),
     (HType.FILE, "seek"): ("FileUse", VKind.STR, None),
     (HType.FILE, "read"): ("FileUse", VKind.STR, None),
     (HType.FILE, "write"): ("FileUse", VKind.STR, None),

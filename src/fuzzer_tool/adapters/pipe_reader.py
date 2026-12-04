@@ -84,3 +84,9 @@ class PipeReader:
         data = bytes(self._buf[:n])
         del self._buf[:n]
         return data
+
+    def take_buffered(self) -> bytes:
+        """Whatever is buffered (e.g. a payload cut short), and clear it."""
+        data = bytes(self._buf)
+        self._buf.clear()
+        return data

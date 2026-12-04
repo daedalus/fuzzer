@@ -36,6 +36,14 @@ _FAKE = textwrap.dedent(
         line = inp.readline()
     if mode == "silent":
         time.sleep({_SLEEP_FOREVER_S})
+    if mode == "child":  # a target child that outlives a failed handshake
+        kid = os.fork()
+        if kid == 0:
+            time.sleep({_SLEEP_FOREVER_S})
+            os._exit(0)
+        with open(os.environ["FAKE_PIDFILE"], "a") as f:
+            f.write(f"{{kid}}\\n")
+        mode = "bogus"
     if mode == "bogus":
         say("BOGUS")
         time.sleep({_SLEEP_FOREVER_S})
@@ -57,6 +65,9 @@ _FAKE = textwrap.dedent(
                 continue
             say("RC {_FAKE_RC} 0")
         if line.startswith(b"TIMEOUT "):
+            if mode == "badretune":
+                say("WHAT")
+                continue
             if mode == "late":
                 time.sleep(float(os.environ["FAKE_LATE_S"]))
             say("TIMEOUT_OK " + line.split()[1].decode())
@@ -249,3 +260,162 @@ def test_regression_stderr_short(fake_loader, monkeypatch, tmp_path):
         assert r.run_one(b"y")[0] == _FAKE_RC
     finally:
         r.stop()
+
+
+# -- Sourcery review of PRs #500 / #502 ------------------------------------------
+
+
+def test_regression_start_timeout_is_configurable(fake_loader):
+    """A slow-but-valid target can get a longer (or shorter) READY deadline."""
+    env, pids = fake_loader
+    r = ForkserverRunner("/fake/target", env=env("silent"), start_timeout=0.3)
+    try:
+        t0 = time.monotonic()
+        assert _start_guarded(r) is False
+        assert time.monotonic() - t0 < _JOIN_GUARD_S / 2
+        assert all(_gone(p) for p in pids())
+    finally:
+        r.stop()
+
+
+def test_regression_handshake_read_error(fake_loader, monkeypatch):
+    """An OSError reading READY abandons the loader instead of escaping start()."""
+    env, pids = fake_loader
+
+    def broken(self, deadline):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(forkserver.PipeReader, "readline", broken)
+    r = ForkserverRunner("/fake/target", env=env("ok"))
+    try:
+        assert _start_guarded(r) is False
+        assert r._proc is None  # abandoned (the loader may die before logging its pid)
+        assert all(_gone(p) for p in pids())
+    finally:
+        r.stop()
+
+
+def test_regression_failed_start_memfd(fake_loader):
+    """stop() after a failed start still closes the runner's own memfd."""
+    env, _pids = fake_loader
+    r = ForkserverRunner("/fake/target", env=env("bogus"))
+    assert _start_guarded(r) is False
+    assert r._memfd is not None
+    r.stop()
+    assert r._memfd is None
+
+
+def test_regression_failed_start_kills_children(fake_loader):
+    """A failed start reaps the loader's process group, not just the loader."""
+    env, pids = fake_loader
+    r = ForkserverRunner("/fake/target", env=env("child"))
+    try:
+        assert _start_guarded(r) is False
+        deadline = time.monotonic() + 5
+        while len(pids()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(pids()) >= 2
+        while not all(_gone(p) for p in pids()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert all(_gone(p) for p in pids())
+    finally:
+        r.stop()
+
+
+def test_regression_abandon_wait_bounded(fake_loader, monkeypatch):
+    """_abandon() waits with a timeout: an unreapable loader cannot block forever."""
+    env, _pids = fake_loader
+    seen = []
+    real_wait = forkserver.subprocess.Popen.wait
+
+    def wait(self, timeout=None):
+        seen.append(timeout)
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(forkserver.subprocess.Popen, "wait", wait)
+    r = ForkserverRunner("/fake/target", env=env("bogus"))
+    try:
+        assert _start_guarded(r) is False
+        assert seen and all(t is not None for t in seen)
+    finally:
+        r.stop()
+
+
+def test_regression_unexpected_retune_reply(fake_loader):
+    """A malformed TIMEOUT reply replaces the loader instead of keeping it ready."""
+    env, pids = fake_loader
+    r = ForkserverRunner("/fake/target", timeout=0.2, env=env("badretune"))
+    try:
+        assert r.start()
+        first = pids()[0]
+        assert r.set_timeout(0.3) is False
+        assert _gone(first)
+        assert r.run_one(b"x")[0] == _FAKE_RC
+    finally:
+        r.stop()
+
+
+def _slowerr(env, tmp_path, monkeypatch, late_s=0.8):
+    monkeypatch.setattr(forkserver, "_LOADER_GRACE", 0.1)
+    loader_env = env("slowerr", FAKE_LATE_S=str(late_s), FAKE_ONCE=str(tmp_path / "once"))
+    return ForkserverRunner("/fake/target", timeout=0.2, env=loader_env)
+
+
+def test_regression_short_stderr_kept(fake_loader, monkeypatch, tmp_path):
+    """The part of a cut stderr payload that arrived is returned, for crash parsing."""
+    env, _pids = fake_loader
+    r = _slowerr(env, tmp_path, monkeypatch)
+    try:
+        assert r.start()
+        assert r.run_one(b"x") == (_FAKE_RC, "abcd")
+    finally:
+        r.stop()
+
+
+def test_regression_respawn_deferred(fake_loader, monkeypatch, tmp_path):
+    """No loader starts inside the call that cut short (its constructors would
+    write coverage into this input's map); the next run_one starts one."""
+    env, pids = fake_loader
+    r = _slowerr(env, tmp_path, monkeypatch)
+    try:
+        assert r.start()
+        r.run_one(b"x")
+        assert len(pids()) == 1 and _gone(pids()[0])
+        assert r.run_one(b"y")[0] == _FAKE_RC
+        assert len(pids()) == 2
+    finally:
+        r.stop()
+
+
+def test_regression_failed_respawn_retried(fake_loader, monkeypatch, tmp_path):
+    """A respawn that fails once is retried by a later run_one, not left dead."""
+    env, _pids = fake_loader
+    r = _slowerr(env, tmp_path, monkeypatch)
+    real = forkserver.subprocess.Popen
+    fails = [1]
+
+    def flaky(*a, **k):
+        if fails:
+            fails.pop()
+            raise OSError(11, "Resource temporarily unavailable")
+        return real(*a, **k)
+
+    try:
+        assert r.start()
+        r.run_one(b"x")
+        monkeypatch.setattr(forkserver.subprocess, "Popen", flaky)
+        assert r.run_one(b"y") == (-2, "")
+        assert r.run_one(b"z")[0] == _FAKE_RC
+    finally:
+        r.stop()
+
+
+def test_regression_no_respawn_after_stop(fake_loader, monkeypatch, tmp_path):
+    """After stop(), a pending respawn never starts a loader nobody tracks."""
+    env, pids = fake_loader
+    r = _slowerr(env, tmp_path, monkeypatch)
+    assert r.start()
+    r.run_one(b"x")
+    r.stop()
+    assert r.run_one(b"y") == (-2, "")
+    assert len(pids()) == 1

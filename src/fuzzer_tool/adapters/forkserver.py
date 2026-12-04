@@ -24,6 +24,7 @@ Protocol:
 import contextlib
 import logging
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -74,6 +75,23 @@ def _drain_stream(stream, sink: list) -> None:
         pass
 
 
+def _kill_loader(proc: subprocess.Popen) -> None:
+    """SIGKILL the loader's process group (its target children too) and reap it.
+
+    The loader leads its own session (start_new_session), so its pid is its
+    group id. The wait is bounded: a process stuck in the kernel is left
+    behind with a warning rather than blocking the fuzz loop.
+    """
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        proc.kill()
+    try:
+        proc.wait(timeout=_REAP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log.warning("Forkserver: loader %d not reaped after SIGKILL", proc.pid)
+
+
 # ── Memory bounds ────────────────────────────────────────────────────
 STDERR_LINES_MAX = 100  # max stderr lines retained from child processes
 
@@ -90,6 +108,11 @@ _LOADER_GRACE = 1.0
 # targets; past this it is presumed wedged (a target constructor that never
 # returns) and killed, instead of blocking the fuzzer forever on a restart.
 _START_DEADLINE = 120.0
+
+# Seconds _abandon() waits to reap a SIGKILLed loader. One stuck in an
+# uninterruptible kernel wait is left to the kernel rather than blocking
+# the fuzz loop on a restart.
+_REAP_TIMEOUT_S = 5.0
 
 
 # Env each opted-in mode needs: read by afl_shim.c in the forkserver child,
@@ -155,18 +178,23 @@ def _ensure_compiled() -> str | None:
     state={
         "_ready": tla.Kind.BOOL,
         "_restarting": tla.Kind.BOOL,
+        "_stopped": tla.Kind.BOOL,
+        "_respawn_owed": tla.Kind.BOOL,
         "_proc": tla.Kind.PROC,
         "_reader": tla.Kind.READER,
     },
     invariants={
         "NoStuckRestart": "not self._restarting",
         "LiveLoaderReady": "self._proc is None or self._proc.poll() is not None or self._ready",
+        # stop() is final until start(): no respawn brings a loader back
+        "NoSpawnAfterStop": "not self._stopped or self._proc is None",
     },
     model={
         "subprocess.Popen": tla.Op.SPAWN,
         "PipeReader": tla.Op.READER,
         "_close_streams": tla.Op.CLOSE_STREAMS,
         "_ensure_compiled": tla.Op.MAYBE,
+        "os.killpg": tla.Op.KILLPG,
     },
     ignore=(
         "log.",
@@ -200,13 +228,17 @@ class ForkserverRunner:
         perf_counters=None,
         argv: list[str] | None = None,
         input_file: MemfdInput | None = None,
+        start_timeout: float | None = None,
     ):
         """*argv*: target arguments, ``{file}`` -> the input path (``-F`` mode).
 
         None keeps ``<target> <input>`` with stdin from the same file.
         *input_file*: the caller's memfd, staged into per exec instead of one
         of our own, so ``$FUZZ_INPUT_PATH`` names what the target reads.
+        *start_timeout*: seconds to wait for READY; None is ``_START_DEADLINE``
+        (a target whose dlopen or handshake takes longer needs more).
         """
+        self._start_timeout = start_timeout
         self._shared_input = input_file
         self._argv = argv
         self.target = target
@@ -231,6 +263,11 @@ class ForkserverRunner:
         self._input_file: str | None = None
         self._memfd: MemfdInput | None = None
         self._restarting = False
+        # stop() was called: no respawn may start a loader nobody tracks.
+        self._stopped = False
+        # A loader was abandoned mid-call (or its respawn failed): the next
+        # run_one starts one, outside the call whose coverage map is live.
+        self._respawn_owed = False
         self._stderr_lines: list[str] = []
         self._stderr_thread: threading.Thread | None = None
         self._reader: PipeReader | None = None
@@ -242,6 +279,7 @@ class ForkserverRunner:
 
     @tla.entry(tla.Phase.SETUP)
     def start(self) -> bool:
+        self._stopped = False
         if self._proc and self._proc.poll() is None:
             return True
 
@@ -270,6 +308,8 @@ class ForkserverRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=env,
+                # Own process group: _abandon() reaps the target children too.
+                start_new_session=True,
             )
         except OSError as exc:
             # EAGAIN/ENOMEM on a restart must not escape run_one into the fuzz loop.
@@ -327,10 +367,15 @@ class ForkserverRunner:
         return False
 
     def _handshake(self) -> bool:
-        """Read READY within _START_DEADLINE; False leaves the loader to the caller."""
-        resp = self._reader.readline(time.monotonic() + _START_DEADLINE)
+        """Read READY within the start timeout; False leaves the loader to the caller."""
+        limit = _START_DEADLINE if self._start_timeout is None else self._start_timeout
+        try:
+            resp = self._reader.readline(time.monotonic() + limit)
+        except OSError as exc:
+            log.warning("Forkserver: reading READY failed: %s", exc)
+            return False
         if resp is None:
-            log.warning("Forkserver: no READY within %.0fs", _START_DEADLINE)
+            log.warning("Forkserver: no READY within %.0fs", limit)
             return False
 
         parts = resp.decode(errors="replace").strip().split()
@@ -358,10 +403,16 @@ class ForkserverRunner:
         return True
 
     def _respawn(self) -> bool:
-        """Replace the loader, paced by --respawn-backoff like _restart_retry."""
+        """Replace the loader, paced by --respawn-backoff like _restart_retry.
+
+        Never after stop(); a failed start leaves the respawn owed to run_one.
+        """
         self._abandon()
         self._backoff.failed(Failure.DEATH)
-        return self.start()
+        if self._stopped:
+            return False
+        self._respawn_owed = not self.start()
+        return not self._respawn_owed
 
     def _abandon(self) -> None:
         """Kill and reap the loader, dropping any reply it still owes.
@@ -376,9 +427,7 @@ class ForkserverRunner:
         if proc is None:
             return
 
-        with contextlib.suppress(OSError):
-            proc.kill()
-            proc.wait()
+        _kill_loader(proc)
         _close_streams(proc)
 
     def attach_backoff(self, backoff) -> None:
@@ -413,6 +462,8 @@ class ForkserverRunner:
         ``ExecutionRunner.is_crash``).
         """
         if not self._ready or not self._proc:
+            if self._respawn_owed and self._proc is None and not self._stopped:
+                return self._restart_retry(data, -2)
             return -2, ""
 
         cmd = f"RUN {len(data)}\n"
@@ -433,9 +484,7 @@ class ForkserverRunner:
         if header is None:
             log.warning("Forkserver timed out after %.1fs, restarting", self.timeout)
             proc = self._proc
-            with contextlib.suppress(Exception):
-                proc.kill()
-                proc.wait()
+            _kill_loader(proc)
             _close_streams(proc)
             self._ready = False
             return self._restart_retry(data, -1)
@@ -448,13 +497,14 @@ class ForkserverRunner:
         ``_restarting`` guards against unbounded recursion when the fresh
         loader dies too.
         """
-        if self._restarting:
+        if self._restarting or self._stopped:
             return fail_rc, ""
 
         self._restarting = True
         try:
             self._backoff.failed(Failure.DEATH)
-            if self.start():
+            self._respawn_owed = not self.start()
+            if not self._respawn_owed:
                 return self.run_one(data)
         finally:
             self._restarting = False
@@ -476,9 +526,16 @@ class ForkserverRunner:
         if err_len > 0:
             raw = self._reader.read_exact(err_len, deadline)
             if raw is None:
-                # Its tail would be read as the next RC header: replace the loader.
+                # Its tail would be read as the next RC header: drop the loader.
+                # Keep what arrived (a sanitizer report or crash marker may be in
+                # it). The replacement starts in the next run_one: started here,
+                # its constructors would write into this input's coverage map.
                 log.warning("Forkserver: stderr payload cut short; respawning")
-                self._respawn()
+                partial = self._reader.take_buffered()
+                stderr = partial.decode(errors="replace")
+                self._abandon()
+                self._backoff.failed(Failure.DEATH)
+                self._respawn_owed = True
             else:
                 stderr = raw.decode(errors="replace")
 
@@ -540,7 +597,9 @@ class ForkserverRunner:
             self.timeout = float(parts[1])
             return True
 
-        log.warning("Forkserver: unexpected reply to TIMEOUT: %r", reply)
+        # A desynchronized loader: its later replies cannot be trusted either.
+        log.warning("Forkserver: unexpected reply to TIMEOUT: %r; respawning", reply)
+        self._respawn()
         return False
 
     @tla.entry()
@@ -563,31 +622,29 @@ class ForkserverRunner:
 
     @tla.entry()
     def stop(self):
+        self._stopped = True
         proc = self._proc
         self._proc = None
         self._ready = False
-        if proc is None:
-            return
-        try:
-            proc.stdin.write(b"QUIT\n")
-            proc.stdin.flush()
-        except (BrokenPipeError, OSError, ValueError):
-            # ValueError: stop() ran already and closed the stream. __del__
-            # calls stop() a second time at GC, which raised "write to closed
-            # file" through the ignored-exception path on every clean exit.
-            pass
-        try:
-            proc.wait(timeout=2)
-        except Exception:
-            with contextlib.suppress(OSError, ValueError):
-                proc.kill()
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=1)
-        # Close the pipes: a child that inherited a copy of the write end
-        # would otherwise keep the stderr-drain thread blocked forever,
-        # leaving the process permanently multi-threaded.
-        _close_streams(proc)
-        # The caller's memfd stays open: it owns it.
+        if proc is not None:
+            try:
+                proc.stdin.write(b"QUIT\n")
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                # ValueError: stop() ran already and closed the stream. __del__
+                # calls stop() a second time at GC, which raised "write to closed
+                # file" through the ignored-exception path on every clean exit.
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                _kill_loader(proc)
+            # Close the pipes: a child that inherited a copy of the write end
+            # would otherwise keep the stderr-drain thread blocked forever,
+            # leaving the process permanently multi-threaded.
+            _close_streams(proc)
+        # The caller's memfd stays open: it owns it. Ours closes even when a
+        # failed start already dropped the loader.
         self._input_file = None
         if self._memfd is not None:
             self._memfd.close()
