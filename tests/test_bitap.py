@@ -1,11 +1,16 @@
 """Bitap near-miss repair: a token off by <= k bytes is overwritten with the exact token."""
 
+import itertools
+
 import pytest
 
 from fuzzer_tool.core.bitap import (
     MAX_ERRORS,
     MAX_REPAIR_PROBES,
     MIN_REPAIR_LEN,
+    _pigeon,
+    _scan,
+    _within,
     max_errors,
     near_matches,
     token_repair,
@@ -174,3 +179,91 @@ def test_adversarial_zero_fill_run_piece():
     data = bytes(300)
     want = [p for p in _bitap(data, tok, 2) if p not in _exact(data, tok)]
     assert near_matches(data, tok, 2).tolist() == want
+
+
+# ── merged kernel: one band contract, total over every input ────────────────
+#
+# docs/handover/handover_sair_bitap_2026-12-04.md. near_matches(.., lo) is the
+# kernel; _pigeon / _scan / _within are wrappers. Tokens up to 4 bytes: with
+# m < 2(k+1) every piece is one byte (a run), the filter never runs, and the
+# domain would be vacuous for it.
+
+_ALPHA = b"ab"
+_DOMAIN_N = 6
+_DOMAIN_M = 4
+_DOMAIN_K = range(-1, 4)
+
+
+def _brute(text: bytes, pat: bytes, k: int, lo: int) -> list[int]:
+    """Spec oracle: offsets with lo <= substitutions <= k; empty pattern -> []."""
+    m = len(pat)
+    if m == 0:
+        return []
+    return [
+        i
+        for i in range(len(text) - m + 1)
+        if lo <= sum(a != b for a, b in zip(text[i : i + m], pat, strict=True)) <= k
+    ]
+
+
+def _words(top: int):
+    return (bytes(w) for n in range(top + 1) for w in itertools.product(_ALPHA, repeat=n))
+
+
+def _domain():
+    pats = list(_words(_DOMAIN_M))
+    for text in _words(_DOMAIN_N):
+        for pat in pats:
+            for k in _DOMAIN_K:
+                yield text, pat, k
+
+
+def test_control_brute_against_itself():
+    # Hard Rule 46: the oracle agrees with a second run of itself.
+    assert all(_brute(t, p, k, 1) == _brute(bytes(t), bytes(p), k, 1) for t, p, k in _domain())
+
+
+def test_every_wrapper_matches_spec_on_bounded_domain():
+    for text, pat, k in _domain():
+        near = _brute(text, pat, k, 1)
+        assert near_matches(text, pat, k).tolist() == near, (text, pat, k)
+        assert _scan(text, pat, k).tolist() == near, (text, pat, k)
+        assert _within(text, pat, k) == _brute(text, pat, k, 0), (text, pat, k)
+        hits = _pigeon(text, pat, k)
+        assert hits is None or hits.tolist() == near, (text, pat, k)
+
+
+def test_filter_domain_not_vacuous():
+    # Witness: the bounded domain drives the pigeonhole filter to a real near hit.
+    assert _pigeon(b"\x00\x00\x00\x01", b"\x00\x01\x00\x01", 1).tolist() == [0]
+
+
+def test_regression_negative_k_is_empty():
+    # Was ZeroDivisionError in _pieces at k = -1.
+    assert near_matches(b"abxd", b"abcd", -1).tolist() == []
+    assert _within(b"abcd", b"abcd", -1) == []
+
+
+def test_regression_scan_short_data_is_empty():
+    # Was "negative dimensions" from np.zeros when len(data) <= m - 2.
+    assert _scan(b"ab", b"abcd", 1).tolist() == []
+
+
+def test_falsification_within_keeps_exact_near_drops_it():
+    data = b"abcdabxd"
+    assert near_matches(data, b"abcd", 1).tolist() == [4]
+    assert _within(data, b"abcd", 1) == [0, 4]
+    assert _within(data, b"abcd", 0) == [0]
+
+
+def test_within_matches_scalar_bitap_on_random_text():
+    text = bytes(b % 4 for b in _RNG.randbytes(2048))
+    pat = bytes(b % 4 for b in _RNG.randbytes(6))
+    assert _within(text, pat, 2) == _bitap(text, pat, 2)
+
+
+def test_adversarial_pigeon_declines_dense_and_runs():
+    # Dense (> PIGEON_MAX_CANDIDATES) and run pieces return None: caller scans.
+    assert _pigeon(b"ab" * 64, b"abab", 1) is None
+    assert _pigeon(bytes(64), bytes(7) + b"\x01", 2) is None
+    assert _pigeon(b"", b"abcd", 1).tolist() == []

@@ -1,6 +1,6 @@
 # Handover: SAIR + TLA+ on `core/bitap.py` (2026-12-04)
 
-Experiment, no source change. Took the ACL v0.4 "semantic convergence" method
+Took the ACL v0.4 "semantic convergence" method
 (one hand-written contract, one brute-force oracle, several implementations
 compared over an exhaustive bounded domain) and applied it to
 `near_matches`, the `token_repair` search. The ACL tool itself is not
@@ -60,122 +60,31 @@ _bitap        pre  k >= 0; len(pat) >= 1
 6. **Falsification**: merged mask mutant (`miss > lo`) caught by `Correct`;
    `_scan` without its precondition violates `NoError` (empty data, m=2).
 
-## Merged kernel (prototype, not landed)
+## Merged kernel (landed in `core/bitap.py`)
 
 One kernel, hamming band `lo <= miss <= k`, one guard: total for every input.
-Wrappers: `pigeon` (filter only, `None` allowed), `scan` (numpy only),
-`bitap` (`lo = 0`, list out).
+Wrappers: `_pigeon` (filter only, `None` allowed), `_scan` (numpy only),
+`_within` (`lo = 0`, list out).
 
 - Bounded SAIR: 793,518 cases incl. k = -1; every wrapper = spec, merged =
-  shipped for k >= 0, merged `bitap` = test `_bitap`. 140 random large
+  shipped for k >= 0, `_within` = test `_bitap`. 140 random large
   inputs over every path: equal.
 - Speed (interleaved min-of-9): first version +41% on 64 B (enum lookups and an
   extra call layer per call). Mode bound once at import, kernel = `near_matches`:
   within ±2.3% everywhere, i.e. noise. A reused bool buffer in the scan lost 6%
   at 8K and was reverted. No speedup available; the value is one contract.
 
-```python
-class Band(Enum):
-    """Lowest hamming distance reported: NEAR drops exact hits, WITHIN keeps them."""
-    NEAR = 1
-    WITHIN = 0
+Code: `src/fuzzer_tool/core/bitap.py`.
 
-
-# Bound once (ifs up): per-call enum attribute lookups cost ~0.3 us on 64 B inputs.
-_NEAR = Band.NEAR.value
-_WITHIN = Band.WITHIN.value
-
-
-def near_matches(data: bytes, token: bytes, k: int, lo: int = _NEAR) -> np.ndarray:
-    """Kernel: offsets i with lo <= hamming(data[i:i+m], token) <= k, ascending.
-
-    Total: k < lo, empty token, short data -> []. Default lo is the shipped
-    contract (exact excluded); the oracle wrapper passes _WITHIN.
-    """
-    m = len(token)
-    if m == 0 or k < lo or len(data) < m:
-        return _EMPTY
-
-    if len(data) <= PIGEON_MAX_LEN or m // (k + 1) >= PIGEON_MIN_PIECE:
-        pieces = _pieces(token, k)
-        hits = None if pieces is None else _filter(data, token, k, pieces, lo)
-        if hits is not None:
-            return hits
-    return _scan_band(data, token, k, lo)
-
-
-@functools.lru_cache(maxsize=PIECE_CACHE)
-def _pieces(token: bytes, k: int):
-    """k+1 (offset, piece) cuts; None when a piece is too short or a single-byte run."""
-    size = len(token) // (k + 1)
-    if size == 0:
-        return None
-    cuts = tuple(
-        (j * size, token[j * size : len(token) if j == k else (j + 1) * size]) for j in range(k + 1)
-    )
-    if any(p.count(p[:1]) == len(p) for _, p in cuts):
-        return None
-    return cuts
-
-
-def _filter(data, token, k, pieces, lo) -> np.ndarray | None:
-    """Pigeonhole candidates via bytes.find, then verify; None past the cap."""
-    m = len(token)
-    last = len(data) - m
-    cands: set[int] = set()
-    for off, piece in pieces:
-        i = data.find(piece)
-        while i >= 0:
-            if 0 <= i - off <= last:
-                cands.add(i - off)
-                if len(cands) > PIGEON_MAX_CANDIDATES:
-                    return None
-            i = data.find(piece, i + 1)
-
-    hits = []
-    for st in sorted(cands):
-        miss = sum(a != b for a, b in zip(data[st : st + m], token))
-        if lo <= miss <= k:
-            hits.append(st)
-    return np.array(hits, np.intp)
-
-
-def _scan_band(data, token, k, lo) -> np.ndarray:
-    """Mismatch counter per offset, one numpy pass per token byte."""
-    m = len(token)
-    n = len(data) - m + 1
-    text = np.frombuffer(data, np.uint8)
-    miss = np.zeros(n, np.uint8 if m < 256 else np.uint32)
-    for j, c in enumerate(token):
-        miss += text[j : j + n] != c
-    return np.flatnonzero((miss >= lo) & (miss <= k))
-
-
-# ── wrappers for the two paths and the oracle; all total ─────────────
-def pigeon(data: bytes, token: bytes, k: int) -> np.ndarray | None:
-    """Filter path only; None = dense or unusable pieces (caller scans)."""
-    m = len(token)
-    if m == 0 or k < _NEAR or len(data) < m:
-        return _EMPTY
-    pieces = _pieces(token, k)
-    return None if pieces is None else _filter(data, token, k, pieces, _NEAR)
-
-
-def scan(data: bytes, token: bytes, k: int) -> np.ndarray:
-    """Numpy path only; no longer crashes when len(data) < m."""
-    m = len(token)
-    if m == 0 or k < _NEAR or len(data) < m:
-        return _EMPTY
-    return _scan_band(data, token, k, _NEAR)
-
-
-def bitap(text, pat: bytes, k: int) -> list[int]:
-    """Oracle shape: 0..k substitutions (exact included), list out."""
-    return near_matches(bytes(text), pat, k, _WITHIN).tolist()
-```
-
-Landing it (TODO): TDD in `tests/test_bitap.py`; keep `_bitap` there as
-the independent oracle (Hard Rule 46), never the new wrapper.
+Landed (2026-12-04): `near_matches(data, token, k, lo=_NEAR)` is the kernel;
+`_filter` / `_count` are the old `_pigeon` / `_scan` bodies with a `lo` band;
+`_pigeon` / `_scan` / `_within` are total wrappers. `tests/test_bitap.py` walks
+a bounded domain (bytes `a b`, n <= 6, m <= 4, k -1..3) against a brute oracle
+with a self-control and a filter non-vacuity witness; `_bitap` stays the
+independent oracle. In-repo, master vs branch, interleaved min-of-31:
++0.3..+2.5% (10-20 ns) on 64-256 B filter calls, run-to-run noise ~60 ns;
+min-of-11 over 9 sizes: -7.5..+7.2% with mixed sign. Never-slower within noise.
+In-run fuzzgoat check not done.
 
 ## Reproduce
 
