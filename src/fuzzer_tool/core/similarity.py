@@ -732,33 +732,59 @@ def levenshtein_diff_offsets(a: bytes, b: bytes, max_ops: int = 30) -> list[int]
 def _levenshtein_tokens(a: list[str], b: list[str]) -> int:
     """Levenshtein distance on token sequences (list of strings).
 
-    O(len(a) * len(b)) time, O(min(len(a), len(b))) space.
+    Myers (Hyyro) bit-parallel edit-distance scan over the shorter side,
+    with an exact two-row DP fallback for unhashable or NaN-like elements.
+    Worst case O(len(a) * len(b) / word) time, O(len(a) + len(b)) space.
     """
     if a == b:
         return 0
-    if not a:
+    try:
+        exact = all(c == c and hash(c) is not None for c in (*a, *b))
+    except TypeError:
+        exact = False
+    if not exact:
+        n, m = len(a), len(b)
+        if n == 0 or m == 0:
+            dist = max(n, m)
+        else:
+            prev = list(range(n + 1))
+            curr = [0] * (n + 1)
+            for j in range(1, m + 1):
+                curr[0] = j
+                for i in range(1, n + 1):
+                    cost = 0 if a[i - 1] == b[j - 1] else 1
+                    curr[i] = min(prev[i] + 1, curr[i - 1] + 1, prev[i - 1] + cost)
+                prev, curr = curr, prev
+            dist = prev[n]
+        return dist
+    if len(a) == 0:
         return len(b)
-    if not b:
+    if len(b) == 0:
         return len(a)
-
     if len(a) > len(b):
         a, b = b, a
-
-    prev = array("i", range(len(a) + 1))
-    curr = array("i", [0]) * (len(a) + 1)
-
-    for j in range(1, len(b) + 1):
-        curr[0] = j
-        for i in range(1, len(a) + 1):
-            cost = 0 if a[i - 1] == b[j - 1] else 1
-            curr[i] = min(
-                prev[i] + 1,
-                curr[i - 1] + 1,
-                prev[i - 1] + cost,
-            )
-        prev, curr = curr, prev
-
-    return prev[len(a)]
+    n, m = len(a), len(b)
+    peq = {}
+    for i, c in enumerate(a):
+        peq[c] = peq.get(c, 0) | 1 << i
+    mask = (1 << n) - 1
+    high = 1 << (n - 1)
+    pv, mv, score = mask, 0, n
+    for c in b:
+        eq = peq.get(c, 0)
+        xv = eq | mv
+        xh = (((eq & pv) + pv) ^ pv) | eq
+        ph = mv | (~(xh | pv) & mask)
+        mh = pv & xh
+        if ph & high:
+            score += 1
+        elif mh & high:
+            score -= 1
+        ph = ((ph << 1) | 1) & mask
+        mh = (mh << 1) & mask
+        pv = mh | (~(xv | ph) & mask)
+        mv = ph & xv
+    return score
 
 
 def normalized_frame_similarity(norm_a: list[str], norm_b: list[str]) -> float:
@@ -768,13 +794,62 @@ def normalized_frame_similarity(norm_a: list[str], norm_b: list[str]) -> float:
     list against many -- ``crash_metadata.cluster_crashes`` -- would otherwise
     re-normalise the same frames once per pair, i.e. O(n^2) regex passes over
     O(n) distinct inputs.
+
+    Myers (Hyyro) bit-parallel distance with an exact DP fallback for
+    unhashable or NaN-like frames.
     """
+    if norm_a == norm_b:
+        return 1.0
+    try:
+        exact = all(c == c and hash(c) is not None for c in (*norm_a, *norm_b))
+    except TypeError:
+        exact = False
+    if not exact:
+        n, m = len(norm_a), len(norm_b)
+        if n == 0 or m == 0:
+            dist = max(n, m)
+        else:
+            prev = list(range(n + 1))
+            curr = [0] * (n + 1)
+            for j in range(1, m + 1):
+                curr[0] = j
+                for i in range(1, n + 1):
+                    cost = 0 if norm_a[i - 1] == norm_b[j - 1] else 1
+                    curr[i] = min(prev[i] + 1, curr[i - 1] + 1, prev[i - 1] + cost)
+                prev, curr = curr, prev
+            dist = prev[n]
+        return 1.0 - dist / max(n, m) if max(n, m) else 1.0
     if not norm_a and not norm_b:
         return 1.0
+    if len(norm_a) == 0:
+        return 0.0
+    if len(norm_b) == 0:
+        return 0.0
+    if len(norm_a) > len(norm_b):
+        norm_a, norm_b = norm_b, norm_a
+    n, m = len(norm_a), len(norm_b)
+    peq = {}
+    for i, c in enumerate(norm_a):
+        peq[c] = peq.get(c, 0) | 1 << i
+    mask = (1 << n) - 1
+    high = 1 << (n - 1)
+    pv, mv, score = mask, 0, n
+    for c in norm_b:
+        eq = peq.get(c, 0)
+        xv = eq | mv
+        xh = (((eq & pv) + pv) ^ pv) | eq
+        ph = mv | (~(xh | pv) & mask)
+        mh = pv & xh
+        if ph & high:
+            score += 1
+        elif mh & high:
+            score -= 1
+        ph = ((ph << 1) | 1) & mask
+        mh = (mh << 1) & mask
+        pv = mh | (~(xv | ph) & mask)
+        mv = ph & xv
     max_len = max(len(norm_a), len(norm_b))
-    if max_len == 0:
-        return 1.0
-    return 1.0 - _levenshtein_tokens(norm_a, norm_b) / max_len
+    return 1.0 - score / max_len if max_len > 0 else 1.0
 
 
 def frame_sequence_similarity(frames_a: list[str], frames_b: list[str]) -> float:
