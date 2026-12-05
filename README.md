@@ -506,7 +506,7 @@ verify the link before tuning schedulers or dictionaries. See
 | [`docs/inprocess-limitations.md`](docs/inprocess-limitations.md) | In-process execution mode design notes |
 | [`docs/TODO.md`](docs/TODO.md) | Roadmap and pending work |
 | [`docs/learnings/`](docs/learnings/) | Research spikes and engineering learnings |
-| [`docs/FINDINGS/`](docs/FINDINGS/) | Bug discovery reports — one file per bug under `ffmpeg/` and `fgrep/`, see [Trophy Case](#trophy-case) |
+| [`docs/FINDINGS/`](docs/FINDINGS/) | Bug discovery reports — one file per bug under `ffmpeg/` and `fgrep/`, one report per target for `gstreamer/` and `tailslayer/`, see [Trophy Case](#trophy-case) |
 | [`AGENTS.md`](AGENTS.md) | Development guide and project conventions |
 
 ---
@@ -576,6 +576,19 @@ Found through `targets/gstreamer_read.c`, which drives the full RIFF/WAVE demuxe
 | Bug | Severity | Summary |
 |---|---|---|
 | [SIGSEGV in `gst_wavparse_stream_data` (NULL buffer write)](docs/FINDINGS/gstreamer/gst_wavparse_stream_data_null_buffer.md) | Medium | `gst_wavparse_stream_data` wrote `GST_BUFFER_OFFSET` to a NULL buffer after `gst_buffer_make_writable()` returned NULL, causing SIGSEGV at offset 0x60 in the GstBuffer struct. 173-byte crafted WAV input. |
+
+### tailslayer c38e2b2
+
+Header-only C++ library that replicates data across DRAM channels for hedged reads. Found through
+[`targets/tailslayer_addr.cpp`](targets/tailslayer_addr.cpp), an in-process target that checks the replica
+address math with oracles (in-bounds, no aliasing, read-back) without threads or hugepages. 16,333 crashes,
+one root cause, found within 200,000 execs; two further bugs found by manual follow-up. Not yet reported upstream.
+
+| Bug | Severity | Summary |
+|---|---|---|
+| [Non-power-of-two `channel_offset/sizeof(T)` corrupts address calculation](docs/FINDINGS/tailslayer/tailslayer.md#bug-ts-01-non-power-of-two-channel_offsetsizeoft-corrupts-address-calculation) | Medium | `hedged_reader.hpp:90-100,178-185`. `chunk_mask_`/`chunk_shift_` are only consistent for powers of two, and the constructor never checks; `capacity()` is overstated, replicas alias, and `insert()` writes out of bounds. 6-byte reproducer. |
+| [`channel_offset == 0` divides by zero in the constructor](docs/FINDINGS/tailslayer/tailslayer.md#bug-ts-02-channel_offset--0-divides-by-zero-in-the-constructor) | Low | `hedged_reader.hpp:97-99`. `SUPERPAGE_SIZE / (num_channels * channel_offset)` takes `SIGFPE`; the existing assert passes for 0. |
+| [Failed hugepage `mmap` is ignored; `insert()` dereferences null](docs/FINDINGS/tailslayer/tailslayer.md#bug-ts-03-failed-hugepage-mmap-is-ignored-insert-dereferences-null) | Medium | `hedged_reader.hpp:102,197-205`. The constructor discards `setup_memory()`'s result, so on hosts without a free 1 GiB hugepage the first `insert()` takes `SIGSEGV`. |
 
 ---
 
