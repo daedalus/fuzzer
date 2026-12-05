@@ -5418,6 +5418,42 @@ class OperatorEngine:
         out = mutate_dca(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
         return self._or_declined("dca_frame_mutate", out, buf)
 
+    def _op_vorbis_hdr_mutate(self, buf, _byte_idx, _data):
+        """Vorbis identification / comment / setup header fields."""
+        from fuzzer_tool.core.mutations.vorbis import mutate_vorbis  # noqa: PLC0415
+
+        out = mutate_vorbis(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("vorbis_hdr_mutate", out, buf)
+
+    def _op_opus_toc_mutate(self, buf, _byte_idx, _data):
+        """Opus TOC byte, frame-count, and VBR length coding (RFC 6716)."""
+        from fuzzer_tool.core.mutations.opus import mutate_opus  # noqa: PLC0415
+
+        out = mutate_opus(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("opus_toc_mutate", out, buf)
+
+    def _op_vpx_frame_mutate(self, buf, _byte_idx, _data):
+        """VP8/VP9 frame header fields (keyframe, dims, profile); IVF-aware."""
+        from fuzzer_tool.core.mutations.vpx import mutate_vpx  # noqa: PLC0415
+
+        out = mutate_vpx(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("vpx_frame_mutate", out, buf)
+
+    def _op_ape_frame_mutate(self, buf, _byte_idx, _data):
+        """Monkey's Audio descriptor fields and seek-table length."""
+        from fuzzer_tool.core.mutations.ape import mutate_ape  # noqa: PLC0415
+
+        out = mutate_ape(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("ape_frame_mutate", out, buf)
+
+    def _op_wavpack_blk_mutate(self, buf, _byte_idx, _data):
+        """WavPack wvpk block header and metadata sub-block fields."""
+        from fuzzer_tool.core.mutations.wavpack import mutate_wavpack  # noqa: PLC0415
+
+        out = mutate_wavpack(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("wavpack_blk_mutate", out, buf)
+
+
     def _op_h264_ps_mutate(self, buf, _byte_idx, _data):
         """Rewrite one exp-Golomb-aware H.264 SPS/PPS field (Annex B)."""
         from fuzzer_tool.core.mutations.h264_ps import mutate_h264_ps  # noqa: PLC0415

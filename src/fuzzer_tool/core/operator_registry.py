@@ -27,6 +27,7 @@ from itertools import compress
 
 from fuzzer_tool.core.hashing import hash64
 from fuzzer_tool.core.mutations.ac3 import sniff_ac3 as _sniff_ac3
+from fuzzer_tool.core.mutations.ape import sniff_ape as _sniff_ape
 from fuzzer_tool.core.mutations.base64 import parse_base64
 from fuzzer_tool.core.mutations.caf import sniff_caf as _sniff_caf
 from fuzzer_tool.core.mutations.dca import sniff_dca as _sniff_dca
@@ -42,6 +43,10 @@ from fuzzer_tool.core.mutations.hevc_tiles import sniff_hevc_tiles as _sniff_hev
 from fuzzer_tool.core.mutations.id3 import id3v2_len
 from fuzzer_tool.core.mutations.inet_forms import has_quad as _inet_has_quad
 from fuzzer_tool.core.mutations.ivf import sniff_ivf as _sniff_ivf
+from fuzzer_tool.core.mutations.opus import sniff_opus as _sniff_opus
+from fuzzer_tool.core.mutations.vorbis import sniff_vorbis as _sniff_vorbis
+from fuzzer_tool.core.mutations.vpx import sniff_vpx as _sniff_vpx
+from fuzzer_tool.core.mutations.wavpack import sniff_wavpack as _sniff_wavpack
 from fuzzer_tool.core.mutations.mkv_codec_cfg import sniff_mkv_codec_cfg as _sniff_mkv_codec_cfg
 from fuzzer_tool.core.mutations.ntfs import sniff_ntfs as _sniff_ntfs
 from fuzzer_tool.core.mutations.per import parse_per
@@ -306,6 +311,11 @@ _CATEGORIES: dict[str, set[str]] = {
         "ivf_chunk_mutate",
         "ac3_frame_mutate",
         "dca_frame_mutate",
+        "vorbis_hdr_mutate",
+        "opus_toc_mutate",
+        "vpx_frame_mutate",
+        "ape_frame_mutate",
+        "wavpack_blk_mutate",
         "h264_ps_mutate",
         "hevc_ps_mutate",
         "hevc_tile_mutate",
@@ -852,6 +862,11 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "ivf_chunk_mutate": _sniff_ivf,
     "ac3_frame_mutate": _sniff_ac3,
     "dca_frame_mutate": _sniff_dca,
+    "vorbis_hdr_mutate": _sniff_vorbis,
+    "opus_toc_mutate": _sniff_opus,
+    "vpx_frame_mutate": _sniff_vpx,
+    "ape_frame_mutate": _sniff_ape,
+    "wavpack_blk_mutate": _sniff_wavpack,
     # Annex B at offset 0 holding an H.264 SPS/PPS unit.
     "h264_ps_mutate": _sniff_h264_ps,
     # Annex B at offset 0 holding an H.265 VPS/SPS/PPS unit.
