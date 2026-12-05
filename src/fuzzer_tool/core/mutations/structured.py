@@ -2718,6 +2718,69 @@ def swar_lane(data: bytes, rng) -> bytes:
     return _splice(data, offset, bytes(window))
 
 
+# ── ascii_lone_high ──────────────────────────────────────────────────────
+#
+# A SIMD ASCII validator (modulovalue.com/blog/vectorizing-ascii-decoding) is
+# three paths in one function:
+#
+#   | head: scalar, up to the vector alignment | body: N-byte blocks | tail |
+#   0 ........................ a-1 a ........ a+k*block-1 ........ len-1
+#
+# A buffer that is ASCII except for one byte tests exactly one path, chosen by
+# where that byte sits.  Random bytes are non-ASCII half the time, so the
+# validator exits on the first block and the head/tail never matter.
+#
+# This operator masks the buffer to 7 bits, then plants one high byte at a
+# head position, a block edge, or a tail position.  Sibling operators leave
+# the length alone (``simd_boundary`` resizes it), so the two compose.
+_ALH_HEAD = "head"
+_ALH_EDGE = "edge"
+_ALH_TAIL = "tail"
+_ALH_SITES = (_ALH_HEAD, _ALH_EDGE, _ALH_TAIL)
+
+# Vector widths and the article's 8-vector unroll (SSE 16, AVX2 32, AVX-512
+# 64, 8 x 16 = 128).
+_ALH_BLOCKS = (16, 32, 64, 128)
+
+# Distance from a block boundary: last byte of a block, first, second.
+_ALH_DELTAS = (-1, 0, 1)
+
+# Strict ASCII treats every one of these alike; WHATWG maps 0x80-0x9F to
+# euro/C1, cp1252 leaves the last five unassigned, Node clears the high bit.
+_ALH_BYTES = (0x80, 0xFF, 0x81, 0x8D, 0x8F, 0x90, 0x9D)
+
+_ALH_MASK = bytes(b & 0x7F for b in range(256))
+
+
+def ascii_lone_high(data: bytes, rng) -> bytes:
+    """Make *data* ASCII, then plant one non-ASCII byte on a path boundary.
+
+    Draws: site, block, one position draw (two for ``edge``), byte.  The
+    position is clamped into the buffer, so short inputs still get one byte.
+
+    Returns:
+        Bytes of the same length with exactly one byte >= 0x80, or *data*
+        unchanged when empty.
+    """
+    n = len(data)
+    if not n:
+        return data
+
+    site = rng.choice(_ALH_SITES)
+    block = rng.choice(_ALH_BLOCKS)
+
+    if site == _ALH_HEAD:
+        pos = rng.randint(0, block - 1)
+    elif site == _ALH_TAIL:
+        pos = n - 1 - rng.randint(0, block - 1)
+    else:
+        pos = rng.randint(1, max(1, (n - 1) // block)) * block + rng.choice(_ALH_DELTAS)
+
+    out = bytearray(data.translate(_ALH_MASK))
+    out[min(max(pos, 0), n - 1)] = rng.choice(_ALH_BYTES)
+    return bytes(out)
+
+
 _LZ_WINDOW = 32768
 
 

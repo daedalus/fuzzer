@@ -1351,6 +1351,25 @@ def _rq_splice_tokens(buf, offsets, tokens, rng) -> None:
             _rq_overwrite(buf, off, rng.choice(tokens))
 
 
+# Below this size numpy's dispatch cost exceeds the Python scan (measured:
+# 64 B 3.3 vs 2.4 us; 4 KiB 7 vs 165 us).
+_ASCII_SCAN_NP_MIN = 256
+
+
+def _ascii_positions(buf) -> "range | list[int] | np.ndarray":
+    """Indices of bytes < 0x80, in ascending order.
+
+    All-ASCII buffers (``isascii`` is a word-at-a-time C scan) skip the scan:
+    every index qualifies. Same length, same order as the old comprehension,
+    so ``rng.choice`` draws identically.
+    """
+    if buf.isascii():
+        return range(len(buf))
+    if len(buf) < _ASCII_SCAN_NP_MIN:
+        return [i for i, b in enumerate(buf) if b < 0x80]
+    return np.flatnonzero(np.frombuffer(buf, dtype=np.uint8) < 0x80)
+
+
 def _havoc_rare(buf, op, r, rng, max_len) -> None:
     """Havoc branches 5-10 of ``_apply_single_mutation`` (split for CCN).
 
@@ -2141,10 +2160,10 @@ class OperatorEngine:
         if max_len and len(buf) + 1 > max_len:
             return
         # Find a 7-bit ASCII byte (0x00-0x7F)
-        candidates = [i for i, b in enumerate(buf) if b < 0x80]
-        if not candidates:
+        candidates = _ascii_positions(buf)
+        if not len(candidates):
             return
-        idx = rng.choice(candidates)
+        idx = int(rng.choice(candidates))
         b = buf[idx]
         # Overlong 2-byte encoding: 110xxxxx 10xxxxxx
         buf[idx : idx + 1] = bytes([0xC0 | (b >> 6), 0x80 | (b & 0x3F)])
@@ -6163,6 +6182,11 @@ class OperatorEngine:
         from fuzzer_tool.core.mutations.structured import swar_lane
 
         return self._regularity(swar_lane, buf)
+
+    def _op_ascii_lone_high(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.structured import ascii_lone_high
+
+        return self._regularity(ascii_lone_high, buf)
 
     def _op_div_trap(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.structured import div_trap

@@ -397,6 +397,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "crc_advanced",
         "murmurhash3",
         "swar_lane",
+        "ascii_lone_high",
         "div_trap",
         "overflow_pair",
         "rational_pair",
