@@ -2332,6 +2332,19 @@ build_standalone_so_targets() {
         warn "tailslayer_read${out_suffix}.so: tailslayer headers not found at $TAILSLAYER/include, skipping"
     fi
 
+    # tailslayer_addr — address-math target with oracles (docs/FINDINGS/tailslayer).
+    # The C++ TU is compiled to an object WITHOUT the shim (the shim is C only);
+    # the C entry file carries it via build_so_target's -include.
+    if [ -f "$TARGETS/tailslayer_addr.cpp" ] && [ -d "$TAILSLAYER/include" ] && command -v g++ &>/dev/null; then
+        local ts_obj="/tmp/tailslayer_addr${suffix}.o"
+        if g++ $flags -O2 $DEBUG_CFLAGS $FRAME_POINTER -std=c++17 -fPIC -I"$TAILSLAYER/include" \
+                -c "$TARGETS/tailslayer_addr.cpp" -o "$ts_obj" 2>>"$BUILD_LOG"; then
+            build_so_target "$TARGETS/tailslayer_addr_entry.c" "$TARGETS/tailslayer_addr${out_suffix}.so" "$ts_obj -lstdc++ -lpthread -Wl,--export-dynamic" "$flags"
+        else
+            warn "failed: tailslayer_addr${out_suffix}.so"
+        fi
+    fi
+
     # lz4_read — vendored LZ4 (tools/vendor_lz4.sh extracts to vendor/lz4).
     # The library objects are compiled here with the same sanitizer flags as
     # the wrapper, so ASAN variants instrument the decoder itself rather than
