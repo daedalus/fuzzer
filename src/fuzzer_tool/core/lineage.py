@@ -34,6 +34,7 @@ computation over coverage deltas at minimize time.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
@@ -162,7 +163,7 @@ class LineageTree:
         # pick) would otherwise rescan every node per call, which is O(corpus)
         # on the fuzzer's hot path.
         self._root_keys: set[str] = set()
-        self._inactive_keys: list[str] = []
+        self._inactive_keys: deque[str] = deque()
         self._max_inactive = max_inactive
         self._seq = 0
 
@@ -908,7 +909,7 @@ class LineageTree:
 
     def _trim_inactive(self) -> None:
         while len(self._inactive_keys) > self._max_inactive:
-            k = self._inactive_keys.pop(0)
+            k = self._inactive_keys.popleft()
             self._drop(k)
 
     def _drop(self, key: str) -> None:

@@ -1350,12 +1350,13 @@ def saved_crash_sigs(crashes_dir: Path) -> list[str]:
     if not crashes_dir.is_dir():
         return []
 
-    out: list[str] = []
+    # dict: O(1) membership, keeps first-seen order.
+    seen: dict[str, None] = {}
     for path in sorted(crashes_dir.glob(CRASH_SIDECAR_GLOB)):
         sig = _sidecar_sig(path)
-        if sig is not None and sig not in out:
-            out.append(sig)
-    return out
+        if sig is not None:
+            seen.setdefault(sig)
+    return list(seen)
 
 
 def _sidecar_sig(path: Path) -> str | None:

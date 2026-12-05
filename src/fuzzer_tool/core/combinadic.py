@@ -70,13 +70,32 @@ def rank_perm(perm: Sequence[int], n: int) -> int:
     if len(set(perm)) != m or any(not 0 <= x < n for x in perm):
         raise ValueError(f"not distinct elements of range({n}): {tuple(perm)}")
 
-    avail = list(range(n))
+    # Fenwick tree over removed values: pos of x among the remaining
+    # = x - #removed below x. Sparse (dict), so O(m log n), no O(n) setup.
+    removed: dict[int, int] = {}
     index = 0
     for i, x in enumerate(perm):
-        pos = avail.index(x)
+        pos = x - _bit_sum(removed, x)
         index += pos * math.perm(n - i - 1, m - i - 1)
-        avail.pop(pos)
+        _bit_add(removed, x, n)
     return index
+
+
+def _bit_sum(tree: dict[int, int], x: int) -> int:
+    """Count of removed values in ``[0, x)``."""
+    total = 0
+    while x > 0:
+        total += tree.get(x, 0)
+        x &= x - 1
+    return total
+
+
+def _bit_add(tree: dict[int, int], x: int, n: int) -> None:
+    """Mark value *x* removed."""
+    x += 1
+    while x <= n:
+        tree[x] = tree.get(x, 0) + 1
+        x += x & -x
 
 
 def unrank_comb(index: int, n: int, m: int) -> tuple[int, ...]:
