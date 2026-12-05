@@ -86,6 +86,18 @@ def apply_edit_subset(base: bytes, script: list[EditOp], active: set[int]) -> by
     return bytes(out)
 
 
+def _quadfix_filter_notin(xs, ys):
+    if not isinstance(xs, (list, tuple)):
+        xs = list(xs)  # one-shot iterators: the fallback rereads them
+    if not isinstance(ys, (list, tuple)):
+        ys = list(ys)
+    try:
+        _members = set(ys)
+        return [x for x in xs if x not in _members]
+    except TypeError:
+        return [x for x in xs if x not in ys]
+
+
 def ddmin_edits(
     base: bytes,
     script: list[EditOp],
@@ -142,7 +154,7 @@ def ddmin_edits(
                 n = 2
                 reduced = True
                 break
-            complement = [c for c in current if c not in chunk]
+            complement = _quadfix_filter_notin(current, chunk)
             if complement and _test(complement):
                 current = complement
                 n = max(n - 1, 2)
