@@ -19,6 +19,7 @@ from fuzzer_tool.core import z3_budget
 from fuzzer_tool.core.cond_stmt import CondStmt
 from fuzzer_tool.core.crc32 import crc32
 from fuzzer_tool.core.dsu import DisjointSet
+from fuzzer_tool.core.wall_search import wall_search
 
 log = logging.getLogger(__name__)
 
@@ -702,70 +703,6 @@ class Z3Solver:
         if not conditions:
             return []
 
-        # Evaluation function: count of comparisons that can be solved
-        # independently. We approximate: a comparison is "solvable" if
-        # its operands are in taint ranges that don't overlap with
-        # another comparison's constraints.
-
-        def evaluate(cond_subset: list) -> float:
-            """Score a subset of comparisons on solvability."""
-            if not cond_subset:
-                return 0.0
-            score = 0.0
-            covered_offsets: set[int] = set()
-            for c in cond_subset:
-                # Prefer conditions with smaller, non-overlapping taint
-                if c.offsets:
-                    overlap = len(set(c.offsets) & covered_offsets)
-                    unique = len(c.offsets) - overlap
-                    score += unique * 2.0 - overlap
-                    covered_offsets.update(c.offsets)
-                else:
-                    # No taint info: assume low confidence
-                    score += 0.5
-            return score
-
-        def minimax(
-            remaining: list,
-            depth: int,
-            alpha: float,
-            beta: float,
-            maximizing: bool,
-        ) -> tuple[float, list | None]:
-            """Alpha-beta minimax with depth limit."""
-            if depth == 0 or not remaining:
-                return evaluate(remaining), remaining
-
-            if maximizing:
-                best_val = -float("inf")
-                best_seq = None
-                for i, cond in enumerate(remaining):
-                    new_remaining = remaining[:i] + remaining[i + 1 :]
-                    val, seq = minimax(new_remaining, depth - 1, alpha, beta, False)
-                    val += evaluate([cond])  # reward for solving this one
-                    if val > best_val:
-                        best_val = val
-                        best_seq = [cond] + (seq or [])
-                    alpha = max(alpha, val)
-                    if beta <= alpha:
-                        break  # beta cutoff
-                return best_val, best_seq
-            else:
-                # Minimizer: target's worst case (conflict resolution)
-                worst_val = float("inf")
-                worst_seq = None
-                for i, cond in enumerate(remaining):
-                    new_remaining = remaining[:i] + remaining[i + 1 :]
-                    val, seq = minimax(new_remaining, depth - 1, alpha, beta, True)
-                    val -= evaluate([cond])  # target tries to reduce benefit
-                    if val < worst_val:
-                        worst_val = val
-                        worst_seq = [cond] + (seq or [])
-                    beta = min(beta, val)
-                    if beta <= alpha:
-                        break  # alpha cutoff
-                return worst_val, worst_seq
-
         def solve_component(component: list) -> list:
             """Search one overlap-connected component; trivial for size <= 1.
 
@@ -777,8 +714,9 @@ class Z3Solver:
             if len(component) <= 1:
                 return list(component)
             depth = min(max_depth, len(component))
-            _, order = minimax(component, depth, -float("inf"), float("inf"), True)
-            return order if order else list(component)
+            offsets = [tuple(c.offsets or ()) for c in component]
+            _, order, _ = wall_search(offsets, depth)
+            return [component[i] for i in order]
 
         components = _connected_components_by_offset(conditions)
         # No condition in one component can conflict with a condition in

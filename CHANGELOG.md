@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Wall alpha-beta pruning was unsound** (`Z3Solver._alpha_beta_wall`): the child window was not shifted by the pick's reward, so ~49% of random 5-condition walls got a non-minimax value. Search moved to `core/wall_search.py` with shifted windows; tests: `tests/test_regression_wall_search_window.py` (truth = memoized unpruned minimax).
+
 - **Three O(n²) loops removed**: `saved_crash_sigs` dedups with a dict instead of `sig not in list`; `LineageTree._trim_inactive` pops from a `deque` (`popleft`) instead of `list.pop(0)`; `combinadic.rank_perm` counts removed values with a sparse Fenwick tree (O(m log n), no O(n) setup) instead of `avail.index` + `avail.pop`. Behaviour unchanged. Tests: `tests/test_regression_quadratic_fixes.py`.
 
 - **`--save-core` waits for seed calibration**: `RLIMIT_CORE` is no longer raised at CLI start and no core is written while seeds calibrate (the `[coredump] ...` lines interleaved with `Seed calibration` progress). `Fuzzer._arm_core_dumps()` runs right after `_calibrate_seed_baselines()`, raises the limit, and dumps the crashes queued during calibration (`save_crash` still funnels every path, so crash-on-load seeds keep their cores). Tests: `tests/test_regression_coredump_seed_replay.py`.
