@@ -62,13 +62,17 @@ def _off(reason: str) -> dict:
 def greedy_cover(binary: np.ndarray) -> int:
     """Seeds a greedy set cover of the union needs (rows = seeds)."""
     need = np.ones(binary.shape[1], dtype=bool)
+    gains = binary.sum(axis=1)
     picked = 0
     while need.any():
-        gains = binary[:, need].sum(axis=1)
         best = int(np.argmax(gains))
         if gains[best] == 0:
             break
-        need &= ~binary[best]
+        # Each column leaves `need` exactly once, so the total slice-sum
+        # work across all picks is O(rows * cols), not O(picks * rows * cols).
+        covered = binary[best] & need
+        gains -= binary[:, covered].sum(axis=1)
+        need &= ~covered
         picked += 1
     return picked
 
