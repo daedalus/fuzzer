@@ -68,12 +68,20 @@ def greedy_cover(binary: np.ndarray) -> int:
         best = int(np.argmax(gains))
         if gains[best] == 0:
             break
-        # Each column leaves `need` exactly once, so the total slice-sum
-        # work across all picks is O(rows * cols), not O(picks * rows * cols).
         covered = binary[best] & need
-        gains -= binary[:, covered].sum(axis=1)
         need &= ~covered
         picked += 1
+        if not need.any():
+            break
+        # Subtract the covered slice when it is smaller than the remaining
+        # need; otherwise a fresh sum over `need` is cheaper. Sparse inputs
+        # (many picks, tiny covered sets) take the incremental path, whose
+        # total work is O(rows * cols); dense inputs stay at the from-scratch
+        # cost, never above it.
+        if int(covered.sum()) < int(need.sum()):
+            gains -= binary[:, covered].sum(axis=1)
+        else:
+            gains = binary[:, need].sum(axis=1)
     return picked
 
 
