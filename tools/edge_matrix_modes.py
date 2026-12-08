@@ -81,9 +81,10 @@ def _eff_rank(cells: np.ndarray) -> float:
 
 def _pool_perms(m: int, count: int, seed: int) -> list[list[int]]:
     pool = RandPool(seed)
+    base = list(range(m))
     out = []
     for _ in range(count):
-        order = list(range(m))
+        order = base.copy()
         pool.shuffle(order)
         out.append(order)
     return out
@@ -130,7 +131,10 @@ def flaky_edges(rep_runs) -> dict:
     if not rep_runs or min(len(r) for r in rep_runs) < 2:
         return _off("needs at least two repeats of every input")
     presence, varying, affected = _variance_tally(rep_runs)
-    union = set().union(*(set(ids.tolist()) for reps in rep_runs for ids, _ in reps))
+    union: set[int] = set()
+    for reps in rep_runs:
+        for ids, _ in reps:
+            union.update(ids.tolist())
     flaky = set(presence) | set(varying)
     has_private = [p for p in _private_edges(rep_runs) if p]
     return {
@@ -341,13 +345,15 @@ def admission_replay(mat: np.ndarray, shuffles: int, seed: int) -> dict:
     got = {name: [fn(o) for o in orders] for name, fn in rules.items()}
     union = set(np.flatnonzero((mat > 0).any(axis=0)).tolist())
     edge_n = [len(a) for a in got["edge"]]
+    edge_n_tail = edge_n[1:]
     out = {}
     for name, runs in got.items():
         sizes = [len(a) for a in runs]
-        extra = [s - e for s, e in zip(sizes[1:], edge_n[1:], strict=True)]
+        sizes_tail = sizes[1:]
+        extra = [s - e for s, e in zip(sizes_tail, edge_n_tail, strict=True)]
         out[name] = {
             "corpus_order": sizes[0],
-            **_spread(sizes[1:]),
+            **_spread(sizes_tail),
             "extra_over_edge_mean": float(np.mean(extra)) if extra else None,
             "retains_union": all(
                 set(np.flatnonzero((mat[a] > 0).any(axis=0)).tolist()) == union for a in runs

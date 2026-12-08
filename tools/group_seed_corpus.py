@@ -127,10 +127,10 @@ def parse_fuzzers_from_dir(fuzzers_directory: Path) -> list[str]:
         return names
     for entry in fuzzers_directory.iterdir():
         name = entry.name
-        if name.startswith("ffmpeg_") and name.endswith("_fuzzer"):
-            names.append(name)
-        # Also accept already-grouped seed subdirs named like the fuzzer.
-        elif entry.is_dir() and name.startswith("ffmpeg_") and "fuzzer" in name:
+        if name.startswith("ffmpeg_") and (
+            name.endswith("_fuzzer") or (entry.is_dir() and "fuzzer" in name)
+        ):
+            # Also accept already-grouped seed subdirs named like the fuzzer.
             names.append(name)
     log.info("Parsed %d fuzzers from %s", len(names), fuzzers_directory)
     return names
@@ -143,7 +143,9 @@ def parse_fuzzers_arg(names: str | None, path: Path | None, discover: Path | Non
         result.extend(n.strip() for n in names.split(",") if n.strip())
     if path is not None:
         text = path.read_text()
-        result.extend(line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#"))
+        result.extend(
+            line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")
+        )
     if discover is not None:
         result.extend(parse_fuzzers_from_dir(discover))
     # de-dupe, preserve order
@@ -204,7 +206,7 @@ def write_grouped(
     for fuzzer in fuzzers:
         tags = get_fuzzer_tags(fuzzer)
         matched = relevant_files(corpus_files, tags)
-        if max_per_fuzzer > 0:
+        if max_per_fuzzer > 0 and len(matched) > max_per_fuzzer:
             matched = matched[:max_per_fuzzer]
 
         log.info(
@@ -318,8 +320,7 @@ def main() -> int:
     fuzzers = parse_fuzzers_arg(args.fuzzers_from_names, args.fuzzers_file, args.fuzzers_dir)
     if not fuzzers:
         print(
-            "[!] No fuzzers specified. Use --fuzzers-from-names, --fuzzers-file, "
-            "or --fuzzers-dir.",
+            "[!] No fuzzers specified. Use --fuzzers-from-names, --fuzzers-file, or --fuzzers-dir.",
             file=sys.stderr,
         )
         return 1
@@ -333,7 +334,7 @@ def main() -> int:
         for fuzzer in fuzzers:
             tags = get_fuzzer_tags(fuzzer)
             matched = relevant_files(corpus_files, tags)
-            if args.max_per_fuzzer > 0:
+            if args.max_per_fuzzer > 0 and len(matched) > args.max_per_fuzzer:
                 matched = matched[: args.max_per_fuzzer]
             print(f"{fuzzer}: tags={tags} matches={len(matched)}")
             for p in matched[:10]:

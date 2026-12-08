@@ -99,8 +99,10 @@ def _print_frontier(cov: Coverage, n_inputs: int, runs: list[Run], merged, front
     # Sampled seeds reaching each frontier condition (either side counted).
     reach = dict.fromkeys(front, 0)
     for r in runs:
+        br = r.branches
         for b in front:
-            reach[b] += sum(r.branches.get(b, (0, 0))) > 0
+            t, f = br.get(b, (0, 0))
+            reach[b] += (t + f) > 0
 
     cache: dict[str, list[str]] = {}
     kinds = {b: classify(_source_line(cov.sources, b, cache)) for b in front}
@@ -150,7 +152,11 @@ def _print_seed_reach(meta: dict, runs: list[Run], front) -> None:
         m = meta.get(key16(r.path.read_bytes()))
         if not m or not m.get("fuzz_count"):
             continue
-        hit = sum(sum(r.branches.get(b, (0, 0))) > 0 for b in front)
+        br = r.branches
+        hit = 0
+        for b in front:
+            t, f = br.get(b, (0, 0))
+            hit += (t + f) > 0
         rows.append((m["child_count"] / m["fuzz_count"], hit))
     if len(rows) < 3:
         print("seed reach: fewer than 3 fuzzed seeds with state; skipped")
