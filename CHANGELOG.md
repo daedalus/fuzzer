@@ -53,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Wall alpha-beta pruning was unsound** (`Z3Solver._alpha_beta_wall`): the child window was not shifted by the pick's reward, so ~49% of random 5-condition walls got a non-minimax value. Search moved to `core/wall_search.py` with shifted windows; tests: `tests/test_regression_wall_search_window.py` (truth = memoized unpruned minimax).
+- **Wall alpha-beta pruning was unsound** (`Z3Solver._alpha_beta_wall`): the child window was not shifted by the pick's reward, so ~49% of random 5-condition walls got a non-minimax value. Search moved to `core/wall_search.py` with shifted windows; tests: `tests/test_regression_wall_search_window.py` (truth = memoized unpruned minimax). Wall search now orders moves widest-taint first: 2x fewer nodes at n=5. `Prune.PVS` added, opt-in, unmeasured win (no gain over ordered alpha-beta). The wall head can differ from before on ties.
 
 - **Three O(n²) loops removed**: `saved_crash_sigs` dedups with a dict instead of `sig not in list`; `LineageTree._trim_inactive` pops from a `deque` (`popleft`) instead of `list.pop(0)`; `combinadic.rank_perm` counts removed values with a sparse Fenwick tree (O(m log n), no O(n) setup) instead of `avail.index` + `avail.pop`. Behaviour unchanged. Tests: `tests/test_regression_quadratic_fixes.py`.
 

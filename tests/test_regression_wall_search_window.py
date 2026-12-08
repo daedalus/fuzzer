@@ -15,7 +15,7 @@ import pytest
 
 from fuzzer_tool.core.cond_stmt import CondState, CondStmt, CondStmtBase
 from fuzzer_tool.core.smt_solver import Z3Solver
-from fuzzer_tool.core.wall_search import Prune, wall_score, wall_search
+from fuzzer_tool.core.wall_search import Order, Prune, wall_score, wall_search
 
 # Old window handling gave 6.0 here; full minimax gives 2.0.
 _UNSOUND_WALL = [(9,), (6,), (1, 6), (0, 10), (9,)]
@@ -136,3 +136,69 @@ def test_solver_head_matches_search():
     comps = {tuple(sorted(c.offsets)) for c in got}
     assert comps == {tuple(o) for o in _UNSOUND_WALL}
     assert len(got) == len(conds)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# PVS + reward ordering: same value as full minimax, fewer nodes
+# ═══════════════════════════════════════════════════════════════════
+
+_MODES = [
+    (Prune.PVS, Order.GIVEN),
+    (Prune.PVS, Order.REWARD),
+    (Prune.AB, Order.REWARD),
+]
+
+
+@pytest.mark.parametrize(("prune", "order"), _MODES)
+def test_pvs_value_equals_truth(prune, order):
+    for offs in _walls():
+        value, _, _ = wall_search(offs, _WALL_SIZE, prune, order)
+        assert value == _truth(offs, _WALL_SIZE)
+
+
+def test_pvs_order_equals_ab_same_ordering():
+    for offs in _walls():
+        for order in Order:
+            _, got, _ = wall_search(offs, _WALL_SIZE, Prune.PVS, order)
+            _, want, _ = wall_search(offs, _WALL_SIZE, Prune.AB, order)
+            assert got == want
+
+
+def test_control_ab_equals_itself():
+    # Rule 46: the oracle side must pass against a second run of itself.
+    for offs in _walls()[:50]:
+        assert wall_search(offs, _WALL_SIZE, Prune.AB) == wall_search(offs, _WALL_SIZE, Prune.AB)
+
+
+def test_falsify_order_and_pvs_cut_nodes():
+    def total(prune, order):
+        return sum(wall_search(o, _WALL_SIZE, prune, order)[2] for o in _walls())
+
+    ab = total(Prune.AB, Order.GIVEN)
+    assert total(Prune.AB, Order.REWARD) < ab
+    assert total(Prune.PVS, Order.REWARD) < ab
+
+
+@pytest.mark.parametrize(("prune", "order"), _MODES)
+@pytest.mark.parametrize("depth", [1, 2, 3, 7])
+def test_adversarial_pvs_depth(prune, order, depth):
+    for offs in _walls()[:50]:
+        value, picked, _ = wall_search(offs, depth, prune, order)
+        assert value == _truth(offs, depth)
+        assert sorted(picked) == list(range(len(offs)))
+
+
+@pytest.mark.parametrize(("prune", "order"), _MODES)
+@pytest.mark.parametrize(
+    "offs",
+    [
+        [(0,)] * 5,
+        [()] * 5,
+        [(0, 0, 1), (0, 1, 1), (1,)],
+        [tuple(range(8))] * 3,
+        [(0,)],
+    ],
+)
+def test_adversarial_pvs_shapes(prune, order, offs):
+    value, _, _ = wall_search(offs, len(offs), prune, order)
+    assert value == _truth(offs, len(offs))

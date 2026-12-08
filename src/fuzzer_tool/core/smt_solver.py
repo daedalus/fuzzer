@@ -19,7 +19,7 @@ from fuzzer_tool.core import z3_budget
 from fuzzer_tool.core.cond_stmt import CondStmt
 from fuzzer_tool.core.crc32 import crc32
 from fuzzer_tool.core.dsu import DisjointSet
-from fuzzer_tool.core.wall_search import wall_search
+from fuzzer_tool.core.wall_search import Order, wall_search
 
 log = logging.getLogger(__name__)
 
@@ -715,7 +715,7 @@ class Z3Solver:
                 return list(component)
             depth = min(max_depth, len(component))
             offsets = [tuple(c.offsets or ()) for c in component]
-            _, order, _ = wall_search(offsets, depth)
+            _, order, _ = wall_search(offsets, depth, order=Order.REWARD)
             return [component[i] for i in order]
 
         components = _connected_components_by_offset(conditions)

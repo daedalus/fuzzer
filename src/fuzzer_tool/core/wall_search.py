@@ -18,6 +18,8 @@ from enum import Enum
 
 _TAINT_WEIGHT = 2.0
 _NO_TAINT_SCORE = 0.5
+# All scores are multiples of this, so (a, a + _GRID) is a null window.
+_GRID = 0.5
 
 
 class Prune(Enum):
@@ -25,6 +27,14 @@ class Prune(Enum):
 
     NONE = "none"  # full minimax, the reference
     AB = "alpha_beta"
+    PVS = "pvs"  # first child full window, the rest null window
+
+
+class Order(Enum):
+    """Move order within a node."""
+
+    GIVEN = "given"
+    REWARD = "reward"  # widest taint first: best for both sides
 
 
 def wall_score(offsets: list[tuple[int, ...]]) -> float:
@@ -50,6 +60,7 @@ def wall_search(
     offsets: list[tuple[int, ...]],
     depth: int,
     prune: Prune = Prune.AB,
+    order: Order = Order.GIVEN,
 ) -> tuple[float, tuple[int, ...], int]:
     """Search the pick order of one wall component.
 
@@ -57,6 +68,7 @@ def wall_search(
         offsets: Taint offsets per condition.
         depth: Plies to search.
         prune: Search mode.
+        order: Move order; PVS pays off only with a good one.
 
     Returns:
         (value, order of indices, nodes visited). Picks come first; conditions
@@ -65,33 +77,59 @@ def wall_search(
     reward = [wall_score([o]) for o in offsets]
     nodes = 0
 
+    # Decided once, not per node.
+    if order is Order.REWARD:
+
+        def moves(rem):
+            return sorted(rem, key=lambda i: -reward[i])
+    else:
+
+        def moves(rem):
+            return rem
+
+    pvs = prune is Prune.PVS
+
+    def probe(sub, d, lo, hi, r, is_max, alpha, beta):
+        """Null-window search; re-search in full only if it beats the bound."""
+        nlo, nhi = (lo, lo + _GRID) if is_max else (hi - _GRID, hi)
+        val, seq = rec(sub, d - 1, nlo, nhi, not is_max)
+        val += r
+        if alpha < val < beta:
+            val, seq = rec(sub, d - 1, lo, hi, not is_max)
+            val += r
+
+        return val, seq
+
     def rec(rem, d, alpha, beta, is_max):
         nonlocal nodes
         nodes += 1
         if d == 0 or not rem:
             return wall_score([offsets[i] for i in rem]), rem
 
+        sign = 1 if is_max else -1
         best = -math.inf if is_max else math.inf
         best_seq: tuple[int, ...] = rem
-        for k, i in enumerate(rem):
-            r = reward[i]
-            sub = rem[:k] + rem[k + 1 :]
-            if is_max:
-                val, seq = rec(sub, d - 1, alpha - r, beta - r, False)
+        for k, i in enumerate(moves(rem)):
+            r = sign * reward[i]
+            sub = tuple(j for j in rem if j != i)
+            # child window = (alpha - r, beta - r); max: r > 0, min: r < 0
+            lo, hi = alpha - r, beta - r
+            if pvs and k:
+                val, seq = probe(sub, d, lo, hi, r, is_max, alpha, beta)
+            else:
+                val, seq = rec(sub, d - 1, lo, hi, not is_max)
                 val += r
-                if val > best:
-                    best, best_seq = val, (i, *seq)
+
+            if val * sign > best * sign:
+                best, best_seq = val, (i, *seq)
+            if is_max:
                 alpha = max(alpha, best)
             else:
-                val, seq = rec(sub, d - 1, alpha + r, beta + r, True)
-                val -= r
-                if val < best:
-                    best, best_seq = val, (i, *seq)
                 beta = min(beta, best)
-            if prune is Prune.AB and beta <= alpha:
+            if prune is not Prune.NONE and beta <= alpha:
                 break
 
         return best, best_seq
 
-    value, order = rec(tuple(range(len(offsets))), depth, -math.inf, math.inf, True)
-    return value, order, nodes
+    value, picked = rec(tuple(range(len(offsets))), depth, -math.inf, math.inf, True)
+    return value, picked, nodes
