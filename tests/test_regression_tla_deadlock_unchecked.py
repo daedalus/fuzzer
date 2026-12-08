@@ -3,7 +3,7 @@ deadlock checking off, so a model stuck in a non-final state passed unreported.
 
 Each claim config must also pass with the check on: an intended end state is an
 explicit step in the spec, never a silent halt. ShimTable / ShimTableRace /
-KillChildren already run with it on (tools/tla/run_*.sh).
+KillChildren already run with it on (formal/tla/run_*.sh).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import tla_extract  # noqa: E402
 
-_TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
+_TLA = Path(__file__).resolve().parent.parent / "formal" / "tla"
 _JAR = tla_extract.find_jar()
 needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tools/vendor_tla.sh)")
 

@@ -3,7 +3,7 @@
 # expected outcome. "pass" configs model the current code; "fail" configs are negative
 # controls (pre-fix behaviour, or the unfixed race) that MUST still produce the named
 # counterexample, otherwise the model stopped being able to see the bug.
-# Usage: tools/tla/run_shim_table.sh [path/to/tla2tools.jar]
+# Usage: formal/tla/run_shim_table.sh [path/to/tla2tools.jar]
 set -u
 JAR="${1:-${TLA2TOOLS:-${FUZZ_VENDOR_ROOT:-$HOME/fuzzing/vendoring}/tla/tla2tools.jar}}"
 [ -f "$JAR" ] || { echo "tla2tools.jar not found: $JAR (run tools/vendor_tla.sh)"; exit 2; }

@@ -1,4 +1,4 @@
-"""tools/tla/CovRetry.tla: --cov-retry as a TLA+ model, bound to the real code.
+"""formal/tla/CovRetry.tla: --cov-retry as a TLA+ model, bound to the real code.
 
 The spec is hand-written (the code works on sets of edge ids, which the extractor
 drops). Two things keep it honest:
@@ -31,7 +31,7 @@ from fuzzer_tool.services.fuzzer import Fuzzer  # noqa: E402
 from tests.support import tla_live as live  # noqa: E402
 from tests.support import tla_reach as reach  # noqa: E402
 
-_TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
+_TLA = Path(__file__).resolve().parent.parent / "formal" / "tla"
 _JAR = tla_extract.find_jar()
 needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tools/vendor_tla.sh)")
 

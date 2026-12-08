@@ -2,7 +2,7 @@
 
 Every decorator only attaches its spec to the object and returns it, so the
 runtime cost is zero. The extractor reads the spec back, walks the class's
-AST and emits a TLA+ module whose I/O outcomes come from tools/tla/Syscalls.tla.
+AST and emits a TLA+ module whose I/O outcomes come from formal/tla/Syscalls.tla.
 
     @tla.machine(state={"_ready": tla.Kind.BOOL, "_proc": tla.Kind.PROC}, ...)
     class Runner:

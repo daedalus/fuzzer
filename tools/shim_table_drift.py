@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drift check: does afl_shim.c still do what tools/tla/ShimTable*.tla says it does?
+"""Drift check: does afl_shim.c still do what formal/tla/ShimTable*.tla says it does?
 
     python tools/shim_table_drift.py [--c FILE]      # exit 1 on drift
 

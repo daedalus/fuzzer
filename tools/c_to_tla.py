@@ -878,7 +878,9 @@ def run(c_path: Path, out: Path, check: bool, bounds=None, spec: Spec = SHIM_GUA
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--c", type=Path, default=_ROOT / "src/fuzzer_tool/adapters/afl_shim.c")
-    ap.add_argument("--out", type=Path, default=None, help="default: ~/fuzzing/tla/shim_<spec>_c")
+    ap.add_argument(
+        "--out", type=Path, default=None, help="default: ~/fuzzing/formal/tla/shim_<spec>_c"
+    )
     ap.add_argument("--check", action="store_true")
     ap.add_argument(
         "--spec",
@@ -888,7 +890,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     a = ap.parse_args(argv)
     spec = SPECS[a.spec]
-    out = a.out or Path.home() / "fuzzing" / "tla" / (
+    out = a.out or Path.home() / "fuzzing" / "formal" / "tla" / (
         "shim_guard_c" if a.spec == "guard" else "shim_wguard_c"
     )
     bounds = tla_extract_bounds(spec)

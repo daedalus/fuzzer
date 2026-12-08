@@ -1,6 +1,6 @@
 """Two threads claiming one empty table slot: the real C, replayed from the TLC trace.
 
-``tools/tla/ShimTableRace.tla`` (Cas = FALSE) finds a schedule where an edge fired by
+``formal/tla/ShimTableRace.tla`` (Cas = FALSE) finds a schedule where an edge fired by
 one thread vanishes with the drop counter at 0: both threads load the slot empty, then
 both store. This replays that schedule in the compiled shim with gdb (both threads are
 held at ``__afl_slot_claim`` entry, i.e. after each decided "empty" and before the

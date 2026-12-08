@@ -2029,7 +2029,7 @@ static inline void __afl_touch(uint32_t idx) {
  * loaded. A plain store lost the slot to a concurrent claim (another thread,
  * or a signal handler that ran instrumented code between the load and here):
  * the edge it had stored over vanished and dropped_edges stayed 0
- * (tools/tla/ShimTableRace.tla, Cas). On failure the slot is judged again on
+ * (formal/tla/ShimTableRace.tla, Cas). On failure the slot is judged again on
  * what is there now.
  *
  * Returns 1 when the slot is ours, 0 when it now holds a different edge (the

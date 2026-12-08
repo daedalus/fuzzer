@@ -90,7 +90,7 @@ In-run fuzzgoat check not done.
 
 ```bash
 tools/vendor_tla.sh
-docs/handover/sair_bitap_tla/run.sh     # 12 runs, ~1.5 min; prints OK/FAIL per cfg
+formal/tla/sair_bitap/run.sh     # 12 runs, ~1.5 min; prints OK/FAIL per cfg
 ```
 
 `*Witness.cfg` / `ScanNoError.cfg` are expected violations (non-vacuity,

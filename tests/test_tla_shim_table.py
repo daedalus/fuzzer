@@ -1,4 +1,4 @@
-"""afl_shim.c coverage-table model (tools/tla/ShimTable*.tla): TLC outcomes.
+"""afl_shim.c coverage-table model (formal/tla/ShimTable*.tla): TLC outcomes.
 
 The unmutated model must pass; each negative control must still produce its named
 counterexample, and the pre-fix plain-store claim must still lose an edge.
@@ -16,7 +16,7 @@ import tla_extract  # noqa: E402
 from tests.support import tla_reach as reach  # noqa: E402
 
 _JAR = tla_extract.find_jar()
-_TLA = Path(__file__).resolve().parent.parent / "tools/tla"
+_TLA = Path(__file__).resolve().parent.parent / "formal" / "tla"
 _SCRIPT = _TLA / "run_shim_table.sh"
 
 needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tools/vendor_tla.sh)")

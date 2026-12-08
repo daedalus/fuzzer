@@ -1,4 +1,4 @@
-"""tools/tla/CrashPublish.tla: how one crash signature reaches disk.
+"""formal/tla/CrashPublish.tla: how one crash signature reaches disk.
 
 TLC checks the claim config (Kill = FALSE) and the witness (Kill = TRUE: what a
 SIGKILL mid-publish breaks); each behaviour flag flipped must fail a named
@@ -26,7 +26,7 @@ from fuzzer_tool.adapters.filesystem import save_crash  # noqa: E402
 from tests.support import tla_live as live  # noqa: E402
 from tests.support import tla_reach as reach  # noqa: E402
 
-_TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
+_TLA = Path(__file__).resolve().parent.parent / "formal" / "tla"
 _JAR = tla_extract.find_jar()
 needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tools/vendor_tla.sh)")
 

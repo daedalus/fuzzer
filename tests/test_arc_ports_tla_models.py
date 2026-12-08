@@ -29,7 +29,7 @@ from fuzzer_tool.core.rand_pool import RandPool  # noqa: E402
 from fuzzer_tool.core.schedulers.op_genetic import OpGeneticScheduler  # noqa: E402
 from tests.support import tla_reach as reach  # noqa: E402
 
-_TLA = Path(__file__).resolve().parent.parent / "tools" / "tla"
+_TLA = Path(__file__).resolve().parent.parent / "formal" / "tla"
 _JAR = tla_extract.find_jar()
 needs_tlc = pytest.mark.skipif(_JAR is None, reason="tla2tools.jar missing (tools/vendor_tla.sh)")
 

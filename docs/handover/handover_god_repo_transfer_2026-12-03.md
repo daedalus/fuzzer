@@ -8,7 +8,7 @@ update touches the God table, F1 and section 7.
 
 Status: **survey only**. No spec was written, TLC and Lean were not run in either
 repo. Claims about God come from reading its specs, configs, `check.py` and READMEs.
-Claims about the fuzzer come from reading `tools/tla/`, `tools/tla*.py`, the
+Claims about the fuzzer come from reading `formal/tla/`, `tools/tla*.py`, the
 TLC-bound tests and `AGENTS.md`. Verify before relying on them (section 7).
 
 ## 1. Question asked
@@ -64,8 +64,8 @@ fuzzer already does. The gaps are listed below, ranked.
 ### F1. No liveness anywhere, although Hard Rule 64 requires it (highest value)
 
 - Evidence: `AGENTS.md` Hard Rule 64 says a model must "(a) state its safety
-  invariants **and liveness properties**". No `tools/tla/*.cfg` has a `PROPERTY` line,
-  no `tools/tla/*.tla` uses `WF_`, `SF_`, `<>` (as a temporal operator) or `~>`, and
+  invariants **and liveness properties**". No `formal/tla/*.cfg` has a `PROPERTY` line,
+  no `formal/tla/*.tla` uses `WF_`, `SF_`, `<>` (as a temporal operator) or `~>`, and
   none of `tools/tla_extract.py`, `tla_threads.py`, `tla_recover.py`, `tla_lean.py`
   emits one. The built-in `NoHang` and `LoopBound` are invariants, not liveness.
 - God pattern: `Meditations.tla`, i.e. `Spec == Init /\ [][Next]_vars /\ WF_vars(Next)`,
@@ -274,7 +274,7 @@ The work changes what the checks catch and what fails CI:
 
 - The `=>` counts in F2 come from `grep -cE '^[A-Za-z]+ *==.*=>'`. They miss
   multi-line definitions and include definitions that are not invariants. Read each spec.
-- "No liveness anywhere" (F1) comes from grepping `tools/tla/` and `tools/tla*.py`
+- "No liveness anywhere" (F1) comes from grepping `formal/tla/` and `tools/tla*.py`
   for `PROPERTY`, `WF_`, `SF_`, `~>`, `liveness`. Liveness defined elsewhere (for
   example generated at test time) would have been missed.
 - The claim that mutated specs show reachability only in the mutated spec (F2) is

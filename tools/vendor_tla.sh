@@ -58,8 +58,8 @@ fi
 echo "[2/2] Verifying..."
 command -v java &>/dev/null || { echo "ERROR: java not on PATH"; exit 1; }
 # SANY (the parser TLC uses) on the hand-written I/O model: proves the jar runs and the model parses.
-java -cp "$JAR" tla2sany.SANY "$(dirname "$0")/tla/Syscalls.tla" &>/dev/null || {
-    echo "ERROR: $JAR cannot parse tools/tla/Syscalls.tla"
+java -cp "$JAR" tla2sany.SANY "$(dirname "$0")/../formal/tla/Syscalls.tla" &>/dev/null || {
+    echo "ERROR: $JAR cannot parse formal/tla/Syscalls.tla"
     exit 1
 }
 ok "SANY parses Syscalls.tla"

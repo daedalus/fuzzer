@@ -102,7 +102,7 @@ fuzzer, not just the target.
 61. Always run `fuzzer-tool fuzz` with `--push-on-crash https://ntfy.sh/daedalus_fuzzer`.
 62. Doc-only changes (`*.md`, comments, docstrings) run no tests. Commit and push.
 63. Always remember that .so objects can not be run as a standalone executables but rather they need dlopen.
-64. **Model stateful changes in TLA+ after the initial tests pass.** Any new module, feature, or fixup that adds or alters concurrency, protocol, lifecycle, or shared-memory state gets a TLA+ model under the existing toolchain (`tools/tla_extract.py`, derived from source where a frontend exists, with `--c-drift`) once its tests are green. The model must (a) state its safety invariants and liveness properties, (b) pass `--check` with a bounded state space, and (c) turn any counterexample into a `test_regression_<brief_description>` test. Pure functions and doc-only changes are exempt. Say "exempt: pure function" in the commit message rather than skipping silently.
+64. **Model stateful changes in TLA+ after the initial tests pass.** Any new module, feature, or fixup that adds or alters concurrency, protocol, lifecycle, or shared-memory state gets a TLA+ model under the existing toolchain (`tools/tla_extract.py` (specs in `formal/tla/`), derived from source where a frontend exists, with `--c-drift`) once its tests are green. The model must (a) state its safety invariants and liveness properties, (b) pass `--check` with a bounded state space, and (c) turn any counterexample into a `test_regression_<brief_description>` test. Pure functions and doc-only changes are exempt. Say "exempt: pure function" in the commit message rather than skipping silently.
 65. Always look for an O(n) version of any O(n²) algorithm being implemented.
 
 ## Corpus Rules
@@ -189,8 +189,10 @@ src/fuzzer_tool/
 └── cli/          # CLI entry point (commands.py, ldpreload_wrapper.py)
 
 tools/            # build_targets.sh, vendor_<lib>.sh (ffmpeg/fuzzgoat/grep/libpng/lz4/openssl/secp256k1/sqlite), corpus_png.py,
-                  #   benchmark.py (entry point), release.sh
+                  #   benchmark.py (entry point), release.sh, tla_extract.py/tla_lean.py/tla_recover.py (Python formal tooling)
 tools/lib/        # Benchmark harnesses (bench*.sh/py, noise_probe, lineage_benchmark) + shared helpers
+formal/           # Formal verification specs: tla/*.tla + *.cfg (hand-written models, Syscalls.tla, lean/TlaRt.lean,
+                  #   sair_bitap/), run_kill_children.sh, run_shim_table.sh. Generated TLC output goes to ~/fuzzing/formal/tla/<machine>/
 targets/          # Fuzz target sources (*.c) + built artifacts (.so/.bin) under legacy layout.
                   #   Default build output is $FUZZ_BUILD_ROOT (~/fuzzing/builds/); this in-tree
                   #   `targets/` is the legacy path (use --in-tree-targets for back-compat).

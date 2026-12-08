@@ -1,4 +1,4 @@
-"""Reachability witnesses for hand-written TLA+ specs (tools/tla/*Reach.cfg).
+"""Reachability witnesses for hand-written TLA+ specs (formal/tla/*Reach.cfg).
 
 An invariant of the form ``Guard => Claim`` passes trivially when ``Guard`` is never
 entered. A witness ``Reach_X == ~(case)`` names a case inside the guard; TLC must
@@ -19,18 +19,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 import tla_extract  # noqa: E402
 
-TLA_DIR = Path(__file__).resolve().parents[2] / "tools" / "tla"
+TLA_DIR = Path(__file__).resolve().parents[2] / "formal" / "tla"
 TLC_TIMEOUT = 600  # seconds, as tools/tla_extract.py
 
 
 def cfg_witnesses(cfg: str) -> list[str]:
-    """Names on the INVARIANT lines of *cfg* (a file under tools/tla)."""
+    """Names on the INVARIANT lines of *cfg* (a file under formal/tla)."""
     text = (TLA_DIR / cfg).read_text()
     return [n for line in re.findall(r"^INVARIANTS? (.*)$", text, re.M) for n in line.split()]
 
 
 def spec_witnesses(module: str) -> list[str]:
-    """``Reach_*`` definitions in tools/tla/<module>.tla."""
+    """``Reach_*`` definitions in formal/tla/<module>.tla."""
     return re.findall(r"^(Reach_\w+)\s*==", (TLA_DIR / f"{module}.tla").read_text(), re.M)
 
 

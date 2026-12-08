@@ -2,7 +2,7 @@
 """Translate the TLA+ fragment tools/tla_extract.py emits into a Lean 4 model.
 
     <Class>.tla + Syscalls.tla ─parse─> AST ─emit─> <Class>.lean ─lake─> check (BFS)
-                                                     imports tools/tla/lean/TlaRt.lean
+                                                     imports formal/tla/lean/TlaRt.lean
 
 Semantics (TLC's, for this fragment):
 
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-_RT = Path(__file__).resolve().parent / "tla" / "lean" / "TlaRt.lean"
+_RT = Path(__file__).resolve().parent.parent / "formal" / "tla" / "lean" / "TlaRt.lean"
 _LEAN_VERSION = "4.36.0"
 _BUILD_TIMEOUT = 3600
 _RUN_TIMEOUT = 600

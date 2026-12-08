@@ -15,9 +15,9 @@ being set before the kill. Goal: model it in TLA+, then fix what it finds.
 
 | Patch | Content |
 |---|---|
-| `0001-tla-model-kill-children` | `tools/tla/KillChildren.tla` + configs, CHANGELOG entry |
+| `0001-tla-model-kill-children` | `formal/tla/KillChildren.tla` + configs, CHANGELOG entry |
 | `0002-fix-kill-children` | lock-free `_child_pids()`, pid-only kill of pre-`setsid` direct children, tests, model constants `LockFree`/`Fixed` |
-| `0003-tla-kill-children-runner` | `tools/tla/run_kill_children.sh` (expected-outcome runner) |
+| `0003-tla-kill-children-runner` | `formal/tla/run_kill_children.sh` (expected-outcome runner) |
 | this doc | `docs/KILL_CHILDREN_HANDOVER.md` |
 
 ## 3. What the code does now
@@ -32,7 +32,7 @@ being set before the kill. Goal: model it in TLA+, then fix what it finds.
 - The `--no-kill-children` switch is unchanged: the kill sits after the
   `_kill_children_enabled` check.
 
-## 4. TLA+ model (`tools/tla/KillChildren.tla`)
+## 4. TLA+ model (`formal/tla/KillChildren.tla`)
 
 Threads of control: main (spawn, then track under the lock), a worker that
 holds the lock briefly, and the handler, which runs on the main thread and
@@ -40,7 +40,7 @@ suspends main while it runs. A second kill run happens at exit (atexit).
 Constants: `PlainLock`, `Guard`, `LockFree`, `Fixed`, `N` (=2).
 Invariants: `FuzzerSurvives`, `LeakFree`, `HeldOnlyMidSection`.
 
-Run: `tools/vendor_tla.sh` once, then `tools/tla/run_kill_children.sh`
+Run: `tools/vendor_tla.sh` once, then `formal/tla/run_kill_children.sh`
 (SANY + all configs against expected outcomes; exits 0 when all match).
 
 | Config | Meaning | Result | Distinct states |

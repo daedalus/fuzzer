@@ -1,4 +1,4 @@
-"""Liveness checks for hand-written TLA+ specs (tools/tla/*Live*.cfg).
+"""Liveness checks for hand-written TLA+ specs (formal/tla/*Live*.cfg).
 
 A ``*Live.cfg`` names a fair spec and a ``PROPERTY``; it must hold. Its paired
 ``*LiveWorkOnly.cfg`` keeps fairness on the working steps only and must fail: the
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 import tla_extract  # noqa: E402
 
-TLA_DIR = Path(__file__).resolve().parents[2] / "tools" / "tla"
+TLA_DIR = Path(__file__).resolve().parents[2] / "formal" / "tla"
 TLC_TIMEOUT = 600  # seconds, as tools/tla_extract.py
 # "Temporal property SaveEnds was violated." (one) / "Temporal properties were violated." (several)
 _TEMPORAL_FAIL = re.compile(r"Temporal propert(?:y \w+ was|ies were) violated")
@@ -31,7 +31,7 @@ class Verdict(Enum):
 
 
 def check(tmp: Path, module: str, cfg: str, jar: Path, spec: str | None = None) -> Verdict:
-    """Liveness verdict of *cfg* on tools/tla/<module>.tla (or *spec*); no verdict fails."""
+    """Liveness verdict of *cfg* on formal/tla/<module>.tla (or *spec*); no verdict fails."""
     text = spec if spec is not None else (TLA_DIR / f"{module}.tla").read_text()
     (tmp / f"{module}.tla").write_text(text)
     shutil.copy(TLA_DIR / cfg, tmp / cfg)

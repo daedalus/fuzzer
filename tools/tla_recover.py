@@ -155,7 +155,7 @@ def dump_graph(machine: str, out: Path | None, dot: Path) -> int:
     import tla_extract
 
     module = RECOVERY[machine][0]
-    out = out or Path.home() / "fuzzing" / "tla" / machine
+    out = out or Path.home() / "fuzzing" / "formal" / "tla" / machine
     jar = tla_extract.find_jar()
     if jar is None or not (out / f"{module}.tla").is_file():
         print(
@@ -183,7 +183,7 @@ def main(argv=None) -> int:
     ap.add_argument("dot", type=Path, nargs="?")
     ap.add_argument("--machine", choices=sorted(RECOVERY))
     ap.add_argument(
-        "--out", type=Path, help="with --machine: spec dir (default ~/fuzzing/tla/<m>/)"
+        "--out", type=Path, help="with --machine: spec dir (default ~/fuzzing/formal/tla/<m>/)"
     )
     ap.add_argument("--start")
     ap.add_argument("--goal")
@@ -199,7 +199,7 @@ def main(argv=None) -> int:
         return _judge(args, args.dot, {}, None)
 
     module, spec = RECOVERY[args.machine]
-    out = args.out or Path.home() / "fuzzing" / "tla" / args.machine
+    out = args.out or Path.home() / "fuzzing" / "formal" / "tla" / args.machine
     cfg = out / f"{module}.cfg"
     if not cfg.is_file():
         print(

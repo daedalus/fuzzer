@@ -12,19 +12,19 @@ claim (see section 8).
 
 "From the test suite alone, what can we model in TLA+?" The answer is derived
 from `tests/` (1,569 entries) plus the headers of what already exists under
-`tools/tla/`. Source code was read only to confirm a few structural facts
+`formal/tla/`. Source code was read only to confirm a few structural facts
 (section 7).
 
 ## 2. Method
 
-1. Listed `tests/` and `tools/tla/`; counted marker keywords per test file
+1. Listed `tests/` and `formal/tla/`; counted marker keywords per test file
    (`timeout` 399, `shm` 291, `Lock` 255, `resume|checkpoint|restore` 237,
    `evict` 96, `fork` 94, `generation` 91, `signal.` 76, `revive|respawn` 50,
    `atomic|rename|os.replace` 50, `waitpid` 25, `threading` 26,
    `SIGTERM|SIGKILL|SIGINT` 23).
 2. Read the module docstring of ~40 stateful candidates.
 3. Cross-checked against `tools/tla_extract.py` `MACHINES` and the specs in
-   `tools/tla/`.
+   `formal/tla/`.
 
 Keyword counts are file counts from a plain `grep -E -i`, so they overcount
 (`timeout`, `stage`, `phase` match numeric code too). They were used to find
@@ -56,7 +56,7 @@ Extracted from `@tla.machine` classes (`python tools/tla_extract.py <name> --che
 Built-in invariants: NoOrphan, NoHang, NoUncaught, RecursionBound, NoDesync,
 SetupCleanup, NoStaleKill, NoFatalSignal, LoopBound.
 
-Hand-written specs in `tools/tla/`: `KillChildren`, `ShimTable`,
+Hand-written specs in `formal/tla/`: `KillChildren`, `ShimTable`,
 `ShimTableRace`, `CovRetry`, `FormatGate`, `MdlSwap`, `MutantRing`,
 `OpGenetic`, plus `Syscalls.tla` (outcome model for mapped calls) and `lean/`.
 Spec headers cite "Hard Rule 64" and the "CovRetry.tla precedent": a
@@ -200,7 +200,7 @@ regressions are performance properties, not protocol properties.
 4. C4/C5 only after reading the overlapping machines.
 
 Each spec should ship with: a `.cfg` per control, a runner entry like
-`tools/tla/run_*.sh`, and a binding test that replays the same space through
+`formal/tla/run_*.sh`, and a binding test that replays the same space through
 the real code.
 
 ## 7. Facts confirmed in code during the survey

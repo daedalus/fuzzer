@@ -11,7 +11,7 @@ Pipeline:
      ignore, replies)   ▼
     class source ─ast─> Compiler (CPS) ─> Emitter ─> <Class>.tla + <Class>.cfg (every invariant) ─> TLC
                          │                  │                    │
-                         │ entries,         │ Init (__init__ +   │ EXTENDS tools/tla/Syscalls.tla
+                         │ entries,         │ Init (__init__ +   │ EXTENDS formal/tla/Syscalls.tla
                          │ inlined self     │ SETUP), Call_<m>,  │ (hand-written outcomes:
                          │ calls, handlers  │ Die, Fire, H_<h>   │  Popen, pipes, files, fork,
                          ▼                  ▼                    │  waitpid, kill, signals,
@@ -111,7 +111,7 @@ BUILTIN_INVARIANTS = (
     "LoopBound",
 )
 
-_SYSCALLS = Path(__file__).resolve().parent / "tla" / "Syscalls.tla"
+_SYSCALLS = Path(__file__).resolve().parent.parent / "formal" / "tla" / "Syscalls.tla"
 _JAR_NAME = "tla2tools.jar"
 _MAX_INLINE = 3  # nested activations of one method before "Overflow"
 _RECURSION_LIMIT = 20_000
@@ -4198,7 +4198,7 @@ def main(argv: list[str] | None = None) -> int:
         "machine",
         help=f"{sorted(set(MACHINES) | set(PY_MACHINES))} or module:Class",
     )
-    ap.add_argument("--out", type=Path, help="output dir (default ~/fuzzing/tla/<machine>/)")
+    ap.add_argument("--out", type=Path, help="output dir (default ~/fuzzing/formal/tla/<machine>/)")
     ap.add_argument("--check", action="store_true", help="run the model checker on every invariant")
     ap.add_argument("--backend", choices=[b.value for b in Backend], default=Backend.TLC.value)
     ap.add_argument("--max-procs", type=_bound, default=Bounds.max_procs)
@@ -4226,7 +4226,7 @@ def _main(args: argparse.Namespace) -> int:
     if args.c_drift and not args.check:
         return drift
 
-    out = args.out or Path.home() / "fuzzing" / "tla" / args.machine.replace(":", "_")
+    out = args.out or Path.home() / "fuzzing" / "formal" / "tla" / args.machine.replace(":", "_")
     bounds = Bounds(args.max_procs, args.max_calls)
     builder = PY_MACHINES.get(args.machine)
     model = builder() if builder is not None else extract(_resolve(args.machine))
