@@ -16,6 +16,7 @@ import mmap
 import os
 import re
 import struct
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -3092,7 +3093,7 @@ def _extract_div_pure(text_data: bytes, text_vaddr: int) -> tuple[dict[int, int]
     _rem_regs: set[int] = set()
 
     MAX_BACKWARD = 50
-    recent: list[tuple] = []
+    recent: deque[tuple] = deque()
 
     div_map: dict[int, int] = {}
     _known_divs: dict[int, int] = {}
@@ -3106,7 +3107,7 @@ def _extract_div_pure(text_data: bytes, text_vaddr: int) -> tuple[dict[int, int]
 
         recent.append((insn, set(regs_write)))
         if len(recent) > MAX_BACKWARD:
-            recent.pop(0)
+            recent.popleft()
 
         # ── DIV/IDIV detection ──
         if insn.insn_id in (_INS_DIV, _INS_IDIV):

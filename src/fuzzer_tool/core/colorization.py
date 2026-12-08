@@ -15,6 +15,7 @@ The tainted regions are returned for CmpLog to use when generating
 diverse comparison values.
 """
 
+import collections
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
@@ -82,12 +83,13 @@ def _bisect_safe(data, changed, exec_fn, original_checksum, max_execs):
     """Binary search: largest range first, split on path change."""
     length = len(data)
     exec_count = 1
-    ranges: list[list[int]] = [[0, length - 1]]
+    ranges: collections.deque[list[int]] = collections.deque([[0, length - 1]])
     safe_ranges: list[list[int]] = []
 
     while ranges and exec_count < max_execs:
-        ranges.sort(key=lambda r: r[1] - r[0], reverse=True)
-        start, end = ranges.pop(0)
+        # sort then re-wrap as deque for O(1) popleft
+        ranges = collections.deque(sorted(ranges, key=lambda r: r[1] - r[0], reverse=True))
+        start, end = ranges.popleft()
         size = end - start + 1
 
         test = bytearray(data)

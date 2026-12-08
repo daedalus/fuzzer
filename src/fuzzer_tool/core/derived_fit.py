@@ -24,6 +24,7 @@ caller re-executes a candidate before trusting it.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -191,6 +192,7 @@ def invert_bytes(
     the budget is spent.
     """
     todo = {j: _guesses(xs[i], current[j], target[j]) for j, i in links.items()}
+    todo = {j: deque(g) for j, g in todo.items()}
     solved: dict[int, int] = {}
     tried = 0
 
@@ -209,6 +211,6 @@ def invert_bytes(
                 solved[links[j]] = trial[links[j]]
                 del todo[j]
             else:
-                todo[j].pop(0)
+                todo[j].popleft()
 
     return solved
