@@ -175,10 +175,12 @@ def _chain(runs: np.ndarray) -> list[Run]:
     prev = np.full(len(ln), -1, np.int64)
 
     for i in range(1, len(ln)):
-        ok = (ea[:i] <= sa[i]) & (eb[:i] <= sb[i])
+        # Compute mask for j < i satisfying conditions
+        ok = (ea <= sa[i]) & (eb <= sb[i])
+        ok[i:] = False  # exclude j >= i
         if not ok.any():
             continue
-        cand = np.where(ok, best[:i], -1)
+        cand = np.where(ok, best, -1)
         j = int(cand.argmax())
         best[i] = ln[i] + cand[j]
         prev[i] = j
