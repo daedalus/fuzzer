@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Needleman-Wunsch global alignment, anchored aligner, `align_splice` / `align_xplant`**: `Mode.GLOBAL` in `core/local_align.py` (same Gotoh engine, scalar-reference tested); `core/align_chain.py` (`align_global`: unique-8-mer runs chained co-linear, DP only in gaps, `Fit.ANCHORED`; `Homology` cut-point map); two structural operators that cut seeds at homologous offsets instead of positional ones. LOCAL speed unchanged. A/B owed.
+
 - **`ascii_lone_high` operator + `ascii_validate_diff` target; `utf8_widen` scan**: after modulovalue.com/blog/vectorizing-ascii-decoding. `ascii_lone_high` (regularity band) masks to ASCII and plants one high byte at a SIMD head/block-edge/tail position (see DEEP_DIVE). `targets/ascii_validate_diff.c` (wired in `build_targets.sh`) diffs SWAR and 16-byte vector validators against a scalar oracle at fuzzed pointer offsets. `utf8_widen` listed ASCII positions with a per-byte comprehension: now `bytes.isascii()` shortcut + numpy above 256 B (64 KiB: 1.5 ms -> 2 us all-ASCII, 42 us mixed; draw-exact, original kept as oracle). Tests: `tests/test_regression_ascii_lone_high.py`. Unmeasured: A/B of the operator.
 
 - **ARC survey addendum** (`docs/handover/handover_arc_solver_survey_2026-12-02.md` §8): icecuber public-vs-hidden gap (39% -> 17%), Favole scores (110/400 ARC-AGI-1, 3/120 ARC-AGI-2), ARGA, GPAR and bidirectional search, with the effect on P6/P7. Doc-only (Hard Rule 62).

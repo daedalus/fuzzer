@@ -116,7 +116,7 @@ digraph fuzzer_tool {
     subgraph cluster_crash {
         label="Crash pipeline";
         color="#d8c4b0"; fillcolor="#fbf6f1"; fontcolor="#7a5638";
-        crash [label="core/sanitizer.py → crash_metadata.py\lcore/byte_sketch (4-gram MinHash · nearest seed)\lASAN MSAN TSAN LSAN UBSAN · dedup · tiers\lcore/crash_symbols · pc_resolver (shim PCs → DWARF names)\lservices/tmin · minimize · root_cause · differential\lcore/reducer (C-Reduce passes · fixpoint · cache · --gallop-prefix)\lcore/local_align (SW-Gotoh mutated region) · core/egg_drop (probe-size)\lcore/crash_explore (--crash-explore, AFL -C)\lservices/uninit_probe (--uninit-probe, heap fill diff)\lcore/sarif · services/sarif_export (sarif, --sarif)\lcore/gadgets (--rop-gadgets, static ROP triage)\lservices/crash_cluster · core/crash_graph (Igor WL clustering)\l",
+        crash [label="core/sanitizer.py → crash_metadata.py\lcore/byte_sketch (4-gram MinHash · nearest seed)\lASAN MSAN TSAN LSAN UBSAN · dedup · tiers\lcore/crash_symbols · pc_resolver (shim PCs → DWARF names)\lservices/tmin · minimize · root_cause · differential\lcore/reducer (C-Reduce passes · fixpoint · cache · --gallop-prefix)\lcore/local_align (SW/NW-Gotoh) · core/align_chain (anchored global, homology) · core/egg_drop (probe-size)\lcore/crash_explore (--crash-explore, AFL -C)\lservices/uninit_probe (--uninit-probe, heap fill diff)\lcore/sarif · services/sarif_export (sarif, --sarif)\lcore/gadgets (--rop-gadgets, static ROP triage)\lservices/crash_cluster · core/crash_graph (Igor WL clustering)\l",
                fillcolor="#f0dfcd", fontcolor="#5c4227"];
     }
 

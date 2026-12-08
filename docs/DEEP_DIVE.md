@@ -3040,6 +3040,13 @@ AFLFast n_fuzz was the seed's own `fuzz_count`, not per-path exec count. `--path
 ### Crash localization (`core/local_align.py`)
 `root-cause` reports where the crash differs from its baseline, robust to indels (Levenshtein/Myers give a global distance only). Common prefix/suffix trimmed with numpy; the middle is Smith-Waterman-Gotoh aligned (+2/−3, gap −5 open, −1 extend), row-wise numpy DP. Adds a "Mutated region" line and `result["mutated_spans"]`. Over `MAX_CELLS` (4 MiB traceback): one coarse span.
 
+### Global alignment and homology splice (`core/local_align.py`, `core/align_chain.py`, `core/mutations/align_splice.py`)
+`align(a, b, Mode.GLOBAL)` is Needleman-Wunsch-Gotoh on the same engine as SW (same scores; no zero floor, gap-priced borders, ends at the corner), checked against a scalar reference in `tests/test_global_align.py`. Over `max_cells` the middle is one coarse D+I edit between the matched affixes.
+
+`align_global` bounds large pairs: direct DP up to `DIRECT_CELLS` (2¹⁶), else seed-and-extend. Unique shared 8-mers (numpy) merge into exact runs, the heaviest co-linear subset is kept (≤ `MAX_RUNS`, O(r²) numpy DP), and the DP runs only in the gaps (`Fit.ANCHORED`). Unrelated or periodic inputs have no anchor and return `Fit.COARSE`; inputs above `MAX_CHAIN_BYTES` (1 MiB) skip anchoring. `Homology.of(al)` keeps the exact runs ≥ `MIN_RUN` (4); `to_b(i)` maps a cut in a to b, `pick(rng)` draws a matched cut.
+
+`align_splice` (`data[:i] + donor[j:]`) and `align_xplant` (donor span `[j1:j2]` replaces data span `[i1:i2]`) cut only at matched offsets, so an insert in the donor shifts the cut instead of corrupting the tail. Always on (structural band, no flag), donors drawn uniformly (`--splice-donor gravity` does not reach class-based mutators). One alignment per (data, donor) pair in a 64-entry LRU; inputs above 64 KiB decline. Measured (clang-free, numpy 2.5): 8 KB related 2 ms, 64 KB 18 ms, 1 MB 490 ms; LOCAL unchanged. Unmeasured for coverage: A/B owed (`docs/AB_PENDING.md`).
+
 ### In-process `.so` checks (`cli/commands.py::_checked_mode`)
 
 Before a `.so` is loaded (replay, tmin, verify, probe-size), its `.dynsym` exports are read without loading it (`core/elf.exported_names`):

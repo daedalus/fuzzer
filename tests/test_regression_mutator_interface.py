@@ -336,6 +336,8 @@ class TestGlobalRegistryUnaffected:
 
         names = sorted(m.name for m in REGISTRY.mutators())
         assert names == [
+            "align_splice",
+            "align_xplant",
             "covering_array_avi",
             "covering_array_gzip",
             "covering_array_ihdr",

@@ -1,5 +1,9 @@
 """Crash localization: Smith-Waterman-Gotoh local alignment, crash vs parent.
 
+``Mode.GLOBAL`` runs the same engine end to end (Needleman-Wunsch-Gotoh): every
+byte of both inputs is aligned and unmatched ends pay gaps. ``core/align_chain``
+builds the homology map and the large-input path on it.
+
 Levenshtein/Myers (``core/similarity.py``) give a global edit script; a
 positional diff flags every byte after an insert. Local alignment with
 affine gaps keeps an 8-byte insert one span and leaves the shifted tail
@@ -50,11 +54,19 @@ _F_EXT = 1 << _F_SHIFT
 Span = tuple[int, int]
 
 
+class Mode(Enum):
+    """Which alignment the DP computes."""
+
+    LOCAL = "local"  # Smith-Waterman: best-scoring region, free ends
+    GLOBAL = "global"  # Needleman-Wunsch: end to end, gaps pay
+
+
 class Fit(Enum):
     """How the middle was aligned."""
 
-    EXACT = "exact"  # full SW-Gotoh DP + traceback
-    COARSE = "coarse"  # over MAX_CELLS: whole differing middle is one edit
+    EXACT = "exact"  # full Gotoh DP + traceback
+    COARSE = "coarse"  # over the cell cap: whole differing middle is one edit
+    ANCHORED = "anchored"  # exact runs chained (core/align_chain), DP between them
 
 
 class _Gap(Enum):
@@ -92,14 +104,19 @@ class Alignment:
 
 def local_align(parent: bytes, crash: bytes) -> Alignment:
     """Locate the bytes of *crash* that differ from *parent*, indel-robust."""
-    pre, suf = _affixes(parent, crash)
-    a = parent[pre : len(parent) - suf]
-    b = crash[pre : len(crash) - suf]
+    return align(parent, crash, Mode.LOCAL)
 
-    if (len(a) + 1) * (len(b) + 1) > MAX_CELLS:
-        return _coarse(a, b, pre)
 
-    return _exact(a, b, pre, suf)
+def align(a: bytes, b: bytes, mode: Mode = Mode.LOCAL, *, max_cells: int = MAX_CELLS) -> Alignment:
+    """Gotoh-align *b* against *a*; over *max_cells* the middle is one coarse edit."""
+    pre, suf = _affixes(a, b)
+    ma = a[pre : len(a) - suf]
+    mb = b[pre : len(b) - suf]
+
+    if (len(ma) + 1) * (len(mb) + 1) > max_cells:
+        return _coarse(ma, mb, pre, suf, mode)
+
+    return _exact(ma, mb, pre, suf, mode)
 
 
 def span_text(al: Alignment) -> str:
@@ -132,21 +149,47 @@ def _affixes(a: bytes, b: bytes) -> tuple[int, int]:
     return pre, suf
 
 
-def _coarse(a: bytes, b: bytes, pre: int) -> Alignment:
+def _gap_score(n: int) -> int:
+    """Affine cost of one gap run of *n* bytes."""
+    return GAP_OPEN + (n - 1) * GAP_EXTEND if n else 0
+
+
+def _coarse(a: bytes, b: bytes, pre: int, suf: int, mode: Mode) -> Alignment:
     """Over the cell cap: the whole differing middle is the edit."""
+    if mode is Mode.GLOBAL:
+        return _coarse_global(a, b, pre, suf)
+
     edits = ((pre, pre + len(b)),) if b else ()
     dels = (pre,) if a and not b else ()
     cigar = f"{pre}M" if pre else ""
     return Alignment(MATCH * pre, (0, pre), (0, pre), cigar, edits, dels, Fit.COARSE)
 
 
-def _exact(a: bytes, b: bytes, pre: int, suf: int) -> Alignment:
-    """SW-Gotoh on the middle, then glue the matched affixes back on."""
-    ptr, best, i1, j1 = _fill(a, b)
+def _coarse_global(a: bytes, b: bytes, pre: int, suf: int) -> Alignment:
+    """End to end over the cap: matched affixes around one D run and one I run."""
+    runs = ((pre, "M"), (len(a), "D"), (len(b), "I"), (suf, "M"))
+    cigar = "".join(f"{n}{op}" for n, op in runs if n)
+    score = MATCH * (pre + suf) + _gap_score(len(a)) + _gap_score(len(b))
+    edits = ((pre, pre + len(b)),) if b else ()
+    dels = (pre,) if a else ()
+    return Alignment(
+        score,
+        (0, pre + len(a) + suf),
+        (0, pre + len(b) + suf),
+        cigar,
+        edits,
+        dels,
+        Fit.COARSE,
+    )
+
+
+def _exact(a: bytes, b: bytes, pre: int, suf: int, mode: Mode) -> Alignment:
+    """Gotoh DP on the middle, then glue the matched affixes back on."""
+    ptr, best, i1, j1 = _fill(a, b, mode)
     ops, i0, j0 = _trace(ptr, a, b, i1, j1)
 
     # No local hit: anchor the empty core on the longer affix.
-    if not ops and suf > pre:
+    if mode is Mode.LOCAL and not ops and suf > pre:
         i0 = i1 = len(a)
         j0 = j1 = len(b)
 
@@ -166,12 +209,22 @@ def _exact(a: bytes, b: bytes, pre: int, suf: int) -> Alignment:
     )
 
 
-def _fill(a: bytes, b: bytes) -> tuple[np.ndarray, int, int, int]:
-    """Gotoh DP; returns (traceback, best score, best row, best column)."""
+def _fill(a: bytes, b: bytes, mode: Mode) -> tuple[np.ndarray, int, int, int]:
+    """Gotoh DP; returns (traceback, best score, best row, best column).
+
+    GLOBAL has no zero floor, gap-priced borders and ends at the corner.
+    """
     n, m = len(a), len(b)
     ptr = np.zeros((n + 1, m + 1), np.uint8)
+    glob = mode is Mode.GLOBAL
+    if glob:
+        # Border cells are one gap run back to the origin (ptr[0, 0] stays 0).
+        ptr[0, 1:] = _H_GAP_E
+        ptr[0, 2:] |= _E_EXT
+        ptr[1:, 0] = _H_GAP_F
+        ptr[2:, 0] |= _F_EXT
     if n == 0 or m == 0:
-        return ptr, 0, 0, 0
+        return (ptr, _gap_score(n + m), n, m) if glob else (ptr, 0, 0, 0)
 
     # Substitution profile: one int8 row per parent byte (<= MAX_CELLS bytes).
     av = np.frombuffer(a, np.uint8)
@@ -182,6 +235,8 @@ def _fill(a: bytes, b: bytes) -> tuple[np.ndarray, int, int, int]:
     ramp = np.arange(m, dtype=np.int32) * GAP_EXTEND  # k * GAP_EXTEND, k < m
     h_prev = np.zeros(m + 1, np.int32)
     h_row = np.zeros(m + 1, np.int32)
+    if glob:
+        h_prev[1:] = ramp + GAP_OPEN
     f = np.full(m, _NEG, np.int32)
     f_open, diag, h0, e, h, tmp = (np.empty(m, np.int32) for _ in range(6))
     f_bit = np.empty(m, bool)
@@ -190,16 +245,20 @@ def _fill(a: bytes, b: bytes) -> tuple[np.ndarray, int, int, int]:
     best_col = np.zeros(n + 1, np.int64)
 
     for i in range(1, n + 1):
+        if glob:
+            h_row[0] = GAP_OPEN + (i - 1) * GAP_EXTEND
+
         # F (vertical gap: parent byte deleted) from the row above.
         np.add(h_prev[1:], GAP_OPEN, out=f_open)
         f += GAP_EXTEND
         np.greater(f, f_open, out=f_bit)
         np.maximum(f, f_open, out=f)
 
-        # H0: best of diagonal, F and the local-start floor 0.
+        # H0: best of diagonal, F and (LOCAL) the local-start floor 0.
         np.add(h_prev[:-1], prof[i - 1], out=diag)
         np.maximum(diag, f, out=h0)
-        np.maximum(h0, 0, out=h0)
+        if not glob:
+            np.maximum(h0, 0, out=h0)
 
         # E (horizontal gap: crash byte inserted) as a prefix max over H0.
         h_row[1:] = h0
@@ -213,17 +272,22 @@ def _fill(a: bytes, b: bytes) -> tuple[np.ndarray, int, int, int]:
         row = ptr[i, 1:]
         row[:] = _H_GAP_F
         row[diag >= f] = _H_DIAG
-        row[h0 == 0] = _H_ZERO
+        if not glob:
+            row[h0 == 0] = _H_ZERO
         row[e > h0] = _H_GAP_E
         np.greater(e[:-1] + GAP_EXTEND, h[:-1] + GAP_OPEN, out=e_bit[1:])
         row |= e_bit.view(np.uint8) << _E_SHIFT
         row |= f_bit.view(np.uint8) << _F_SHIFT
 
-        col = int(h.argmax())
-        best_col[i] = col
-        best_row[i] = h[col]
+        if not glob:
+            col = int(h.argmax())
+            best_col[i] = col
+            best_row[i] = h[col]
         h_row[1:] = h
         h_prev, h_row = h_row, h_prev
+
+    if glob:
+        return ptr, int(h[m - 1]), n, m
 
     # First row holding the max, first column in it.
     bi = int(best_row.argmax())

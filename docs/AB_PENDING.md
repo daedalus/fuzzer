@@ -124,6 +124,7 @@ Off arm needs a tree without the op.
 |---|---|---|---|
 | `cmp_solve` (arms `baseline` on vs `cmp-solve-off`, ctl `cmp-solve-off-ctl`) | Write a cmplog operand (exact / +/-1 LE) over the lowest partial window (honggfuzz) | N | FFmpeg 9.0.2 NULL (ledger #149: 10/10, p=0.67; A/A clean). 0.4% of applied ops. Owed: a magic-heavy target with a small cmplog pool, fuzzgoat (Hard Rule 52) |
 | `overflow_pair` | Two-field overflow sums | S | fuzzgoat; merge with `div_trap` if both null |
+| `align_splice`, `align_xplant` | Cross-seed cuts at homologous (aligned) offsets | U | Not measured. Off arm: a tree without the ops. Run on variable-length formats (ffmpeg_read, fuzzgoat JSON); on fixed layouts positional equals aligned. Prior donor-selection A/Bs are null (ledger #13) |
 | FXT ops (`rational_pair`, `sum_shift`, `multiset_next`, `haar_coef`, `revbin_permute`, `hilbert_patch`, `hadamard_oa`, `fib_encode`) | Arndt FXT-book ops | S | fuzzgoat, then FFmpeg / png |
 | `pairing_fn` | Szudzik/Cantor pairing op | S | fuzzgoat |
 | Eleven numeric/text/merge ops (`varint_reencode`, `position_marginal`, `line_ending_swap`, `nul_inject`, …) | Field re-encodings, merges | S | fuzzgoat; drop zero-yield arms |
