@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from fuzzer_tool.core import gittins
 from fuzzer_tool.core.blup import POOL_MAX_STRENGTH, PoolCache
 from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
@@ -306,26 +307,36 @@ class BayesianSeedQuality:
 
         return best_i
 
-    def _pooled_index(self, seed_ids: list[str]) -> int:
-        """Vectorised Thompson draw over the pooled posteriors.
+    def _param_arrays(self, seed_ids: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        """Per-seed (alpha, beta), with the pooled BLUP prior when pooling is on.
 
         Same parameters as ``_get_pooled_params`` per seed, one prior lookup
-        and one array draw instead of a Python loop of scalar draws.
+        instead of one per seed.  Unregistered seeds keep the bare default
+        prior.
         """
         n = len(seed_ids)
         alpha, beta = self._alpha, self._beta
         a = np.fromiter((alpha.get(s, self._prior_alpha) for s in seed_ids), dtype=float, count=n)
         b = np.fromiter((beta.get(s, self._prior_beta) for s in seed_ids), dtype=float, count=n)
+        if self._hierarchical_pooling <= 0:
+            return a, b
 
         prior = self._pool.prior(self._total_observations, self._evidence)
         if prior is not None:
-            # Unregistered seeds keep the bare default prior, as in _get_pooled_params.
             known = np.fromiter((s in alpha for s in seed_ids), dtype=bool, count=n)
             mu, m = prior
             hm = self._hierarchical_pooling * m
             a = a + known * (hm * mu)
             b = b + known * (hm * (1.0 - mu))
+        return a, b
 
+    def _pooled_index(self, seed_ids: list[str]) -> int:
+        """Vectorised Thompson draw over the pooled posteriors.
+
+        One prior lookup and one array draw instead of a Python loop of
+        scalar draws.
+        """
+        a, b = self._param_arrays(seed_ids)
         draws = self._rng.betavariate_array(a, b)
         return int(np.argmax(draws))
 
@@ -343,6 +354,38 @@ class BayesianSeedQuality:
             The selected seed identifier.
         """
         return seed_ids[self.select_index(seed_ids)]
+
+    def gittins_indices(
+        self, seed_ids: list[str], gamma: float = gittins.DEFAULT_GAMMA
+    ) -> np.ndarray:
+        """Gittins index of every candidate's posterior (``core/gittins.py``).
+
+        Reads the same (pooled) posteriors Thompson sampling does, so a
+        comparison against ``select_index`` isolates the policy.
+        """
+        a, b = self._param_arrays(seed_ids)
+        return gittins.index_array(a, b, gamma=gamma)
+
+    def gittins_select_index(
+        self, seed_ids: list[str], gamma: float = gittins.DEFAULT_GAMMA
+    ) -> int:
+        """Return the *position* of the highest-Gittins-index seed in *seed_ids*.
+
+        Deterministic given the posteriors, except that exact ties (every
+        untouched seed shares one index) are broken uniformly at random from
+        ``rng`` -- ``argmax`` alone would always favour the oldest seed.
+        """
+        if not seed_ids:
+            msg = "Cannot select from empty seed list"
+            raise ValueError(msg)
+        if len(seed_ids) == 1:
+            return 0
+
+        v = self.gittins_indices(seed_ids, gamma)
+        top = np.flatnonzero(v >= v.max() - 1e-12)
+        if len(top) == 1:
+            return int(top[0])
+        return int(top[self._rng.randrange(len(top))])
 
     def posterior_mean(self, seed_id: str) -> float:
         """Return the posterior mean (expected success probability).

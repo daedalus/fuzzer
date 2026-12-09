@@ -439,9 +439,9 @@ out equivalent to the rarity bonus that already exists, lexicase buys nothing
 and must be rejected.** The A/B has to be able to return "no difference".
 
 #### P3-2. Gittins index, and the retirement value that would replace `core/secretary.py`
-**Status: OPEN**
+**Status: PARTIAL** (2026-12-08). Done: `core/gittins.py`, `BayesianSeedQuality.gittins_select_index()`, seed arm `--gittins` / `--gittins-gamma`, bench arms `seed-gittins` / `seed-gittins-ctl`, 51 tests (`tests/test_gittins.py`). **Not done:** the real-campaign (alpha, beta) dump that gates any A/B (no clang in the authoring sandbox), the A/B itself (`docs/AB_PENDING.md`), and the retirement-rule replacement for `core/secretary.py`. The paragraph below is the original scoping, kept for the caveats.
 
-`core/gittins.py` does not exist. The index table is cheap and correct to
+The index table is cheap and correct to
 compute; the measured open question is **whether it picks differently** from
 what we already do — that measurement exists in the source analysis and should
 be re-read before starting.

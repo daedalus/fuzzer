@@ -237,6 +237,13 @@ ARMS: dict[str, list[str]] = {
     "seed-dpp": ["--seed-dpp-scheduler"],
     # Gram eigenvector seed arm (core/schedulers/seed_gram.py): sole seed strategy
     # without --elo, one knob against `baseline`.
+    # Gittins seed arm (core/gittins.py): ranks the --bayesian posteriors by
+    # Gittins index; the posteriors are recorded regardless, so this is one
+    # knob against `baseline`. `-ctl` is baseline again (A/A, Rule 46). Gate
+    # before spending a run: dump (alpha, beta) from a real campaign
+    # (docs/AB_PENDING.md, Gittins row).
+    "seed-gittins": ["--gittins"],
+    "seed-gittins-ctl": [],
     "seed-gram": ["--seed-gram-scheduler"],
     "seed-gram-central": ["--seed-gram-scheduler", "--seed-gram-mode", "central"],
     # FESS feature-grid seed arm (core/schedulers/seed_fess.py): sole picker vs
@@ -462,6 +469,8 @@ ARM_BASELINES: dict[str, str] = {
     "pos-fibonacci": "baseline",
     **{arm: "baseline" for arm in GROWING_TREE_ARMS},
     "seed-dpp": "baseline",
+    "seed-gittins": "baseline",
+    "seed-gittins-ctl": "baseline",
     "seed-gram": "baseline",
     "seed-gram-central": "baseline",
     "seed-fess": "baseline",

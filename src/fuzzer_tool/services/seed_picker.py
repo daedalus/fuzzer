@@ -642,6 +642,8 @@ class SeedPicker:
             available.append("format")
         if getattr(f, "_use_bayesian", False) and f._seed_quality:
             available.append("bayesian")
+        if getattr(f, "_use_gittins", False) and f._seed_quality:
+            available.append("gittins")
         if f.markov_generate and f.markov_trained:
             available.append("markov")
 
@@ -742,6 +744,7 @@ class SeedPicker:
             "bayesian": lambda: (
                 self._pick_bayesian_seed() if f.corpus and f._seed_quality else None
             ),
+            "gittins": lambda: self._pick_gittins_seed() if f.corpus and f._seed_quality else None,
             "markov": lambda: (
                 self._pick_markov_seed() if f.markov_generate and f.markov_trained else None
             ),
@@ -1472,6 +1475,8 @@ class SeedPicker:
             chosen = pick()
             if chosen is not None:
                 return chosen
+        if f.corpus and getattr(f, "_use_gittins", False) and f._seed_quality:
+            return self._pick_gittins_seed()
         if f.corpus and getattr(f, "_use_bayesian", False) and f._seed_quality:
             return self._pick_bayesian_seed()
         if f.corpus and f.seed_meta:
@@ -1692,6 +1697,27 @@ class SeedPicker:
         # is its position in the corpus -- taking the id back and scanning
         # for it hashed the whole corpus a second time on every pick.
         return f.corpus[f._seed_quality.select_index(seed_ids)]
+
+    def _pick_gittins_seed(self) -> bytes:
+        """Pick the seed with the highest Gittins index (``core/gittins.py``).
+
+        Same posteriors as ``_pick_bayesian_seed``; only the policy differs
+        (deterministic index, random tie-break, versus a Thompson draw).
+        The theorem holds for discounted rested arms; seeds are restless, so
+        this is an arm to be measured, not a proof of optimality.
+        """
+        f = self.f
+        if not f.corpus:
+            return self._format_aware_seed()
+        if not f._seed_quality:
+            return f._rng.choice(f.corpus)
+
+        seed_ids = [f._seed_key(s) for s in f.corpus]
+        for sid in seed_ids:
+            if sid not in f._seed_quality._alpha:
+                f._seed_quality.init_seed(sid)
+        gamma = getattr(f, "_gittins_gamma", 0.99)
+        return f.corpus[f._seed_quality.gittins_select_index(seed_ids, gamma)]
 
     def _pick_seed_diverse_seed(self) -> bytes | None:
         """Byte-diversity seed picker -- the seed-arena 'diverse' arm.

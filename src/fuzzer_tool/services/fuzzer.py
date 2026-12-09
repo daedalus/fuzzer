@@ -362,6 +362,7 @@ _SEED_STRATEGY_NAMES = (
     "gram",
     "lottery",
     "fess",
+    "gittins",
 )
 
 
@@ -1711,6 +1712,8 @@ class Fuzzer:
         replicator_mc_stop_multiplier=None,
         shapley=False,
         bayesian=False,
+        gittins=False,
+        gittins_gamma=0.99,
         mi_guided=False,
         renyi_weight=False,
         transfer_entropy=False,
@@ -5108,6 +5111,10 @@ class Fuzzer:
         self._use_shapley = shapley
         self._shapley = ShapleyAttribution(n_samples=100, window_size=500) if shapley else None
         self._use_bayesian = bayesian
+        if not 0.0 < gittins_gamma < 1.0:
+            raise ValueError(f"gittins_gamma must be in (0, 1), got {gittins_gamma!r}")
+        self._use_gittins = gittins
+        self._gittins_gamma = gittins_gamma
         self._use_mi = mi_guided
         self._mi = (
             # Cap tracked positions: max_len auto-grows to 65536 and the MI
@@ -10301,6 +10308,8 @@ class Fuzzer:
             seeds.append("qea")
         if getattr(self, "_use_bayesian", False):
             seeds.append("bayesian")
+        if getattr(self, "_use_gittins", False):
+            seeds.append("gittins")
         if getattr(self, "_use_boltzmann", False):
             seeds.append("boltzmann")
         if getattr(self, "_use_ecofuzz", False):
@@ -11039,6 +11048,8 @@ class Fuzzer:
             groups["Seed selection"].append("qea")
         if getattr(self, "_use_bayesian", False):
             groups["Seed selection"].append("bayesian")
+        if getattr(self, "_use_gittins", False):
+            groups["Seed selection"].append("gittins")
         if getattr(self, "_use_boltzmann", False):
             groups["Seed selection"].append("boltzmann")
         if getattr(self, "_use_ecofuzz", False):

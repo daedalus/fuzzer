@@ -1468,6 +1468,8 @@ def cmd_fuzz(args):
         c2ucb_min_out_rounds=getattr(args, "c2ucb_min_out_rounds", 30.0),
         shapley=getattr(args, "shapley", False),
         bayesian=getattr(args, "bayesian", False),
+        gittins=getattr(args, "gittins", False),
+        gittins_gamma=getattr(args, "gittins_gamma", 0.99),
         mi_guided=getattr(args, "mi_guided", False),
         renyi_weight=getattr(args, "renyi_weight", False),
         transfer_entropy=getattr(args, "transfer_entropy", False),
@@ -3693,6 +3695,12 @@ def cmd_sweep(args):
 # tests/test_regression_hail_mary_gates.py::_EXCLUDED_OPT_IN): the PCA group arm
 # has only a synthetic planted-group check, no paired run on a real target.
 #
+# gittins (--gittins) is excluded as unmeasured (see
+# tests/test_regression_hail_mary_gates.py::_EXCLUDED_OPT_IN): a seed arm that
+# reads the --bayesian posteriors and ranks them by Gittins index instead of a
+# Thompson draw (core/gittins.py). Only synthetic checks so far; the gate is a
+# real-campaign (alpha, beta) dump (docs/handover/handover_bandit_stopping_search_2026-09-02.md §2).
+#
 # trim_new_coverage (--trim-new-coverage) is excluded: an exec cost (up to 512
 # execs per admission, ~98% of an FFmpeg run), not a search strategy.
 #
@@ -4798,6 +4806,20 @@ def _build_parser() -> _Parsers:
         "--bayesian",
         action="store_true",
         help="Enable Bayesian methods: Thompson-sampled seed selection, hierarchical operator priors, Bayesian coverage growth model",
+    )
+    fuzz_parser.add_argument(
+        "--gittins",
+        action="store_true",
+        help="Seed arm: pick the seed with the highest Gittins index of its "
+        "Beta posterior (core/gittins.py); same posteriors as --bayesian, "
+        "deterministic index instead of a Thompson draw. Unmeasured.",
+    )
+    fuzz_parser.add_argument(
+        "--gittins-gamma",
+        type=float,
+        default=0.99,
+        help="Discount for --gittins, in (0, 1); 1/(1-gamma) is the horizon "
+        "in picks (0.99 ~ 100). Default 0.99.",
     )
     fuzz_parser.add_argument(
         "--mi-guided",
