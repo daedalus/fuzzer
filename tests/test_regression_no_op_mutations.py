@@ -456,6 +456,8 @@ def _battery() -> list[bytes]:
         b"\x0b\x77" + bytes(3) + b"\x40" + bytes(122),
         # dca_frame_mutate: one 128-byte DTS core frame (FSIZE 127).
         b"\x7f\xfe\x80\x01\x80\x00\x07\xf0" + bytes(120),
+        # ape_frame_mutate: "MAC " + version 3990 + a descriptor covering every edited field.
+        b"MAC " + (3990).to_bytes(2, "little") + bytes(40),
         # caf_chunk_mutate: caff v1 + 32-byte desc + pakt with a 2-byte table.
         b"caff\x00\x01\x00\x00"
         + b"desc"
