@@ -16,6 +16,7 @@ on the same screen, cheapest first::
     bytes that move one operand byte each ──▶ byte map   (strcmp(rot13(x)))
     run of bytes moving an integer v      ──▶ additive   (sum, checksum)
     window, modular fit failed            ──▶ polynomial (x*x + 3*x mod 2^k)
+                                          ──▶ exponential (c * g^x mod n)
                                           ──▶ GF(2)      (parity, syndrome)
     window <= 2 bytes, GF(2) fit failed   ──▶ GF(2) deg 2 (x & rotl(x) ^ ...)
 """
@@ -26,7 +27,7 @@ from enum import Enum
 import numpy as np
 
 from fuzzer_tool.core import affine_mod as core
-from fuzzer_tool.core import anf, derived_fit, poly_mod
+from fuzzer_tool.core import anf, derived_fit, exp_mod, poly_mod
 from fuzzer_tool.core.i2s_fixpoint import MIN_OPERAND, Pair, Probe
 from fuzzer_tool.core.numtheory import modinv
 
@@ -288,7 +289,7 @@ class AffineMod:
 
         if not self._derived:
             return
-        if self._solve_poly(data, win) or self._solve_gf2(data, win):
+        if self._solve_poly(data, win) or self._solve_exp(data, win) or self._solve_gf2(data, win):
             return
         if win.width <= QUAD_MAX_BYTES:
             self._solve_quad(data, win)
@@ -345,6 +346,33 @@ class AffineMod:
             for n, x in enumerate(sols):
                 cand = _patch(data, win, x, order)
                 # One verifying probe per window, as for the modular family.
+                if n == 0:
+                    self._verify(cand, win.const, win.side)
+                else:
+                    self._queue.append(cand)
+            return True
+
+        return False
+
+    def _solve_exp(self, data: bytes, win: _Window) -> bool:
+        """``c * g^x mod n == t``; True once fitted, solved or not."""
+        target = int.from_bytes(win.const, "little")
+        bits = 8 * len(win.const)
+        orders = (Order.LITTLE,) if win.width == 1 else tuple(Order)
+        for order in orders:
+            x0 = int.from_bytes(data[win.start : win.start + win.width], order.value)
+            model = exp_mod.fit(self._observer(data, win, order), x0, 8 * win.width, bits)
+            if model is None:
+                continue
+
+            # e.g. exp_solved, exp_hard: why a fitted map queued nothing.
+            outcome, sols = exp_mod.solve(model, target, 8 * win.width, near=x0)
+            self._outcomes[f"exp_{outcome.value}"] += 1
+
+            sols = [x for x in sols if x != x0]
+            for n, x in enumerate(sols):
+                cand = _patch(data, win, x, order)
+                # One verifying probe per window, as for the other families.
                 if n == 0:
                     self._verify(cand, win.const, win.side)
                 else:

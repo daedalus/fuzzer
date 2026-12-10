@@ -163,7 +163,7 @@ Off arm needs a tree without the op.
 
 | Feature (switch) | What | St | A/B owed |
 |---|---|---|---|
-| Derived compares (`--derived-cmp`) | Fit compare operand from input bytes (affine / poly / GF(2)-quadratic) | S | fuzzgoat, png, sqlite; cost per admitted seed |
+| Derived compares (`--derived-cmp`) | Fit compare operand from input bytes (affine / poly / exponential / GF(2)-quadratic) | S | fuzzgoat, png, sqlite; cost per admitted seed |
 | Affine mod (`--affine-mod`) | Solve ring-affine compares | S | share of seeds that spend it for nothing |
 | I2S fixpoint (`--i2s-fixpoint`) | Iterate I2S patches to self-consistency | S | fuzzgoat |
 | Encoding coverage | Decoder-layer Redqueen encoders | S | vs previous commit (+29% Redqueen cost) |
