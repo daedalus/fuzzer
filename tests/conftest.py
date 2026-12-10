@@ -65,6 +65,10 @@ _ENV_OWNED = (
     "__AFL_CRASH_SYM_OUT",
     "__AFL_ABORT_CRASH",
     "__FUZZ_RSS_LIMIT_MB",
+    # Fuzzer(rss_limit_mb=N) adds hard_rss_limit_mb=N: later ASAN targets abort.
+    "ASAN_OPTIONS",
+    "MSAN_OPTIONS",
+    "TSAN_OPTIONS",
 )
 
 
@@ -104,6 +108,15 @@ def _heap_taint_isolation():
 
     yield
     libc_mem._heap_tainted = False
+
+
+@pytest.fixture(autouse=True)
+def _rss_limit_isolation():
+    """Drop the spawn RLIMIT_AS cap after every test (``Fuzzer(rss_limit_mb=N)``)."""
+    from fuzzer_tool.adapters import process
+
+    yield
+    process.set_rss_limit(0)
 
 
 @pytest.fixture(scope="session", autouse=True)
