@@ -111,7 +111,7 @@ with the shape that produced it. Output: "seed X: cost ~ n^2.0 when region
 quadfix's soundness rule: a run stopped by the timeout makes the slope
 unknown, not large. Lands behind a flag, measured per Hard Rule 59.
 
-## 4. quadfix as a lint over the fuzzer (optional, after fixing quadfix)
+## 4. quadfix as a lint over the fuzzer (done 2026-12-10, `tools/quadfix_lint.py`)
 
 Running quadfix in CI or pre-commit over `src/` would have caught item 2 and
 the recurring "quadratic, fixed" entries in `docs/TODO.md` (prng learner dedup,

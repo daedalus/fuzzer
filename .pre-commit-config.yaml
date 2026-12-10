@@ -34,3 +34,11 @@ repos:
     exclude: ^examples/
     stages:
       - pre-commit
+  # New hidden linear work in loops (list membership, pop(i), ...). Baseline:
+  # tools/quadfix_baseline.txt. Bump the pin with the CI step in ci.yml.
+  - id: quadfix-lint
+    name: quadfix - new quadratic hot spots
+    entry: python tools/quadfix_lint.py
+    language: python
+    additional_dependencies: ["quadfix @ git+https://github.com/daedalus/quadfix@2b2cefd7c2dfc3c384df2206f8e9a7e570aadeba"]
+    files: ^src/.*\.py$

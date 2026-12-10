@@ -120,6 +120,13 @@ jobs:
       - name: Lint with ruff
         run: ruff check src/ tests/
 
+      # Ratcheted against tools/quadfix_baseline.txt; pin shared with
+      # .pre-commit-config.yaml.
+      - name: Lint with quadfix
+        run: |
+          pip install "quadfix @ git+https://github.com/daedalus/quadfix@2b2cefd7c2dfc3c384df2206f8e9a7e570aadeba"
+          python tools/quadfix_lint.py
+
       # Ratcheted: see the [[tool.mypy.overrides]] block in pyproject.toml.
       # Modules leave the exemption list one at a time; this gate keeps the
       # list from growing.
