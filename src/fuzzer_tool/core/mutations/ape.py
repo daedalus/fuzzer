@@ -13,6 +13,7 @@ the allocation or underflows the table.
 from __future__ import annotations
 
 from enum import IntEnum
+from typing import cast
 
 from fuzzer_tool.core.rand_pool import RandPool
 
@@ -59,30 +60,30 @@ def mutate_ape(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes | N
 
     if op is Op.VERSION:
         # Common versions 3990, 3980, 3800; also edges
-        edges = (0, 1, 3800, 3980, 3990, 0xFFFF)
-        ver = rng.choice(edges)
+        edges: tuple[int, ...] = (0, 1, 3800, 3980, 3990, 0xFFFF)
+        ver = cast("int", rng.choice(edges))
         buf[ver_off : ver_off + 2] = ver.to_bytes(2, "little")
     elif op is Op.COMPRESSION and ver_off + 4 <= len(buf):
         # compression level sits early in the descriptor (version-dependent)
         off = ver_off + 2
         edges = (0, 1000, 2000, 3000, 4000, 5000, 0xFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 2] = val.to_bytes(2, "little")
     elif op is Op.BLOCKS_PER_FRAME and ver_off + 8 <= len(buf):
         off = ver_off + 4
         edges = (0, 1, 73728, 0x7FFFFFFF, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 4] = val.to_bytes(4, "little")
     elif op is Op.SEEK_TABLE_LEN and ver_off + 16 <= len(buf):
         # seek table length — classic OOB when larger than remaining bytes
         off = ver_off + 12
         edges = (0, 1, 4, len(buf), len(buf) + 1, 0x7FFFFFFF, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 4] = val.to_bytes(4, "little")
     elif op is Op.FINAL_FRAME_BLOCKS and ver_off + 20 <= len(buf):
         off = ver_off + 16
         edges = (0, 1, 0x7FFFFFFF, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 4] = val.to_bytes(4, "little")
     elif op is Op.TRUNCATE_HEADER:
         # Cut the descriptor short so later fields are read from payload

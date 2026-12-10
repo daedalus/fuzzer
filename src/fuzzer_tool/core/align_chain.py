@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -32,6 +33,9 @@ from fuzzer_tool.core.local_align import (
     Mode,
     align,
 )
+
+if TYPE_CHECKING:
+    from fuzzer_tool.core.rand_pool import RandPool
 
 # One anchor k-mer packs into a uint64.
 ANCHOR_K = 8
@@ -111,7 +115,7 @@ class Homology:
         a0, b0, n = self.runs[k]
         return b0 + (i - a0) if i <= a0 + n else None
 
-    def pick(self, rng) -> Span | None:
+    def pick(self, rng: RandPool) -> Span | None:
         """A random matched cut ``(i, j)``, uniform over cut points; None if no runs."""
         if not self.runs:
             return None
@@ -180,12 +184,12 @@ def _chain(runs: np.ndarray) -> list[Run]:
         if not ok.any():
             continue
         cand = np.where(ok, best[:i], -1)
-        j = int(cand.argmax())
+        j = int(np.argmax(cand))
         best[i] = ln[i] + cand[j]
         prev[i] = j
 
     out: list[Run] = []
-    k = int(best.argmax())
+    k = int(np.argmax(best))
     while k >= 0:
         out.append((int(sa[k]), int(sb[k]), int(ln[k])))
         k = int(prev[k])

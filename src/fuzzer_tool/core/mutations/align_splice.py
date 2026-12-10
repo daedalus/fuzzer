@@ -22,10 +22,12 @@ Donors are drawn uniformly from the corpus; ``--splice-donor gravity`` lives on
 from __future__ import annotations
 
 from collections import OrderedDict
+from typing import Any, cast
 
-from fuzzer_tool.core.align_chain import Homology, align_global
+from fuzzer_tool.core.align_chain import Homology, Span, align_global
 from fuzzer_tool.core.mutator_interface import MutationContext, MutatorBase
 from fuzzer_tool.core.operator_registry import REGISTRY
+from fuzzer_tool.core.rand_pool import RandPool
 
 # DP table per alignment (~256 x 256): a few ms on a cache miss.
 OP_MAX_CELLS = 1 << 16
@@ -70,7 +72,15 @@ class _AlignMutator(MutatorBase):
     def is_available(self, context: MutationContext, data: bytes) -> bool:
         return len(context.corpus) >= 2 and 0 < len(data) <= _MAX_BYTES
 
-    def mutate(self, data, rng, max_len=0, *, context=None, **ctx):
+    def mutate(
+        self,
+        data: bytes,
+        rng: RandPool,
+        max_len: int = 0,
+        *,
+        context: MutationContext | None = None,
+        **ctx: Any,
+    ) -> bytes | None:
         if context is None or not self.is_available(context, data):
             return None
 
@@ -89,7 +99,7 @@ class _AlignMutator(MutatorBase):
 
         return None
 
-    def _edit(self, data: bytes, donor: bytes, hom: Homology, rng) -> bytes | None:
+    def _edit(self, data: bytes, donor: bytes, hom: Homology, rng: RandPool) -> bytes | None:
         raise NotImplementedError
 
 
@@ -98,7 +108,7 @@ class AlignSpliceMutator(_AlignMutator):
 
     name = "align_splice"
 
-    def _edit(self, data, donor, hom, rng):
+    def _edit(self, data: bytes, donor: bytes, hom: Homology, rng: RandPool) -> bytes | None:
         cut = hom.pick(rng)
         if cut is None:
             return None
@@ -112,12 +122,14 @@ class AlignXplantMutator(_AlignMutator):
 
     name = "align_xplant"
 
-    def _edit(self, data, donor, hom, rng):
+    def _edit(self, data: bytes, donor: bytes, hom: Homology, rng: RandPool) -> bytes | None:
         first = hom.pick(rng)
         if first is None:
             return None
 
-        (i1, j1), (i2, j2) = sorted((first, hom.pick(rng)))
+        # Non-empty runs: the second pick is never None.
+        second = cast("Span", hom.pick(rng))
+        (i1, j1), (i2, j2) = sorted((first, second))
         return data[:i1] + donor[j1:j2] + data[i2:]
 
 
