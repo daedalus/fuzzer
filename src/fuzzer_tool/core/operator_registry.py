@@ -43,12 +43,9 @@ from fuzzer_tool.core.mutations.hevc_tiles import sniff_hevc_tiles as _sniff_hev
 from fuzzer_tool.core.mutations.id3 import id3v2_len
 from fuzzer_tool.core.mutations.inet_forms import has_quad as _inet_has_quad
 from fuzzer_tool.core.mutations.ivf import sniff_ivf as _sniff_ivf
-from fuzzer_tool.core.mutations.opus import sniff_opus as _sniff_opus
-from fuzzer_tool.core.mutations.vorbis import sniff_vorbis as _sniff_vorbis
-from fuzzer_tool.core.mutations.vpx import sniff_vpx as _sniff_vpx
-from fuzzer_tool.core.mutations.wavpack import sniff_wavpack as _sniff_wavpack
 from fuzzer_tool.core.mutations.mkv_codec_cfg import sniff_mkv_codec_cfg as _sniff_mkv_codec_cfg
 from fuzzer_tool.core.mutations.ntfs import sniff_ntfs as _sniff_ntfs
+from fuzzer_tool.core.mutations.opus import sniff_opus as _sniff_opus
 from fuzzer_tool.core.mutations.per import parse_per
 from fuzzer_tool.core.mutations.riff_fields import sniff_avi as _sniff_avi
 from fuzzer_tool.core.mutations.riff_fields import sniff_wav as _sniff_wav
@@ -57,6 +54,9 @@ from fuzzer_tool.core.mutations.seq_mutate import split_msgs as _split_msgs
 from fuzzer_tool.core.mutations.tcpip import sniff_tcpip as _sniff_tcpip
 from fuzzer_tool.core.mutations.tlul import sniff_tlul as _sniff_tlul
 from fuzzer_tool.core.mutations.vobsub_idx import sniff_vobsub_idx as _sniff_vobsub_idx
+from fuzzer_tool.core.mutations.vorbis import sniff_vorbis as _sniff_vorbis
+from fuzzer_tool.core.mutations.vpx import sniff_vpx as _sniff_vpx
+from fuzzer_tool.core.mutations.wavpack import sniff_wavpack as _sniff_wavpack
 from fuzzer_tool.core.mutations.zfs import sniff_zfs as _sniff_zfs
 from fuzzer_tool.core.mutator_interface import Availability, MutationContext
 from fuzzer_tool.core.tree_mutator import has_bracket_delimiter as _tree_mutator_has_delims

@@ -1950,3 +1950,20 @@ class TestPltMap:
             ]
         )
         assert plt_map(elf) == {}
+
+
+def test_regression_div_scan_accepts_deque_window():
+    """The DIV scan window is a deque: slicing it raised TypeError, and
+    extract_div_constants' broad except turned that into "no divisors"."""
+    from collections import deque
+
+    from fuzzer_tool.core.elf import _INS_DIV, _DisasmInsn, _mod_cmp_link
+
+    div = _DisasmInsn(address=0x10, insn_id=_INS_DIV)
+    cmp_ = _DisasmInsn(address=0x20)
+    window = deque([(div, set()), (cmp_, set())])
+    div_map: dict[int, int] = {}
+
+    _mod_cmp_link(cmp_, window, {0x10: 7}, div_map, set())
+
+    assert div_map == {0x20: 7}

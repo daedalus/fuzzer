@@ -92,7 +92,6 @@ class _Shm:
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="dist_followups_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

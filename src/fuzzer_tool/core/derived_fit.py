@@ -191,8 +191,8 @@ def invert_bytes(
     every unsolved position. None when a position runs out of guesses or
     the budget is spent.
     """
-    todo = {j: _guesses(xs[i], current[j], target[j]) for j, i in links.items()}
-    todo = {j: deque(g) for j, g in todo.items()}
+    guesses = {j: _guesses(xs[i], current[j], target[j]) for j, i in links.items()}
+    todo = {j: deque(g) for j, g in guesses.items()}
     solved: dict[int, int] = {}
     tried = 0
 

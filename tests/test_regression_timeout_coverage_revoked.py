@@ -27,7 +27,6 @@ def fuzzer():
     shm = ShmCoverage(size=4096)
     with tempfile.TemporaryDirectory(prefix="timeout_cov_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

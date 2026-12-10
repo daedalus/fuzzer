@@ -6,12 +6,19 @@ on:
   pull_request:
     branches: [master]
 
+# A newer push to the same branch supersedes the running checks.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      # One version's failure must not cancel the others' results.
+      fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +27,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       # clang builds the cmplog/tracecmp shims and the instrumented fuzz
       # targets; z3 backs the SMT path-constraint solver. Neither is pulled
@@ -48,6 +57,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      # vendor_tla.sh skips the download when the jar is already there.
+      - name: Cache TLC
+        uses: actions/cache@v4
+        with:
+          path: ~/fuzzing/vendoring/tla/tla2tools.jar
+          key: tla2tools-${{ hashFiles('tools/vendor_tla.sh') }}
 
       - name: Vendor TLC
         run: tools/vendor_tla.sh
@@ -110,5 +126,11 @@ jobs:
       - name: Type check with mypy
         run: mypy src/
 
+      # Coverage once: it slows every test, and four identical reports add nothing.
       - name: Run tests
-        run: pytest --cov=fuzzer_tool --cov-report=term-missing
+        run: |
+          if [ "${{ matrix.python-version }}" = "3.12" ]; then
+            pytest --cov=fuzzer_tool --cov-report=term-missing
+          else
+            pytest
+          fi

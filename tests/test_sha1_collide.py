@@ -176,7 +176,7 @@ class TestWiring:
 def _fuzzer(tmp_path, **kw):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         return Fuzzer(
             target="/bin/true",
             corpus_dir=str(tmp_path / "corpus"),

@@ -18,6 +18,7 @@ on the raw packet itself (Ogg page CRC is handled by ogg_chunk_mutate).
 from __future__ import annotations
 
 from enum import IntEnum
+from typing import cast
 
 from fuzzer_tool.core.rand_pool import RandPool
 
@@ -48,11 +49,9 @@ def _find_packet(data: bytes) -> int | None:
 
 def sniff_opus(data: bytes) -> bool:
     """Cheap gate: non-empty buffer whose first byte looks like a TOC."""
-    if len(data) < 1:
-        return False
     # Any byte is a legal TOC; require at least one more byte for code 2/3
     # so we have something to mutate. Accept pure single-frame packets too.
-    return True
+    return len(data) >= 1
 
 
 def mutate_opus(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes | None:
@@ -74,18 +73,18 @@ def mutate_opus(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes | 
     elif op is Op.TOC_STEREO:
         buf[0] ^= 1 << 2
     elif op is Op.TOC_CODE:
-        new_code = rng.choice([0, 1, 2, 3])
+        new_code = cast("int", rng.choice([0, 1, 2, 3]))
         buf[0] = (toc & ~_TOC_CODE_MASK) | new_code
     elif op is Op.FRAME_COUNT and code == 3 and len(buf) >= 2:
         # M = 0..48 (or 0xC0|M for padding, 0x80|M for VBR)
-        edges = (0, 1, 2, 47, 48, 49, 63, 0x80, 0xC0, 0xFF)
-        buf[1] = rng.choice(edges)
+        edges: tuple[int, ...] = (0, 1, 2, 47, 48, 49, 63, 0x80, 0xC0, 0xFF)
+        buf[1] = cast("int", rng.choice(edges))
     elif op is Op.LENGTH_BYTE and code in (2, 3) and len(buf) >= 3:
         # First length byte after TOC(+count)
         idx = 2 if code == 3 else 1
         if idx < len(buf):
             edges = (0, 1, 251, 252, 253, 254, 255)
-            buf[idx] = rng.choice(edges)
+            buf[idx] = cast("int", rng.choice(edges))
     else:
         # Payload bit flip
         if len(buf) > 1:

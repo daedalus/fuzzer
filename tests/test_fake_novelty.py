@@ -68,7 +68,6 @@ def test_picker_noop_without_counter() -> None:
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="fake_novelty_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

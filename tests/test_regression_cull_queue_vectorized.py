@@ -18,7 +18,6 @@ EDGE_SPACE = 400
 def _make_fuzzer() -> Fuzzer:
     tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         return Fuzzer(

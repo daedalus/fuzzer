@@ -119,7 +119,6 @@ def test_picker_table_off():
 def fuzzer():
     tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         f = Fuzzer(

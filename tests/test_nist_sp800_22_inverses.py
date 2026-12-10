@@ -290,7 +290,6 @@ class TestRegistryWiring:
         os.makedirs(f"{tmp}/corpus", exist_ok=True)
         with (
             patch.object(Fuzzer, "_setup_forkserver", lambda self: None),
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

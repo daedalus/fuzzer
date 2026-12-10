@@ -17,6 +17,7 @@ blocksize bits, codebook counts, floor/residue/mapping counts.
 from __future__ import annotations
 
 from enum import IntEnum
+from typing import cast
 
 from fuzzer_tool.core.rand_pool import RandPool
 
@@ -85,23 +86,23 @@ def mutate_vorbis(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes 
 
     if op is Op.CHANNELS and ptype == 1 and id_body + 5 <= len(buf):
         # channels is a single byte
-        edges = (0, 1, 2, 8, 255)
-        buf[id_body + 4] = rng.choice(edges)
+        edges: tuple[int, ...] = (0, 1, 2, 8, 255)
+        buf[id_body + 4] = cast("int", rng.choice(edges))
     elif op is Op.SAMPLE_RATE and ptype == 1 and id_body + 9 <= len(buf):
         off = id_body + 5
         edges = (0, 1, 8000, 44100, 48000, 0x7FFFFFFF, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 4] = val.to_bytes(4, "little")
     elif op is Op.BITRATE and ptype == 1 and id_body + 21 <= len(buf):
         # bitrate_nom
         off = id_body + 13
         edges = (0, 1, 128000, 0x7FFFFFFF, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 4] = val.to_bytes(4, "little")
     elif op is Op.BLOCKSIZE and ptype == 1 and id_body + 22 <= len(buf):
         # blocksize byte: high 4 = bs0, low 4 = bs1 (legal 6..13)
         edges = (0x00, 0x66, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xFF)
-        buf[id_body + 21] = rng.choice(edges)
+        buf[id_body + 21] = cast("int", rng.choice(edges))
     elif op in (Op.CODEBOOK_COUNT, Op.FLOOR_COUNT, Op.RESIDUE_COUNT, Op.MAPPING_COUNT):
         # These live in the setup header; counts are small integers after
         # the codebook section. We simply flip a byte in the early setup

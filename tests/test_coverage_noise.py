@@ -116,7 +116,6 @@ class _Shm:
 
 def _fuzzer(tmp_path) -> Fuzzer:
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         return Fuzzer(

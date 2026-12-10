@@ -165,7 +165,6 @@ def fuzzer():
 
     with tempfile.TemporaryDirectory(prefix="advisors_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -185,7 +184,6 @@ def test_fuzzer_builds_stage_only_when_asked(fuzzer):
     assert isinstance(fuzzer._advisors, AdvisorStage)
     with tempfile.TemporaryDirectory(prefix="advisors_off_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             off = Fuzzer(

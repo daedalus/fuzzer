@@ -387,7 +387,7 @@ def test_cli_estimator_flag_is_restricted_to_choices():
 def fuzzer(tmp_path):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         f = Fuzzer(
             target="/bin/true",
             corpus_dir=str(tmp_path / "corpus"),

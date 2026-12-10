@@ -14,6 +14,7 @@ A child's window must be shifted by that reward, else cutoffs are unsound:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from enum import Enum
 
 _TAINT_WEIGHT = 2.0
@@ -80,16 +81,25 @@ def wall_search(
     # Decided once, not per node.
     if order is Order.REWARD:
 
-        def moves(rem):
+        def moves(rem: tuple[int, ...]) -> Sequence[int]:
             return sorted(rem, key=lambda i: -reward[i])
     else:
 
-        def moves(rem):
+        def moves(rem: tuple[int, ...]) -> Sequence[int]:
             return rem
 
     pvs = prune is Prune.PVS
 
-    def probe(sub, d, lo, hi, r, is_max, alpha, beta):
+    def probe(
+        sub: tuple[int, ...],
+        d: int,
+        lo: float,
+        hi: float,
+        r: float,
+        is_max: bool,
+        alpha: float,
+        beta: float,
+    ) -> tuple[float, tuple[int, ...]]:
         """Null-window search; re-search in full only if it beats the bound."""
         nlo, nhi = (lo, lo + _GRID) if is_max else (hi - _GRID, hi)
         val, seq = rec(sub, d - 1, nlo, nhi, not is_max)
@@ -100,7 +110,9 @@ def wall_search(
 
         return val, seq
 
-    def rec(rem, d, alpha, beta, is_max):
+    def rec(
+        rem: tuple[int, ...], d: int, alpha: float, beta: float, is_max: bool
+    ) -> tuple[float, tuple[int, ...]]:
         nonlocal nodes
         nodes += 1
         if d == 0 or not rem:

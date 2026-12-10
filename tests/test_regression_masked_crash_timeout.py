@@ -297,7 +297,6 @@ def fuzzer(tmp_path):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         yield Fuzzer(

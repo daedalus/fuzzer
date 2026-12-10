@@ -40,7 +40,7 @@ and isn't in scope here.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from fuzzer_tool.core.gf2_common import (
     bitmask_from_indices,
@@ -86,7 +86,7 @@ def apply_edit_subset(base: bytes, script: list[EditOp], active: set[int]) -> by
     return bytes(out)
 
 
-def _quadfix_filter_notin(xs, ys):
+def _quadfix_filter_notin(xs: Iterable[int], ys: Iterable[int]) -> list[int]:
     if not isinstance(xs, (list, tuple)):
         xs = list(xs)  # one-shot iterators: the fallback rereads them
     if not isinstance(ys, (list, tuple)):

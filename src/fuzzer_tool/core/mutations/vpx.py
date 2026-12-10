@@ -15,6 +15,7 @@ to fire via the ivf module; this module focuses on the codec payload.
 from __future__ import annotations
 
 from enum import IntEnum
+from typing import cast
 
 from fuzzer_tool.core.mutations.ivf import parse_ivf, sniff_ivf
 from fuzzer_tool.core.rand_pool import RandPool
@@ -29,8 +30,8 @@ class Op(IntEnum):
     SHOW = 2
     PARTITION_SIZE = 3
     WIDTH_HEIGHT = 4
-    PROFILE = 5          # VP9
-    SHOW_EXISTING = 6    # VP9
+    PROFILE = 5  # VP9
+    SHOW_EXISTING = 6  # VP9
     PAYLOAD = 7
 
 
@@ -45,9 +46,7 @@ def sniff_vpx(data: bytes) -> bool:
         if fourcc in (b"VP80", b"VP90"):
             return True
     # Bare VP8 keyframe
-    if data.find(VP8_START_CODE, 0, SCAN_LIMIT) >= 0:
-        return True
-    return False
+    return data.find(VP8_START_CODE, 0, SCAN_LIMIT) >= 0
 
 
 def _payload_start(data: bytes) -> tuple[int, bytes] | None:
@@ -99,7 +98,7 @@ def mutate_vpx(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes | N
         buf[start] ^= 0x10  # show_frame bit
     elif op is Op.PARTITION_SIZE and not is_vp9:
         # 19-bit first partition size spans bytes 0-2
-        size = rng.choice([0, 1, 0x7FFFF, 0xFFFFF])
+        size = cast("int", rng.choice([0, 1, 0x7FFFF, 0xFFFFF]))
         b0 = buf[start] & 0x1F  # keep low 5 bits
         buf[start] = b0 | ((size & 7) << 5)
         buf[start + 1] = (size >> 3) & 0xFF
@@ -109,8 +108,8 @@ def mutate_vpx(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes | N
         # We just overwrite the two 16-bit LE values after the 3-byte start code.
         off = start + 3 + 3  # tag + start code
         if off + 4 <= len(buf):
-            w = rng.choice([0, 1, 2, 16383, 16384, 0x3FFF])
-            h = rng.choice([0, 1, 2, 16383, 16384, 0x3FFF])
+            w = cast("int", rng.choice([0, 1, 2, 16383, 16384, 0x3FFF]))
+            h = cast("int", rng.choice([0, 1, 2, 16383, 16384, 0x3FFF]))
             buf[off : off + 2] = w.to_bytes(2, "little")
             buf[off + 2 : off + 4] = h.to_bytes(2, "little")
     elif op is Op.PROFILE and is_vp9:

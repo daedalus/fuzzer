@@ -28,7 +28,6 @@ def _cns(site: tuple[str, int], fired: int, asserted: int) -> str:
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="collect_site_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

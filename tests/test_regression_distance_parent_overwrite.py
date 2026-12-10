@@ -40,7 +40,6 @@ class _Dist:
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="dist_parent_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

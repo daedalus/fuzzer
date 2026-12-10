@@ -240,7 +240,7 @@ def _fuzzer(**kw):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
     tmp = tempfile.mkdtemp(prefix="confirm_")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         return Fuzzer(
             target="/bin/true",
             corpus_dir=f"{tmp}/c",

@@ -1319,7 +1319,6 @@ class TestBayesianEloTrackerLiveDispatch:
 
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -1344,7 +1343,6 @@ class TestBayesianEloTrackerLiveDispatch:
 
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -1383,7 +1381,6 @@ class TestEloDecayInitIndependentOfChi2:
 
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             return Fuzzer(
@@ -1461,7 +1458,6 @@ class TestResumeWithSensitivityJson:
         corpus_dir = kwargs.pop("corpus_dir", f"{tmpdir}/corpus")
         crashes_dir = kwargs.pop("crashes_dir", f"{tmpdir}/crashes")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             return Fuzzer(
@@ -1495,7 +1491,6 @@ class TestSmtRequiresCmplog:
 
         with tempfile.TemporaryDirectory() as tmpdir:
             with (
-                patch("os.path.isfile", return_value=True),
                 patch("os.access", return_value=True),
             ):
                 f = Fuzzer(

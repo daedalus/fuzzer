@@ -20,7 +20,6 @@ _CLEAN = (0, "")
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="fuzz_round_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

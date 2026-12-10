@@ -187,7 +187,6 @@ class TestBoringRoundNotes:
     def test_boring_round_feeds_the_ring(self):
         with (
             tempfile.TemporaryDirectory(prefix="mutant_dedup_") as tmp,
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -206,7 +205,6 @@ class TestBoringRoundNotes:
     def test_ring_disabled_by_default(self):
         with (
             tempfile.TemporaryDirectory(prefix="mutant_dedup_") as tmp,
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

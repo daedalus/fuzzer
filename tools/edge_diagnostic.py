@@ -94,8 +94,6 @@ import numpy as np
 SRCDIR = str(Path(__file__).resolve().parent.parent / "src")
 sys.path.insert(0, SRCDIR)
 
-logging.disable(logging.INFO)
-
 from fuzzer_tool.adapters import shm as shmmod  # noqa: E402
 from fuzzer_tool.adapters.process import disable_aslr  # noqa: E402
 from fuzzer_tool.adapters.shm import ShmCoverage  # noqa: E402
@@ -3146,6 +3144,9 @@ def _preflight(mode, args):
 
 
 def main():
+    # Quiet library INFO for the CLI only: at import it silenced importers too.
+    logging.disable(logging.INFO)
+
     if len(sys.argv) > 1 and sys.argv[1] in ("matrix", "phantom"):
         if sys.argv[1] == "matrix":
             return _matrix_main(sys.argv[2:])

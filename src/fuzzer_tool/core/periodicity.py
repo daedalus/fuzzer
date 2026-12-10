@@ -64,6 +64,12 @@ DEFAULT_MAX_WINDOW = 16 * DEFAULT_MAX_LAG
 # record strides (a plain fixed threshold like 0.10 lets 1-in-10 lags through
 # on a 256-byte buffer).
 SIGMA_CUTOFF = 4.0
+# The fundamental must reach this fraction of the strongest scanned lag. A
+# shared record template's own short-lag correlation repeats in every record
+# and clears the white-noise floors above (0.17 at lag 5 vs 0.71 at L=16).
+# 0.6, not higher: weak strides peak unevenly across multiples (0.24 at L=8
+# vs 0.33 at 24). Synthetic sweep, 2250 buffers: 823 -> 1808 correct.
+FUNDAMENTAL_DOMINANCE = 0.6
 
 # Thresholds for the harmonic-binned periodicity classifier.
 HARMONIC_PERIODIC_THRESH: float = 0.30
@@ -149,8 +155,15 @@ def estimate_record_size(
     # multiple-comparisons-aware sigma bound (white-noise ac[k] ~ N(0, 1/w)).
     threshold = max(min_rel_peak, SIGMA_CUTOFF / math.sqrt(w))
     floor = peak_to_median * float(np.median(scanned))
+    dominant = None
     for k in range(1, limit + 1):
-        if ac[k] > ac[k - 1] and ac[k] >= ac[k + 1] and ac[k] >= threshold and ac[k] >= floor:
+        if not (ac[k] > ac[k - 1] and ac[k] >= ac[k + 1] and ac[k] >= threshold and ac[k] >= floor):
+            continue
+
+        # Template gate, computed only once a candidate exists (noise has none).
+        if dominant is None:
+            dominant = FUNDAMENTAL_DOMINANCE * float(scanned.max())
+        if ac[k] >= dominant:
             return k
     return None
 

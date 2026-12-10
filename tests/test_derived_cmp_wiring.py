@@ -208,7 +208,6 @@ def test_regression_noise_pairs_do_not_crowd_out_the_gate():
 def _fuzzer(**kw):
     with (
         tempfile.TemporaryDirectory(prefix="derived_cmp_") as tmp,
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         return Fuzzer(

@@ -20,6 +20,7 @@ decoder does not expect.
 from __future__ import annotations
 
 from enum import IntEnum
+from typing import cast
 
 from fuzzer_tool.core.rand_pool import RandPool
 
@@ -63,19 +64,19 @@ def mutate_wavpack(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes
     base = start + 4  # after magic
 
     if op is Op.CKSIZE and base + 4 <= len(buf):
-        edges = (0, 1, 24, 32, len(buf) - start - 4, 0x7FFFFFFF, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        edges: tuple[int, ...] = (0, 1, 24, 32, len(buf) - start - 4, 0x7FFFFFFF, 0xFFFFFFFF)
+        val = cast("int", rng.choice(edges))
         buf[base : base + 4] = val.to_bytes(4, "little")
     elif op is Op.VERSION and base + 6 <= len(buf):
         # version is u16 little at offset +4 after ckSize
         off = base + 4
         edges = (0, 0x402, 0x403, 0x410, 0xFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 2] = val.to_bytes(2, "little")
     elif op is Op.BLOCK_SAMPLES and base + 20 <= len(buf):
         off = base + 16  # after total_samples + block_index
         edges = (0, 1, 0x7FFFFFFF, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 4] = val.to_bytes(4, "little")
     elif op is Op.FLAGS and base + 24 <= len(buf):
         off = base + 20
@@ -87,13 +88,12 @@ def mutate_wavpack(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes
     elif op is Op.CRC and base + 28 <= len(buf):
         off = base + 24
         edges = (0, 1, 0xFFFFFFFF)
-        val = rng.choice(edges)
+        val = cast("int", rng.choice(edges))
         buf[off : off + 4] = val.to_bytes(4, "little")
     elif op is Op.META_ID and base + FIXED_HDR + 1 <= len(buf):
         # First metadata id byte
         off = base + FIXED_HDR
         # id is low 5 bits; high bits are odd-size / large
-        id_byte = buf[off]
         new_id = rng.randint(0, 0x1F)
         # Preserve or randomise the large/odd flags
         flags = rng.randint(0, 3) << 5
@@ -102,7 +102,7 @@ def mutate_wavpack(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes
         off = base + FIXED_HDR + 1
         # size byte (or 24-bit when large bit set)
         edges = (0, 1, 0x7F, 0xFF)
-        buf[off] = rng.choice(edges)
+        buf[off] = cast("int", rng.choice(edges))
     else:
         # Payload / residual bit flip inside the fixed header or early meta
         region_end = min(base + FIXED_HDR + 16, len(buf))
