@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -3067,6 +3068,201 @@ def cmd_probe_size(args):
         print(f"[*] no failure up to {args.max_repeat} repeats")
         return 1
     print(f"[+] threshold: {res.threshold} repeats ({res.threshold * len(seed)} bytes)")
+    return 0
+
+
+# Cost metrics, best first: instruction count is exact per run; task_clock
+# (CPU time) needs no PMU; wall time needs nothing.
+TRIAGE_METRICS = ("instructions", "task_clock", "wall")
+
+
+def _parse_region(text: str) -> tuple[int, int]:
+    """``A:B`` -> (A, B), the half-open byte span grown by ``--region``."""
+    a, sep, b = text.partition(":")
+    try:
+        if not sep:
+            raise ValueError
+        start, end = int(a, 0), int(b, 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected START:END, got {text!r}") from None
+    if not 0 <= start < end:
+        raise argparse.ArgumentTypeError(f"need 0 <= START < END, got {text!r}")
+    return start, end
+
+
+def _triage_runner(args):
+    """``(cost_of, metric, stop)``: data -> cost, None when the run timed out or failed.
+
+    A spawned target is measured with perf counters on the child (the
+    ``--metric`` one, or with ``auto`` the first that counts on a probe run
+    of *probe*); an in-process .so only by wall time, since its counters
+    would include the loader.
+    """
+    from fuzzer_tool.adapters.process import run_target_file, run_target_stdin
+
+    if _is_shared_object(args.target):
+        if args.metric not in ("auto", "wall"):
+            raise ValueError(f"--metric {args.metric}: a .so target runs in-process; use wall")
+        run, stop = _so_exec(args.target, args.timeout)
+
+        def cost_so(data: bytes) -> float | None:
+            t = time.perf_counter()
+            rc, err = run(data)
+            wall = time.perf_counter() - t
+            return None if _probe_failed(rc, err) else wall
+
+        return cost_so, "wall", stop
+
+    perf = None
+    if args.metric in ("auto", "instructions", "task_clock"):
+        from fuzzer_tool.adapters.perf_event import PerfCounters
+
+        names = ["instructions", "task_clock"] if args.metric == "auto" else [args.metric]
+        perf = PerfCounters(names)
+        if not perf.available:
+            if args.metric != "auto":
+                raise ValueError(f"--metric {args.metric}: perf_event_open is not available")
+            perf = None
+
+    env = os.environ.copy()
+    tmp_dir = Path(tempfile.mkdtemp(prefix="triage_")) if args.file_mode else None
+
+    def run_once(data: bytes) -> tuple[float | None, dict[str, int]]:
+        t = time.perf_counter()
+        if tmp_dir is not None:
+            rc, err, _pid = run_target_file(
+                target=args.target,
+                data=data,
+                timeout=args.timeout,
+                tmp_dir=str(tmp_dir),
+                target_args=args.target_args or [],
+                env=env,
+                perf_counters=perf,
+            )
+        else:
+            rc, err, _pid = run_target_stdin(
+                target=args.target, data=data, timeout=args.timeout, env=env, perf_counters=perf
+            )
+        wall = time.perf_counter() - t
+        counts = perf.read_and_reset() if perf is not None else {}
+        if _probe_failed(rc, err):
+            return None, counts
+        return wall, counts
+
+    def stop() -> None:
+        if perf is not None:
+            perf.close()
+        if tmp_dir is not None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    metric = args.metric
+    if metric == "auto":
+        _wall, counts = run_once(args.probe)
+        metric = next((m for m in TRIAGE_METRICS[:2] if counts.get(m, 0) > 0), "wall")
+
+    def cost_of(data: bytes) -> float | None:
+        wall, counts = run_once(data)
+        if wall is None:
+            return None
+        return wall if metric == "wall" else float(counts.get(metric, 0))
+
+    return cost_of, metric, stop
+
+
+def cmd_triage(args):
+    """Classify how a seed's execution cost grows with its size.
+
+    Grows each seed along each shape (``core/growth_fit.py``), measures the
+    cost at doubling sizes and prints the log-log slope: ~1 linear, ~2
+    quadratic. A size that times out or fails makes that shape unknown.
+    """
+    import json
+
+    from fuzzer_tool.core.growth_fit import grower, measure_growth
+
+    _validate_target(args.target)
+    if args.points < 2 or args.repeat < 1 or args.budget <= 0 or args.max_bytes < 1:
+        print(
+            "[-] need --points >= 2, --repeat >= 1, --budget > 0, --max-bytes >= 1",
+            file=sys.stderr,
+        )
+        return 1
+    shapes = list(dict.fromkeys(args.shape or ["whole", "run"]))
+    if args.region is not None and "region" not in shapes:
+        shapes.append("region")
+    if "region" in shapes and args.region is None:
+        print("[-] --shape region needs --region START:END", file=sys.stderr)
+        return 1
+
+    paths = [Path(p) for p in args.seeds]
+    if not all(_replay_path_ok(p) for p in paths):
+        return 1
+
+    def scan_failed(err: OSError) -> None:
+        print(f"[!] Cannot list {_printable(str(err))}", file=sys.stderr)
+
+    inputs = [q for p in paths for q in (_replay_inputs(p, scan_failed) if p.is_dir() else (p,))]
+    seeds = []
+    for path in inputs:
+        try:
+            seeds.append((path, path.read_bytes()))
+        except OSError as e:
+            print(f"[!] Cannot read {_printable(str(path))}: {e}", file=sys.stderr)
+    seeds = [(p, d) for p, d in seeds if d]
+    if not seeds:
+        print("[-] No non-empty seeds to triage", file=sys.stderr)
+        return 1
+
+    args.probe = seeds[0][1]
+    try:
+        cost_of, metric, stop = _triage_runner(args)
+    except (ValueError, AttributeError, OSError) as e:
+        print(f"[-] {e}", file=sys.stderr)
+        return 1
+
+    report = []
+    try:
+        for path, seed in seeds:
+            shown = _printable(str(path))
+            if not args.json:
+                print(f"[*] {shown} ({len(seed)} B), cost = {metric}")
+            for shape in shapes:
+                g = grower(seed, shape, args.region)
+                if g is None:
+                    if not args.json:
+                        print(f"    {shape:6} nothing to grow")
+                    continue
+                fit = measure_growth(
+                    cost_of,
+                    g,
+                    points=args.points,
+                    repeat=args.repeat,
+                    budget_s=args.budget,
+                    max_bytes=args.max_bytes,
+                )
+                report.append(
+                    {
+                        "seed": str(path),
+                        "metric": metric,
+                        "shape": fit.shape,
+                        "span": [g.start, g.end],
+                        "status": fit.status,
+                        "slope": fit.slope,
+                        "reason": fit.reason,
+                        "sizes": list(fit.sizes),
+                        "costs": list(fit.costs),
+                        "fixed_cost": fit.fixed,
+                        "local_slopes": list(fit.local_slopes),
+                        "execs": fit.execs,
+                    }
+                )
+                if not args.json:
+                    print(f"    {shape:6} {fit.summary()}")
+    finally:
+        stop()
+
+    if args.json:
+        print(json.dumps(report, indent=2))
     return 0
 
 
@@ -9574,6 +9770,74 @@ def _build_parser() -> _Parsers:
         help="Target arguments ({file} placeholder)",
     )
     probe_parser.set_defaults(func=cmd_probe_size)
+
+    # --- triage ---
+    triage_parser = subparsers.add_parser(
+        "triage",
+        help="Classify how a slow seed's cost grows with size (log-log slope: ~1 linear, ~2 quadratic)",
+    )
+    triage_parser.add_argument("target", help="Path to target binary or .so")
+    triage_parser.add_argument(
+        "seeds", nargs="+", help="Seed files or dirs (a dir triages every input below it)"
+    )
+    triage_parser.add_argument(
+        "--shape",
+        action="append",
+        choices=["whole", "run", "region"],
+        help="How to grow the seed; repeatable (default: whole and run). "
+        "whole = repeat the input, run = extend its longest run of one byte, "
+        "region = repeat --region",
+    )
+    triage_parser.add_argument(
+        "--region",
+        type=_parse_region,
+        default=None,
+        metavar="START:END",
+        help="Byte span [START, END) to repeat (adds the region shape)",
+    )
+    triage_parser.add_argument(
+        "--metric",
+        choices=["auto", *TRIAGE_METRICS],
+        default="auto",
+        help="Cost per run: instructions (needs a PMU), task_clock (CPU time), wall; "
+        "auto picks the first that counts (default: auto)",
+    )
+    triage_parser.add_argument(
+        "--points", type=int, default=4, help="Usable sizes to fit per shape (default: 4)"
+    )
+    triage_parser.add_argument(
+        "--repeat", type=int, default=3, help="Runs per size, min taken (default: 3)"
+    )
+    triage_parser.add_argument(
+        "--budget",
+        type=float,
+        default=60.0,
+        help="Seconds per seed and shape; the ladder stops before crossing it (default: 60)",
+    )
+    triage_parser.add_argument(
+        "--max-bytes",
+        type=int,
+        default=16 << 20,
+        help="Largest grown input in bytes (default: 16 MiB)",
+    )
+    triage_parser.add_argument(
+        "-t",
+        "--timeout",
+        type=float,
+        default=1,
+        help="Per-run timeout in seconds; a timed-out size makes the shape unknown (default: 1)",
+    )
+    triage_parser.add_argument(
+        "-F", "--file-mode", action="store_true", help="Write input to temp file instead of stdin"
+    )
+    triage_parser.add_argument(
+        "-A",
+        "--target-args",
+        nargs=argparse.REMAINDER,
+        help="Target arguments ({file} placeholder)",
+    )
+    triage_parser.add_argument("--json", action="store_true", help="Print the report as JSON")
+    triage_parser.set_defaults(func=cmd_triage)
 
     # --- verify ---
     verify_parser = subparsers.add_parser(

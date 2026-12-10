@@ -581,6 +581,7 @@ Handover: `docs/handover/handover_codec_mutator_gaps_2026-11-19.md`.
 - [ ] **token_tile** op — open: A/B; first 4096 bytes only; > 16384 matches tiles a prefix; no checksum/length repair; scanner cache misses with > 128 tokens.
 - [ ] **2-SAT path negation** — open: in-run A/B (needs z3 to build `_path_solver`, though 2-SAT does not); two wide clauses still go to z3; no bitflip→edge producer feeds `solve_2sat` yet.
 - [ ] **tlv_reshape** op (Prüfer) — open: A/B; internal node values dropped; offset 0 only; depth > `MAX_TLV_DEPTH` not re-parsed.
+- [ ] **triage** (growth slope) — open: offline CLI only, nothing in-run feeds it slow or timed-out seeds; no "hottest region" shape (needs per-byte coverage or cost attribution: use `--region`); edge hit-count total not offered as a metric; the default 60 s budget is per seed and shape.
 - [ ] **probe-size** (egg drop) — open: CLI only, not feeding timeout/`--max-size`/hang thresholds; grows by repetition only; flaky targets give wrong thresholds (bounds hold).
 - [ ] **State store drops ndarray sections** — protocol-5 pickle reduces ndarrays to `numpy._core.numeric._frombuffer`, refused by `_SafeUnpickler`; `save()` silently drops the section. New sections store bytes; audit existing components.
 - [ ] **Cmplog FIFO leak in tests** — ~136 `fuzz_cmplog_*.fifo` left in `~/.cache/fuzzer_cmplog` by existing `Fuzzer()` tests (new tests leak 0). Find and fix (Hard Rule 21).
