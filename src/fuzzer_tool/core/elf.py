@@ -18,6 +18,7 @@ import re
 import struct
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -3046,7 +3047,7 @@ def _track_rem_regs(insn: _DisasmInsn, regs_write, rem_regs: set[int], dx_family
     return rem_regs
 
 
-def _div_divisor(op: _Operand, recent: list[tuple], reg_alias: dict[int, set[int]]):
+def _div_divisor(op: _Operand, recent: deque[tuple], reg_alias: dict[int, set[int]]):
     """Constant divisor of a DIV/IDIV operand, or None when not static."""
     # Method 1: immediate operand
     if op.type == _OP_IMM:
@@ -3057,7 +3058,8 @@ def _div_divisor(op: _Operand, recent: list[tuple], reg_alias: dict[int, set[int
     # Method 2: register operand with backward scan to its last writer
     div_reg = op.reg
     div_reg_family = reg_alias.get(div_reg, {div_reg})
-    for prev_insn, prev_writes in reversed(recent[:-1]):
+    # Newest entry is the DIV itself; deque has no slicing.
+    for prev_insn, prev_writes in islice(reversed(recent), 1, None):
         if _is_ctrl_flow(prev_insn):
             return None
         if prev_writes & div_reg_family:
@@ -3070,7 +3072,7 @@ def _div_divisor(op: _Operand, recent: list[tuple], reg_alias: dict[int, set[int
 
 def _mod_cmp_link(insn, recent, known_divs, div_map, weak_mod_pcs) -> None:
     """Map a CMP on the remainder to the nearest preceding DIV's divisor."""
-    for prev_insn, _ in reversed(recent[:-1]):
+    for prev_insn, _ in islice(reversed(recent), 1, None):
         if prev_insn.insn_id not in (_INS_DIV, _INS_IDIV):
             continue
         d = known_divs.get(prev_insn.address)
