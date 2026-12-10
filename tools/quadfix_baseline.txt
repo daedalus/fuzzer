@@ -65,10 +65,6 @@ src/fuzzer_tool/core/target_profiler.py	TargetProfiler._add_direct_calls	target_
 src/fuzzer_tool/core/target_profiler.py	TargetProfiler._extract_strings	sig not in magic
 src/fuzzer_tool/core/wfc_bits.py	BitWaveGrid._search	remaining.remove(tile)
 src/fuzzer_tool/core/wfc_chunks.py	_map_cells	pool.pop(0)
-src/fuzzer_tool/services/corpus_manager.py	CorpusManager._commit_minimize	seed not in unique
-src/fuzzer_tool/services/corpus_manager.py	CorpusManager._drop_subtree	s in unique
-src/fuzzer_tool/services/corpus_manager.py	CorpusManager._drop_subtree	unique.remove(s)
-src/fuzzer_tool/services/corpus_manager.py	CorpusManager._recover_uncovered	seed in unique
 src/fuzzer_tool/services/corpus_manager.py	CorpusManager._set_aside	unique.remove(seed)
 src/fuzzer_tool/services/corpus_manager.py	CorpusManager._set_aside	unique.remove(seed)
 src/fuzzer_tool/services/full_cover.py	_pick_batch	live.pop(j)
