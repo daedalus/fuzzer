@@ -53,6 +53,13 @@ def _lfsr(n: int, poly: int = 0x80000057, seed: int = 0xACE1ACE1) -> bytes:
     return bytes(out)
 
 
+# The discrimination tests' "random data passes" control: a seeded sample, not
+# os.urandom. A fresh draw checked against p > 0.01 fails ~1% of runs with a
+# correct test (CI on #558: kmer_occupancy 0.0019). Seed 0: kmer_occupancy
+# 0.33, gorilla_test 0.94, both clear of the threshold.
+RANDOM_WINDOW = np.random.default_rng(0).bytes(WINDOW)
+
+
 def _index_table(n: int) -> bytes:
     rng = np.random.default_rng(3)
     out, off = bytearray(), 0x1000
@@ -106,7 +113,7 @@ class TestDiscrimination:
     def test_occupancy_catches_restricted_alphabet(self):
         text = (b"the quick brown fox jumps over the lazy dog " * 400)[:WINDOW]
         assert kmer_occupancy(text) < 0.01
-        assert kmer_occupancy(os.urandom(WINDOW)) > 0.01
+        assert kmer_occupancy(RANDOM_WINDOW) > 0.01
 
     def test_byte_chisq_catches_padding(self):
         assert byte_chisq(b"\x00" * WINDOW) < 0.01
@@ -143,7 +150,7 @@ class TestDiscrimination:
         acc >>= have - nbits
         data = acc.to_bytes(WINDOW, "big")
         assert gorilla_test(data, 4) < 0.01
-        assert gorilla_test(os.urandom(WINDOW), 4) > 0.01
+        assert gorilla_test(RANDOM_WINDOW, 4) > 0.01
 
 
 class TestRegionProfile:
