@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`fuzzer-tool triage`: growth slope of slow seeds** (`core/growth_fit.py`, quadfix `growth.py` idea; handover `handover_quadfix_port_2026-12-10.md` item 3). Grows a seed by repeating the whole input, its longest byte run, or a `--region`, runs it at doubling sizes and reports the log-log cost slope (`cost ~ n^2.0 (quadratic) when bytes [a, b) are repeated`). Cost: instructions, else `task_clock`, else wall time. The fixed cost at k = 0 is subtracted; a timed-out size makes the result unknown, never large; budget checked before each run. Offline only, not wired into fuzz. Tests: `tests/test_growth_fit.py`, `tests/test_cli_triage.py`.
+
 - **Gittins index and `--gittins` seed arm**: `core/gittins.py` (pure: `build_table`, `index`, `index_array`, `retirement_value`) and `BayesianSeedQuality.gittins_select_index()`, wired as seed strategy `gittins` with `--gittins` / `--gittins-gamma`. Same posteriors as `--bayesian`, policy-only difference. `_pooled_index` now shares `_param_arrays` with it (same draw inputs). Opt-in, unmeasured, excluded from `--hail-mary` (docs/AB_PENDING.md). Seed arm of handover P3-2; the retirement-rule replacement for `core/secretary.py` is not done.
 
 - **Needleman-Wunsch global alignment, anchored aligner, `align_splice` / `align_xplant`**: `Mode.GLOBAL` in `core/local_align.py` (same Gotoh engine, scalar-reference tested); `core/align_chain.py` (`align_global`: unique-8-mer runs chained co-linear, DP only in gaps, `Fit.ANCHORED`; `Homology` cut-point map); two structural operators that cut seeds at homologous offsets instead of positional ones. LOCAL speed unchanged. A/B owed.

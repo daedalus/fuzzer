@@ -91,7 +91,7 @@ Checked and **not** worth changing: `services/position_arena.py` `settle`
 (`other not in served`, a handful of strategy names), `core/edge_set.py`
 `__eq__` (`x in other` only for a non-builtin `AbstractSet`).
 
-## 3. Growth-slope complexity classifier (port `growth.py` idea)
+## 3. Growth-slope complexity classifier (done 2026-12-10 as offline `fuzzer-tool triage`, `core/growth_fit.py`)
 
 quadfix measures cost on inputs of growing size and fits a log-log slope
 (about 1 = linear, about 2 = quadratic), with a budget and wall-clock backstop
