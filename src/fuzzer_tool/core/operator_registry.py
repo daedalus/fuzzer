@@ -21,6 +21,7 @@ import logging
 import math
 import re
 import struct
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import compress
@@ -1024,6 +1025,8 @@ class _GateCache:
 # Distinct sniff results whose format masks one fuzzer remembers. Few exist
 # (most seeds match no format); the cap only bounds a pathological corpus.
 _FORMAT_MEMO_MAX = 64
+# Distinct per-call gate results whose op lists one format memo keeps.
+_OP_LIST_MAX = 64
 
 
 @dataclass
@@ -1037,6 +1040,8 @@ class _FormatMemo:
     pending: list[int]
     # Steady gate results applied to `mask` (identity = gate epoch).
     gates: "_GateCache | None" = None
+    # per-call gate results -> (slots, names) of the ops they enable
+    ops: dict = field(default_factory=dict)
 
 
 def _format_available(name: str) -> Callable[[object, bytes], bool]:
@@ -1166,6 +1171,7 @@ _has_delims.availability = Availability.INPUT
 _has_quad.availability = Availability.INPUT
 _has_msgs.availability = Availability.INPUT
 _region_sized.availability = Availability.INPUT
+_is_text_input.availability = Availability.INPUT
 
 
 def _grimoire_book(f):
@@ -1405,6 +1411,9 @@ class _Plan:
     # _SNIFF_CACHE_MAX)
     sniffed: dict[int, frozenset[int]] = field(default_factory=dict)
     steady: list[tuple[Callable, tuple[int, ...]]] = field(default_factory=list)
+    # last immutable input and its `sniffed` result: one parent feeds many calls
+    last_data: bytes | None = None
+    last_matched: frozenset[int] = frozenset()
 
 
 def _input_hits(plan: _Plan, data: bytes) -> frozenset[int]:
@@ -1415,6 +1424,18 @@ def _input_hits(plan: _Plan, data: bytes) -> frozenset[int]:
             hits.extend(slots)
     hits.extend(i for i, m in plan.input_mutators if m.is_available(None, data))
     return frozenset(hits)
+
+
+def _merge(plan: _Plan, slots: list[int], names: list[str], extra: list[int]) -> list[str]:
+    """*names* plus the ops at ascending slots *extra*, kept in registry order.
+
+    slots [2, 5, 9] + extra [7] -> insert at bisect_left(slots, 7) = 2.
+    Inserted last-first so earlier insert points stay valid.
+    """
+    out = names.copy()
+    for i in reversed(extra):
+        out.insert(bisect_left(slots, i), plan.names[i])
+    return out
 
 
 class OperatorRegistry:
@@ -1516,27 +1537,54 @@ class OperatorRegistry:
         plan = self._current_plan()
         # Gate kinds own disjoint slots: steady gates ride in the format mask.
         gates = self._steady_cache(plan, fuzzer, data)
-        mask, pending = self._format_mask(plan, fuzzer, data, gates)
+        mask, pending, memo = self._format_mask(plan, fuzzer, data, gates)
 
-        # Context gates (slow path): each distinct gate once, fanned out.
-        for fn, slots in plan.predicates:
-            ok = bool(fn(fuzzer, data))
-            for i in slots:
-                mask[i] = ok
-
+        # Context gates (slow path): each distinct gate once.
+        oks = tuple(bool(fn(fuzzer, data)) for fn, _slots in plan.predicates)
         if plan.mutators:
             # One fuzzer snapshot per call, not one per class-based mutator.
             if ctx is None:
                 ctx = MutationContext.from_fuzzer(fuzzer)
-            for i, mutator in plan.mutators:
-                mask[i] = bool(mutator.is_available(ctx, data))
+            oks += tuple(bool(m.is_available(ctx, data)) for _i, m in plan.mutators)
 
-        if pending:
-            # One batched draw for every unseen format, in registry order.
-            keep = _trickle(getattr(fuzzer, "_rng", None), len(pending))
-            for i, ok in zip(pending, keep, strict=True):
-                mask[i] = ok
-        return list(compress(plan.names, mask))
+        slots, names = self._op_list(plan, mask, oks, memo)
+        if not pending:
+            return names.copy()
+
+        # One batched draw for every unseen format, in registry order.
+        keep = _trickle(getattr(fuzzer, "_rng", None), len(pending))
+        extra = [i for i, ok in zip(pending, keep, strict=True) if ok]
+        return _merge(plan, slots, names, extra)
+
+    @staticmethod
+    def _op_list(
+        plan: "_Plan", mask: list, oks: tuple, memo: "_FormatMemo | None"
+    ) -> tuple[list[int], list[str]]:
+        """Slots and names *mask* enables once per-call gate results *oks* land.
+
+        Memoized per format memo on *oks*: most calls repeat the previous
+        call's gates, so the 390-slot fan-out and compress run once
+        (fuzzgoat: ~8 of 40 us per call). Callers copy before editing.
+        """
+        cache = memo.ops if memo is not None else None
+        hit = cache.get(oks) if cache is not None else None
+        if hit is not None:
+            return hit
+
+        full = mask.copy()
+        n_pred = len(plan.predicates)
+        for (_fn, slots), ok in zip(plan.predicates, oks, strict=False):
+            for i in slots:
+                full[i] = ok
+        for (i, _m), ok in zip(plan.mutators, oks[n_pred:], strict=True):
+            full[i] = ok
+
+        hit = (list(compress(range(len(full)), full)), list(compress(plan.names, full)))
+        if cache is not None:
+            if len(cache) >= _OP_LIST_MAX:
+                cache.clear()
+            cache[oks] = hit
+        return hit
 
     @staticmethod
     def _steady_cache(plan: "_Plan", fuzzer, data: bytes) -> "_GateCache":
@@ -1544,15 +1592,22 @@ class OperatorRegistry:
 
         Cached on the fuzzer (like ``_live_formats``), so two fuzzers never
         share results; a new plan or a fuzzer without attributes re-runs.
-        A refresh is a new object: format memos key on its identity.
+        Format memos key on its identity: a refresh whose results changed is
+        a new object; an unchanged one keeps the object and the memos.
         """
         cache = getattr(fuzzer, "_gate_cache", None)
-        if cache is None or cache.plan is not plan or cache.left <= 0:
-            oks = [bool(fn(fuzzer, data)) for fn, _slots in plan.steady]
-            cache = _GateCache(plan, PRED_REFRESH_CALLS, oks)
-            with contextlib.suppress(AttributeError):
-                fuzzer._gate_cache = cache
-        cache.left -= 1
+        if cache is not None and cache.plan is plan and cache.left > 0:
+            cache.left -= 1
+            return cache
+
+        oks = [bool(fn(fuzzer, data)) for fn, _slots in plan.steady]
+        if cache is not None and cache.plan is plan and cache.oks == oks:
+            cache.left = PRED_REFRESH_CALLS - 1
+            return cache
+
+        cache = _GateCache(plan, PRED_REFRESH_CALLS - 1, oks)
+        with contextlib.suppress(AttributeError):
+            fuzzer._gate_cache = cache
         return cache
 
     @staticmethod
@@ -1564,14 +1619,14 @@ class OperatorRegistry:
 
     def _format_mask(
         self, plan: "_Plan", fuzzer, data: bytes, gates: "_GateCache"
-    ) -> tuple[list, list[int]]:
+    ) -> tuple[list, list[int], "_FormatMemo | None"]:
         """``plan.always``, the format pass and the steady gates; memoized per fuzzer.
 
         The pass depends on the input only through its sniff result, and most
         seeds share one (fuzzgoat: none match), so the mask is kept per
         result: plan, live-format set, sniff and gate epoch equal -> same
         mask. The pass walked every format slot per call; the steady fan-out
-        wrote 40 slots per call.
+        wrote 40 slots per call. The mask is shared with the memo: read only.
         """
         live = getattr(fuzzer, "_live_formats", None)
         memos = getattr(fuzzer, "_format_memo", None)
@@ -1580,22 +1635,23 @@ class OperatorRegistry:
             pending = self._sniff_formats(plan, mask, fuzzer, data)
             self._apply_steady(plan, mask, gates)
             self._init_memo(fuzzer)
-            return mask, pending
+            return mask, pending, None
 
         matched = self._matched(plan, data)
         memo = memos.get(matched)
         # live only grows in place (add), so identity + size pin its contents.
         fresh = memo is not None and memo.plan is plan and memo.live is live
         if fresh and memo.live_len == len(live) and memo.gates is gates:
-            return memo.mask.copy(), memo.pending
+            return memo.mask, memo.pending, memo
 
         mask = plan.always.copy()
         pending = self._sniff_formats(plan, mask, fuzzer, data, matched)
         self._apply_steady(plan, mask, gates)
         if len(memos) >= _FORMAT_MEMO_MAX:
             memos.clear()
-        memos[matched] = _FormatMemo(plan, live, len(live), mask.copy(), pending, gates)
-        return mask, pending
+        memo = _FormatMemo(plan, live, len(live), mask, pending, gates)
+        memos[matched] = memo
+        return mask, pending, memo
 
     @staticmethod
     def _init_memo(fuzzer) -> None:
@@ -1611,6 +1667,11 @@ class OperatorRegistry:
         # Sniffers and input-only gates are pure in the input, and one
         # parent seed feeds many execs: evaluate each content once (keyed by
         # hash, so big seeds are not pinned).
+        # Same immutable object as last call: skip the hash (bytes only, a
+        # bytearray can change in place under the same identity).
+        if data is plan.last_data:
+            return plan.last_matched
+
         key = hash64(data) if data else 0
         matched = plan.sniffed.get(key)
         if matched is None:
@@ -1618,6 +1679,8 @@ class OperatorRegistry:
             if len(plan.sniffed) >= _SNIFF_CACHE_MAX:
                 plan.sniffed.clear()
             plan.sniffed[key] = matched
+        if type(data) is bytes:
+            plan.last_data, plan.last_matched = data, matched
         return matched
 
     @staticmethod
