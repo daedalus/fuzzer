@@ -22,113 +22,170 @@ from __future__ import annotations
 
 from array import array
 
+# Hannenhalli-Pevzner over the breakpoint graph of the framed permutation
+# 0, p, n + 1, each element x unfolded to two points (2x-1, 2x), or
+# (2|x|, 2|x|-1) when negative: 2n + 2 points, n + 1 gray edges.
+#
+#   d = n + 1 - cycles + hurdles + fortress
+#
+# Overlap components come from one stack scan (Bader, Moret & Yan 2001,
+# Figure 2), so the whole distance is O(n). Ported from daedalus/quadfix
+# `revdist_stack` (library.toml), checked there against an O(n^2)
+# overlap-graph version and a TLA+ model. No signed permutation with n <= 6
+# has a fortress, so exhaustive tests never reach that term.
 
-def _breakpoints(pi: list[int]) -> int:
-    """Count breakpoints in a signed permutation (linear scan)."""
-    n = len(pi)
-    if n == 0:
-        return 0
-    b = 0
-    prev = 0
-    for x in pi:
-        if abs(x) != abs(prev) + 1:
-            b += 1
-        prev = x
-    if abs(prev) != n:
-        b += 1
-    return b
+_FORTRESS_MIN_HURDLES = 3
 
 
-def _cycles(pi: list[int]) -> int:
-    """Count cycles in the permutation graph (linear via visited flags)."""
-    n = len(pi)
-    visited = [False] * n
-    c = 0
-    for i in range(n):
-        if visited[i]:
+def _relabel(a: list[int], b: list[int]) -> list[int]:
+    """*a* as a signed permutation of 1..n with *b* mapped to the identity.
+
+    Example: a = [3, -1], b = [-1, 3] gives [2, 1]: 3 sits at slot 2 of b,
+    and -1 against -1 is positive.
+    """
+    n = len(a)
+    if n != len(b):
+        raise ValueError(f"length mismatch: {n} vs {len(b)}")
+
+    slot = {abs(x): (j + 1) * (1 if x > 0 else -1) for j, x in enumerate(b)}
+    if 0 in slot or len(slot) != n:
+        raise ValueError("b is not a signed permutation (zero or repeated |value|)")
+
+    p = [slot.get(abs(x), 0) * (1 if x > 0 else -1) for x in a]
+    if 0 in p or len({abs(x) for x in p}) != n:
+        raise ValueError("a is not a signed permutation of b's values")
+    return p
+
+
+def _unfold(p: list[int]) -> tuple[list[int], list[int], list[int], list[int]]:
+    """Framed point sequence, point -> index, and each gray edge's span."""
+    n = len(p)
+    seq = [0]
+    for x in p:
+        seq += [2 * x - 1, 2 * x] if x > 0 else [-2 * x, -2 * x - 1]
+    seq.append(2 * n + 1)
+
+    pos = [0] * len(seq)
+    for i, v in enumerate(seq):
+        pos[v] = i
+
+    lo = [min(pos[2 * k], pos[2 * k + 1]) for k in range(n + 1)]
+    hi = [max(pos[2 * k], pos[2 * k + 1]) for k in range(n + 1)]
+    return seq, pos, lo, hi
+
+
+def _cycle_count(seq: list[int], pos: list[int]) -> int:
+    """Alternating cycles: black edge (q, q^1), then gray edge to its partner."""
+    seen = [False] * (len(seq) // 2)
+    cycles = 0
+    for k in range(len(seen)):
+        if seen[k]:
             continue
-        j = i
-        while not visited[j]:
-            visited[j] = True
-            # Edge from position j to position pi[j]-1 (with sign ignored)
-            nxt = abs(pi[j]) - 1
-            if nxt < 0 or nxt >= n:
-                break
-            j = nxt
-        c += 1
-    return c
+        cycles += 1
+        q = 2 * k
+        while not seen[q // 2]:
+            seen[q // 2] = True
+            q = pos[seq[q ^ 1] ^ 1]
+    return cycles
+
+
+def _components(seq: list[int], lo: list[int], hi: list[int]) -> list[int]:
+    """Overlap component of each gray edge, named by its leftmost edge."""
+    parent: dict[int, int] = {}
+    stack: list[list[int]] = []
+    for i in range(len(seq)):
+        k = seq[i] // 2
+        b = lo[k]
+        if i == b:
+            stack.append([b, hi[k]])
+
+        # Edges opened right of b and still open overlap edge k: merge them.
+        end = hi[k]
+        while stack[-1][0] > b:
+            top = stack.pop()
+            end = max(end, top[1])
+            parent[top[0]] = b
+        stack[-1][1] = max(stack[-1][1], end)
+        if i == stack[-1][1]:
+            stack.pop()
+
+    root = list(range(len(seq)))
+    for i in range(len(seq)):  # parent[i] < i: one forward pass resolves roots
+        root[i] = root[parent[i]] if i in parent else i
+    return [seq[root[lo[k]]] // 2 for k in range(len(lo))]
+
+
+def _unoriented_ring(seq: list[int], lo: list[int], hi: list[int]) -> list[int]:
+    """Unoriented non-trivial components in circular order, runs collapsed.
+
+    Example: points owned by components A A B A C C read as [A, B, A, C].
+    """
+    comp = _components(seq, lo, hi)
+    oriented = [False] * len(lo)
+    size = [0] * len(lo)
+    for k, c in enumerate(comp):
+        size[c] += 1
+        oriented[c] |= (hi[k] - lo[k]) % 2 == 0
+
+    circ: list[int] = []
+    for v in seq:
+        c = comp[v // 2]
+        if oriented[c] or size[c] == 1:
+            continue
+        if not circ or circ[-1] != c:
+            circ.append(c)
+
+    if len(circ) > 1 and circ[0] == circ[-1]:
+        circ.pop()
+    return circ
+
+
+def _hurdle_cost(seq: list[int], lo: list[int], hi: list[int]) -> int:
+    """Hurdles plus the fortress correction."""
+    circ = _unoriented_ring(seq, lo, hi)
+    runs: dict[int, int] = {}
+    for c in circ:
+        runs[c] = runs.get(c, 0) + 1
+
+    # A hurdle occupies one run; it is super when its two neighbours are
+    # one component split only by it.
+    r = len(circ)
+    hurdles = [i for i in range(r) if runs[circ[i]] == 1]
+    supers = sum(
+        1 for i in hurdles if r > 2 and circ[i - 1] == circ[(i + 1) % r] and runs[circ[i - 1]] == 2
+    )
+    h = len(hurdles)
+    fortress = h >= _FORTRESS_MIN_HURDLES and h % 2 == 1 and supers == h
+    return h + int(fortress)
 
 
 def inversion_distance_signed(a: list[int], b: list[int]) -> int:
-    """Linear-time inversion distance between two signed permutations.
+    """Fewest signed reversals turning *a* into *b*, in O(n).
 
-    The two permutations must be on the same set {±1..±n}.  We first relabel
-    b to the identity (a relative permutation p where p[i] maps position i of
-    a to position i of b), then count breakpoints and cycles on p.
+    A signed reversal reverses a span and flips every sign in it. *a* and
+    *b* must hold the same distinct non-zero absolute values (any labels:
+    they are relabelled so *b* is the identity); ValueError otherwise.
 
-    distance = (breakpoints - cycles + 1) / 2  (ceil-division via integer math)
-
-    This is the O(n) algorithm from the paper, avoiding the O(n²) naive
-    breakpoint enumeration.
+    Example: [1, 2, 4, 3] -> [1, 2, 3, 4] is 3 (reverse "4 3" to "-3 -4",
+    then flip each).
     """
-    n = len(a)
-    if n != len(b):
-        raise ValueError(f"length mismatch: {n} vs {len(b)}")
-    if n == 0:
+    if not a and not b:
         return 0
 
-    # Relabel b -> identity: pos_in_b[x] gives where value x sits in b.
-    # Ranks are based on distinct values in a+b, so max rank can exceed n.
-    # Size pos_in_b by actual max absolute value in inputs.
-    max_val = max(max(abs(x) for x in a), max(abs(x) for x in b))
-    offset = max_val
-    pos_in_b = [0] * (2 * offset + 1)
-    for i, x in enumerate(b):
-        pos_in_b[x + offset] = i
-
-    # Relative permutation p[i] = position in b of value a[i].
-    p = [pos_in_b[x + offset] for x in a]
-
-    bp = _breakpoints(p)
-    cyc = _cycles(p)
-
-    # distance = ceil((breakpoints - cycles + 1) / 2)
-    num = bp - cyc + 1
-    if num <= 0:
-        return 0
-    return (num + 1) // 2
+    p = _relabel(a, b)
+    seq, pos, lo, hi = _unfold(p)
+    return len(p) + 1 - _cycle_count(seq, pos) + _hurdle_cost(seq, lo, hi)
 
 
 def inversion_distance_bytes(a: bytes, b: bytes) -> int:
-    """Inversion distance between two byte sequences treated as signed perms.
+    """Signed reversal distance between two orderings of the same distinct bytes.
 
-    Maps each byte to its rank among distinct values present in the union,
-    with sign derived from position parity (even index => positive, odd =>
-    negative). This lets the operator measure how many reversals separate
-    two inputs regardless of absolute byte values.
-
-    Args:
-        a, b: Equal-length byte sequences.
-    Returns:
-        Number of inversions needed to transform a into b.
+    Bytes are positive elements, so this is the signed distance between two
+    unsigned permutations (an upper bound on the unsigned one, which is
+    NP-hard). Repeated or differing bytes raise ValueError.
     """
-    n = len(a)
-    if n != len(b):
-        raise ValueError(f"length mismatch: {n} vs {len(b)}")
-    if n == 0:
-        return 0
-
-    # Build rank map over distinct bytes (stable by first appearance).
-    order: dict[int, int] = {}
-    rank = 1
-    for x in a + b:
-        if x not in order:
-            order[x] = rank
-            rank += 1
-
-    pa = [order[x] * (1 if i % 2 == 0 else -1) for i, x in enumerate(a)]
-    pb = [order[x] * (1 if i % 2 == 0 else -1) for i, x in enumerate(b)]
-    return inversion_distance_signed(pa, pb)
+    # +1: byte 0 would be a zero label, which has no sign.
+    return inversion_distance_signed([x + 1 for x in a], [x + 1 for x in b])
 
 
 def inversion_distance_array(a: array[int], b: array[int]) -> int:

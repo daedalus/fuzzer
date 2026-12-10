@@ -1,0 +1,78 @@
+src/fuzzer_tool/cli/commands.py	_rank_saved_meta	key in saved
+src/fuzzer_tool/cli/commands.py	_rank_saved_meta	key not in saved
+src/fuzzer_tool/cli/commands.py	_rank_saved_meta	legacy in saved
+src/fuzzer_tool/core/affine_mod.py	_class_members	member not in out
+src/fuzzer_tool/core/analyzers/analyzer_prng_state_learner.py	PRNGStateLearner._trim_history	self._run_history.pop(key)
+src/fuzzer_tool/core/analyzers/analyzer_trace.py	_probe_so_function	preferred in fuzz_funcs
+src/fuzzer_tool/core/auto_dict.py	frozen_tokens	tok.count(tok[:1])
+src/fuzzer_tool/core/auto_dict.py	harvest_tokens	tok.count(tok[:1])
+src/fuzzer_tool/core/cmplog.py	CmplogCollector.detect_hash_candidates	diff.to_bytes(width, "big").count(0)
+src/fuzzer_tool/core/cmplog.py	_lines_end	data.count(b"\n", pos, nxt)
+src/fuzzer_tool/core/combinadic.py	unrank_perm	avail.pop(digit)
+src/fuzzer_tool/core/crc_engine.py	CrcEngine.__init__	slices.insert(0, [(x >> 8) ^ self._table[x & _BYTE_MASK] for
+src/fuzzer_tool/core/crypto_consts.py	_count	elf.count(needle, lo, hi)
+src/fuzzer_tool/core/derived_fit.py	_guesses	g not in head
+src/fuzzer_tool/core/edge_set.py	EdgeSet.__eq__	x in other
+src/fuzzer_tool/core/edge_tracker.py	EdgeTracker._maybe_prune	self._minhash.remove(key)
+src/fuzzer_tool/core/exhaustive_pool.py	ExhaustivePool.sample	remaining.pop(j)
+src/fuzzer_tool/core/field_spec.py	value_sets	base_row[i] not in vs
+src/fuzzer_tool/core/gradient_descent.py	<module>	bin(i).count("1")
+src/fuzzer_tool/core/mutations/formatfuzzer.py	report_availability	m not in ready
+src/fuzzer_tool/core/mutations/jpeg.py	JpegMutator._enforce_anchors	markers.insert(target, markers.pop(idx))
+src/fuzzer_tool/core/mutations/jpeg.py	JpegMutator._enforce_anchors	markers.pop(idx)
+src/fuzzer_tool/core/mutations/jpeg.py	JpegMutator._wfc_reorder_markers	anchor in type_names
+src/fuzzer_tool/core/mutations/jpeg.py	JpegMutator._wfc_reorder_markers	type_names.index(anchor)
+src/fuzzer_tool/core/mutations/jpeg.py	_place_by_type	pool.pop(0)
+src/fuzzer_tool/core/mutations/line_code.py	<module>	_GRAY.index(b)
+src/fuzzer_tool/core/mutations/monotone_bits.py	or_mask	zeros.pop(rng.randint(0, len(zeros) - 1))
+src/fuzzer_tool/core/mutations/png.py	_place_chunks	pool.pop(0)
+src/fuzzer_tool/core/mutations/png.py	_quadfix_filter_notin	x not in ys
+src/fuzzer_tool/core/mutations/recompress.py	_cache_put	_inflate_cache.pop(oldest)
+src/fuzzer_tool/core/mutations/seq_mutate.py	_flood	msgs.insert(dst, msgs[src])
+src/fuzzer_tool/core/mutations/seq_mutate.py	split_msgs	b"\x00" in data
+src/fuzzer_tool/core/mutations/structured.py	_edit_codebits	bits.insert(pos, rng.randint(0, 1))
+src/fuzzer_tool/core/mutations/structured.py	_mtf_decode	syms.insert(0, out[i])
+src/fuzzer_tool/core/mutations/structured.py	_mtf_encode	alphabet.index(b)
+src/fuzzer_tool/core/mutations/structured.py	_mtf_encode	alphabet.insert(0, b)
+src/fuzzer_tool/core/mutations/structured.py	_rice_edit	bits.insert(pos, rng.randint(0, 1))
+src/fuzzer_tool/core/mutations/structured.py	bpe	tokens.insert(ins, tok)
+src/fuzzer_tool/core/mutations/structured.py	bpe	tokens.pop(pos)
+src/fuzzer_tool/core/null_lattice.py	_checked	operator.index(x)
+src/fuzzer_tool/core/operator_registry.py	_merge	out.insert(bisect_left(slots, i), plan.names[i])
+src/fuzzer_tool/core/percolation.py	_success_rate_from_operator_stats	key in operator_stats
+src/fuzzer_tool/core/percolation.py	bootstrap_minimize_corpus	kept.pop(idx)
+src/fuzzer_tool/core/pool_drift.py	PoolDrift.sync	self._pool.remove(seed)
+src/fuzzer_tool/core/pool_drift.py	PoolDrift.sync	within.pop(seed)
+src/fuzzer_tool/core/root_cause.py	_quadfix_filter_notin	x not in ys
+src/fuzzer_tool/core/sancov_cfg.py	_parse_native	words.index(_END, i + 1)
+src/fuzzer_tool/core/sancov_cfg.py	_parse_native	words.index(_END, s_end + 1)
+src/fuzzer_tool/core/schedulers/op_exp4.py	Exp4Scheduler._expert_xi	op in members
+src/fuzzer_tool/core/schedulers/op_genetic.py	OpGeneticScheduler._pop_armed	op in ops
+src/fuzzer_tool/core/schedulers/op_genetic.py	OpGeneticScheduler._pop_armed	self._armed.pop(0)
+src/fuzzer_tool/core/schedulers/op_monte_carlo.py	MonteCarloScheduler._build_transition_matrix_py	next_op in op_idx
+src/fuzzer_tool/core/schedulers/op_monte_carlo.py	MonteCarloScheduler._build_transition_matrix_py	prev_op not in op_idx
+src/fuzzer_tool/core/schedulers/seed_entropy_deviation.py	EntropyDeviationSeedStrategy._sync	self._entropy.pop(k)
+src/fuzzer_tool/core/schedulers/seed_entropy_zscore.py	EntropyZScoreSeedStrategy._sync	self._counts.pop(seed)
+src/fuzzer_tool/core/schedulers/seed_lottery.py	SeedLotteryScheduler._set_backing	self._top.remove(g)
+src/fuzzer_tool/core/schedulers/seed_lottery.py	SeedLotteryScheduler._sync	self._base.pop(key)
+src/fuzzer_tool/core/schedulers/seed_lottery.py	SeedLotteryScheduler._sync	self._group.pop(key)
+src/fuzzer_tool/core/schedulers/seed_lottery.py	SeedLotteryScheduler._sync	self._members[group].remove(key)
+src/fuzzer_tool/core/slopt.py	SloptBatchBandit.stats	means.index(max(means))
+src/fuzzer_tool/core/state_vars.py	instrument_source	out.count(", __sfuzz_state(")
+src/fuzzer_tool/core/state_vars.py	instrument_source	out.count(", __sfuzz_state(")
+src/fuzzer_tool/core/suffix_automaton.py	SuffixAutomaton.repeats	tok.count(tok[:1])
+src/fuzzer_tool/core/target_profiler.py	TargetProfiler._add_direct_calls	target_addr in addr_to_func
+src/fuzzer_tool/core/target_profiler.py	TargetProfiler._extract_strings	sig not in magic
+src/fuzzer_tool/core/wfc_bits.py	BitWaveGrid._search	remaining.remove(tile)
+src/fuzzer_tool/core/wfc_chunks.py	_map_cells	pool.pop(0)
+src/fuzzer_tool/services/corpus_manager.py	CorpusManager._commit_minimize	seed not in unique
+src/fuzzer_tool/services/corpus_manager.py	CorpusManager._drop_subtree	s in unique
+src/fuzzer_tool/services/corpus_manager.py	CorpusManager._drop_subtree	unique.remove(s)
+src/fuzzer_tool/services/corpus_manager.py	CorpusManager._recover_uncovered	seed in unique
+src/fuzzer_tool/services/corpus_manager.py	CorpusManager._set_aside	unique.remove(seed)
+src/fuzzer_tool/services/corpus_manager.py	CorpusManager._set_aside	unique.remove(seed)
+src/fuzzer_tool/services/full_cover.py	_pick_batch	live.pop(j)
+src/fuzzer_tool/services/full_cover.py	_pick_batch	sizes.pop(j)
+src/fuzzer_tool/services/katz_channel.py	KatzChannel.retain	self._masks.pop(key)
+src/fuzzer_tool/services/operators.py	_line_repeat	parts.insert(idx, parts[idx])
+src/fuzzer_tool/services/position_arena.py	PositionArena.settle	other not in served
