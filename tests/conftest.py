@@ -92,6 +92,20 @@ def _env_isolation(request):
         pytest.fail(f"test leaked os.environ keys: {', '.join(sorted(leaked))}", pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def _heap_taint_isolation():
+    """Untaint the heap after every test.
+
+    An in-process target crash marks the process heap tainted for good
+    (``inprocess.py``), which turns ``trim_heap()`` into a no-op: in a full
+    run, ``test_trim_heap_releases_on_glibc`` then got 0.
+    """
+    from fuzzer_tool.adapters import libc_mem
+
+    yield
+    libc_mem._heap_tainted = False
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _fuzz_loader_built():
     """Build ``fuzz_loader`` once, before any test runs.

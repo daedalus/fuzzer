@@ -153,3 +153,14 @@ def test_regression_no_raw_ru_maxrss_in_src():
         if any(n.attr == "ru_maxrss" for n in reads):
             raw.append(str(path.relative_to(src)))
     assert raw == []
+
+
+def test_regression_heap_taint_leak_a_marks():
+    """First half: an in-process crash taints the heap and never untaints it."""
+    libc_mem.mark_heap_tainted()
+    assert libc_mem.heap_tainted()
+
+
+def test_regression_heap_taint_leak_b_starts_clean():
+    """Second half: the next test must not inherit the taint (trim_heap() -> 0 in CI)."""
+    assert not libc_mem.heap_tainted()
