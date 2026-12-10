@@ -27,7 +27,7 @@ so they are already here. What is worth bringing back:
 4. optionally, quadfix as a CI lint over `src/` (with its false-positive rate
    fixed first).
 
-## 1. Signed reversal distance is wrong (fix: port `revdist_stack`)
+## 1. Signed reversal distance is wrong (fixed 2026-12-10: `revdist_stack` ported, duplicate in `similarity.py` removed)
 
 `core/inversion_distance.py` and `core/similarity.py` both define
 `inversion_distance_signed` (duplicate code). Both claim Bader-Moret-Yan 2001,

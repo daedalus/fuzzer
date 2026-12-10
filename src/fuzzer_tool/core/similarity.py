@@ -22,6 +22,8 @@ import os
 import re
 from array import array
 
+from fuzzer_tool.core import inversion_distance as _inv
+
 # ---------------------------------------------------------------------------
 # Alignment cost limits (A1 of the seventeen-source survey)
 # ---------------------------------------------------------------------------
@@ -913,133 +915,28 @@ def find_nearest_bytes(
     return best_idx, best_sim
 
 
-def _breakpoints(pi: list[int]) -> int:
-    """Count breakpoints in a signed permutation (linear scan)."""
-    n = len(pi)
-    if n == 0:
-        return 0
-    b = 0
-    prev = 0
-    for x in pi:
-        if abs(x) != abs(prev) + 1:
-            b += 1
-        prev = x
-    if abs(prev) != n:
-        b += 1
-    return b
-
-
-def _cycles(pi: list[int]) -> int:
-    """Count cycles in the permutation graph (linear via visited flags)."""
-    n = len(pi)
-    visited = [False] * n
-    c = 0
-    for i in range(n):
-        if visited[i]:
-            continue
-        j = i
-        while not visited[j]:
-            visited[j] = True
-            nxt = abs(pi[j]) - 1
-            if nxt < 0 or nxt >= n:
-                break
-            j = nxt
-        c += 1
-    return c
+# Inversion distance lives in core/inversion_distance; these names used to be
+# a second, wrong copy and now delegate there.
 
 
 def inversion_distance_signed(a: list[int], b: list[int]) -> int:
-    """Linear-time inversion distance between two signed permutations.
-
-    The two permutations must be on the same set {±1..±n}.  We first relabel
-    b to the identity (a relative permutation p where p[i] maps position i of
-    a to position i of b), then count breakpoints and cycles on p.
-
-    distance = (breakpoints - cycles + 1) / 2  (ceil-division via integer math)
-
-    This is the O(n) algorithm from the paper, avoiding the O(n²) naive
-    breakpoint enumeration.
-    """
-    n = len(a)
-    if n != len(b):
-        raise ValueError(f"length mismatch: {n} vs {len(b)}")
-    if n == 0:
-        return 0
-
-    # Relabel b -> identity: pos_in_b[x] gives where value x sits in b.
-    # Ranks are based on distinct values in a+b, so max rank can exceed n.
-    # Size pos_in_b by actual max absolute value in inputs.
-    max_val = max(max(abs(x) for x in a), max(abs(x) for x in b))
-    offset = max_val
-    pos_in_b = [0] * (2 * offset + 1)
-    for i, x in enumerate(b):
-        pos_in_b[x + offset] = i
-
-    # Relative permutation p[i] = position in b of value a[i].
-    p = [pos_in_b[x + offset] for x in a]
-
-    bp = _breakpoints(p)
-    cyc = _cycles(p)
-
-    # distance = ceil((breakpoints - cycles + 1) / 2)
-    num = bp - cyc + 1
-    if num <= 0:
-        return 0
-    return (num + 1) // 2
+    """See :func:`fuzzer_tool.core.inversion_distance.inversion_distance_signed`."""
+    return _inv.inversion_distance_signed(a, b)
 
 
 def inversion_distance_bytes(a: bytes, b: bytes) -> int:
-    """Inversion distance between two byte sequences treated as signed perms.
-
-    Maps each byte to its rank among distinct values present in the union,
-    with sign derived from position parity (even index => positive, odd => negative).
-    Then counts inversions using the relative permutation p.
-
-    Args:
-        a: First byte sequence.
-        b: Second byte sequence.
-
-    Returns:
-        Number of inversions needed to transform a into b.
-    """
-    n = len(a)
-    if n != len(b):
-        raise ValueError(f"length mismatch: {n} vs {len(b)}")
-    if n == 0:
-        return 0
-
-    # Build rank map over distinct bytes (stable by first appearance).
-    order: dict[int, int] = {}
-    rank = 1
-    for x in a + b:
-        if x not in order:
-            order[x] = rank
-            rank += 1
-
-    pa = [order[x] * (1 if i % 2 == 0 else -1) for i, x in enumerate(a)]
-    pb = [order[x] * (1 if i % 2 == 0 else -1) for i, x in enumerate(b)]
-    return inversion_distance_signed(pa, pb)
+    """See :func:`fuzzer_tool.core.inversion_distance.inversion_distance_bytes`."""
+    return _inv.inversion_distance_bytes(a, b)
 
 
 def inversion_distance_array(a: array, b: array) -> int:
-    """Inversion distance between two array('B') sequences."""
-    return inversion_distance_bytes(bytes(a), bytes(b))
+    """See :func:`fuzzer_tool.core.inversion_distance.inversion_distance_array`."""
+    return _inv.inversion_distance_array(a, b)
 
 
 def inversion_matrix(keys: list[str], vectors: dict[str, list[int]]) -> list[list[int]]:
-    """Pairwise inversion distance matrix over ``vectors`` keyed by ``keys``.
-
-    Returns a symmetric ``n x n`` matrix of distances.
-    """
-    n = len(keys)
-    mat = [[0] * n for _ in range(n)]
-    for i in range(n):
-        vi = vectors[keys[i]]
-        for j in range(i + 1, n):
-            d = inversion_distance_signed(vi, vectors[keys[j]])
-            mat[i][j] = d
-            mat[j][i] = d
-    return mat
+    """See :func:`fuzzer_tool.core.inversion_distance.inversion_matrix`."""
+    return _inv.inversion_matrix(keys, vectors)
 
 
 __all__ = [
