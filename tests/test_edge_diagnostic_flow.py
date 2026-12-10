@@ -191,3 +191,17 @@ def test_profile_match_is_order_free_and_detects_a_changed_column():
     other[1, 1] = 4
     assert not ED._profile_match(counts, other)
     assert not ED._profile_match(counts, counts[:, :2])
+
+
+def test_regression_import_leaves_logging_enabled():
+    """Importing the tool silenced INFO process-wide (logging.disable at module
+    scope): the --log campaign tests then read empty files in a full run."""
+    import logging
+
+    before = logging.root.manager.disable
+    logging.disable(logging.NOTSET)
+    try:
+        _load()
+        assert logging.root.manager.disable == logging.NOTSET
+    finally:
+        logging.disable(before)
