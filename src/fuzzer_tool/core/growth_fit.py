@@ -18,7 +18,9 @@ same at every size, and at small sizes they swamp the variable part, which
 pulls the slope toward 0. The cost at k = 0 (the span removed) is measured
 first and subtracted, and a point is used only once its variable part is at
 least ``USABLE_FRACTION`` of its total cost; the ladder keeps doubling until
-``points`` usable sizes are in.
+``points`` consecutive usable sizes are in. A non-usable size after usable
+ones discards them: for a cost that grows with size the bar, once cleared,
+stays cleared, so the earlier points were noise.
 
 Soundness (quadfix's rule): a size that timed out or failed makes the result
 *unknown*, never large -- a cost that was never measured is not evidence. The
@@ -246,6 +248,12 @@ def measure_growth(
             costs.append(var)
             if len(sizes) >= points:
                 return result(OK, "")
+        elif sizes:
+            # A growing cost that cleared the bar keeps clearing it at every
+            # larger size; one that drops back was a noise spike (load on a
+            # wall-clock metric). Drop the run of points it produced.
+            sizes.clear()
+            costs.clear()
         k *= 2
 
     if len(sizes) >= min(3, points):

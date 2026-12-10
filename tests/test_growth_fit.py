@@ -232,3 +232,36 @@ def test_bad_parameters():
         measure_growth(lambda d: 1.0, g, points=1)
     with pytest.raises(ValueError):
         measure_growth(lambda d: 1.0, g, repeat=0)
+
+
+def _spiky_linear(d):
+    """Linear cost, but runs at 32 and 64 bytes land under a load spike.
+
+    The CI failure (wall clock under parallel tests): both spikes clear the
+    usable bar, 128 bytes does not, and the real growth starts later.
+    """
+    n = len(d)
+    spike = 5 * STARTUP if n in (32, 64) else 0.0
+    return STARTUP + spike + 100.0 * n
+
+
+def _decoy_first_usable(cost_of, g, points=4):
+    """Decoy: the pre-fix ladder -- first `points` usable sizes, gaps allowed."""
+    fixed = cost_of(g.build(0))
+    sizes, costs, k = [], [], 1
+    while len(sizes) < points:
+        raw = cost_of(g.build(k))
+        if raw - fixed >= gf.USABLE_FRACTION * raw:
+            sizes.append(g.size(k))
+            costs.append(raw - fixed)
+        k *= 2
+    return fit_loglog(sizes, costs)
+
+
+def test_regression_noise_spike_points_are_discarded():
+    g = grower(b"s" * 32, "whole")
+    assert abs(_decoy_first_usable(_spiky_linear, g) - 1.0) > 0.5  # the bug
+    fit = measure_growth(_spiky_linear, g, repeat=1, budget_s=1e9)
+    assert fit.status == OK
+    assert 32 not in fit.sizes and 64 not in fit.sizes
+    assert fit.slope == pytest.approx(1.0, abs=0.1)

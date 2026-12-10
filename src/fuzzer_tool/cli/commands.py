@@ -3071,9 +3071,21 @@ def cmd_probe_size(args):
     return 0
 
 
-# Cost metrics, best first: instruction count is exact per run; task_clock
-# (CPU time) needs no PMU; wall time needs nothing.
-TRIAGE_METRICS = ("instructions", "task_clock", "wall")
+# Cost metrics. cpu (the child's CPU time from getrusage) covers the child's
+# whole life and needs nothing, so auto uses it. The perf counters attach to
+# the child after it has started: under load a short run is missed in part
+# or almost whole (start-up read as 7 us instead of ~700 us), and the min of
+# --repeat picks the most-truncated reading, so they are opt-in. Wall time
+# is inflated by load on other cores.
+TRIAGE_METRICS = ("cpu", "instructions", "task_clock", "wall")
+
+
+def _child_cpu_us() -> int:
+    """CPU time (user + sys, µs) of every reaped child so far."""
+    import resource
+
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return round((r.ru_utime + r.ru_stime) * 1e6)
 
 
 def _parse_region(text: str) -> tuple[int, int]:
@@ -3093,10 +3105,10 @@ def _parse_region(text: str) -> tuple[int, int]:
 def _triage_runner(args):
     """``(cost_of, metric, stop)``: data -> cost, None when the run timed out or failed.
 
-    A spawned target is measured with perf counters on the child (the
-    ``--metric`` one, or with ``auto`` the first that counts on a probe run
-    of *probe*); an in-process .so only by wall time, since its counters
-    would include the loader.
+    A spawned target is measured by the ``--metric`` counter; ``auto`` is
+    the child's CPU time (wall time if a probe run of *probe* reads 0). An
+    in-process .so only by wall time, since its counters would include the
+    loader.
     """
     from fuzzer_tool.adapters.process import run_target_file, run_target_stdin
 
@@ -3114,20 +3126,18 @@ def _triage_runner(args):
         return cost_so, "wall", stop
 
     perf = None
-    if args.metric in ("auto", "instructions", "task_clock"):
+    if args.metric in ("instructions", "task_clock"):
         from fuzzer_tool.adapters.perf_event import PerfCounters
 
-        names = ["instructions", "task_clock"] if args.metric == "auto" else [args.metric]
-        perf = PerfCounters(names)
+        perf = PerfCounters([args.metric])
         if not perf.available:
-            if args.metric != "auto":
-                raise ValueError(f"--metric {args.metric}: perf_event_open is not available")
-            perf = None
+            raise ValueError(f"--metric {args.metric}: perf_event_open is not available")
 
     env = os.environ.copy()
     tmp_dir = Path(tempfile.mkdtemp(prefix="triage_")) if args.file_mode else None
 
     def run_once(data: bytes) -> tuple[float | None, dict[str, int]]:
+        cpu0 = _child_cpu_us()
         t = time.perf_counter()
         if tmp_dir is not None:
             rc, err, _pid = run_target_file(
@@ -3145,6 +3155,8 @@ def _triage_runner(args):
             )
         wall = time.perf_counter() - t
         counts = perf.read_and_reset() if perf is not None else {}
+        # The spawn reaps its child before returning, so the delta is this run's.
+        counts["cpu"] = _child_cpu_us() - cpu0
         if _probe_failed(rc, err):
             return None, counts
         return wall, counts
@@ -3158,7 +3170,7 @@ def _triage_runner(args):
     metric = args.metric
     if metric == "auto":
         _wall, counts = run_once(args.probe)
-        metric = next((m for m in TRIAGE_METRICS[:2] if counts.get(m, 0) > 0), "wall")
+        metric = "cpu" if counts.get("cpu", 0) > 0 else "wall"
 
     def cost_of(data: bytes) -> float | None:
         wall, counts = run_once(data)
@@ -9799,8 +9811,9 @@ def _build_parser() -> _Parsers:
         "--metric",
         choices=["auto", *TRIAGE_METRICS],
         default="auto",
-        help="Cost per run: instructions (needs a PMU), task_clock (CPU time), wall; "
-        "auto picks the first that counts (default: auto)",
+        help="Cost per run: cpu (child CPU time, getrusage), instructions / task_clock "
+        "(perf counters: attached after the child starts, so short runs undercount "
+        "under load), wall; auto = cpu (default: auto)",
     )
     triage_parser.add_argument(
         "--points", type=int, default=4, help="Usable sizes to fit per shape (default: 4)"
