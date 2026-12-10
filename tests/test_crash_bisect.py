@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from fuzzer_tool.adapters.git_worktree import BisectStep, GitWorktree
 from fuzzer_tool.services.crash_bisect import (
     BisectMode,
     BisectVerdict,
@@ -258,3 +259,29 @@ def test_cli_end_to_end_and_exit_codes(repo, crash_file, tmp_path):
         env=env,
     )
     assert bad.returncode == 1
+
+
+SHA = "a" * 40
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{SHA} is the first bad commit",  # git 2.43
+        f"{SHA} is the first 'bad' commit",  # git 2.56 quotes the term
+    ],
+)
+def test_regression_first_bad_line_any_git(line):
+    """Unparsed, the culprit line never ends the bisect: _search loops forever."""
+    wt = GitWorktree(".")
+
+    assert wt._step(f"{line}\ncommit {SHA}\n") is BisectStep.FOUND
+    assert wt.culprit == SHA
+
+
+def test_first_good_line_not_a_culprit():
+    """Adversarial: a 'good' term line must not parse as the first bad commit."""
+    wt = GitWorktree(".")
+
+    assert wt._step(f"{SHA} is the first 'good' commit\n") is BisectStep.CONTINUE
+    assert wt.culprit is None

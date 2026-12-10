@@ -243,6 +243,8 @@ class TestSignedAssign:
 
 
 FOUR = sim.Spec(n_fields=4, per_field=30, overlap=0.5, reject=24)
+ICA_START_SEEDS = range(50)
+ICA_MIN_RECOVERY = 0.8  # measured 0.90-0.96 across OpenBLAS kernels
 
 
 class TestImprovedArms:
@@ -254,14 +256,23 @@ class TestImprovedArms:
 
     @pytest.mark.parametrize("arm", ["ica_fix", "vmax"])
     def test_recovers_four_overlapping_fields(self, arm):
-        """The tetrahedron case where logcosh ICA scored ~0.69."""
+        """The tetrahedron case where logcosh ICA scored ~0.69.
+
+        ica_fix is scored as a rate over ICA_START_SEEDS: ~10% of random
+        starts merge two fields, and which ones depends on the BLAS kernel
+        (seed 34 passed on Intel, failed on CI). The rate does not.
+        """
         offs, rows, truth = sim.planted(RandPool(seed=33), FOUR)
-        got = (
-            sim.ica_fix_labels(offs, rows, RandPool(seed=34))
-            if arm == "ica_fix"
-            else sim.vmax_labels(offs, rows)
-        )
-        assert adjusted_rand(truth, got) >= 0.95
+        if arm == "vmax":
+            assert adjusted_rand(truth, sim.vmax_labels(offs, rows)) >= 0.95
+            return
+
+        scores = [
+            adjusted_rand(truth, sim.ica_fix_labels(offs, rows, RandPool(seed=s)))
+            for s in ICA_START_SEEDS
+        ]
+        recovered = sum(a >= 0.95 for a in scores) / len(scores)
+        assert recovered >= ICA_MIN_RECOVERY
 
     def test_vmax_keeps_pc1_field_without_reject(self):
         spec = sim.Spec(n_fields=4, per_field=30, overlap=0.5, reject=0)

@@ -38,7 +38,9 @@ pytestmark = pytest.mark.skipif(not shutil.which("clang"), reason="clang missing
 _BODIES = {
     "quick": f"return {_RETURNED};",
     # Re-arm the loader's timer to 1 ms, then sit in libc's memset: the tick
-    # lands there (first touch of 64 MB is far past 1 ms).
+    # lands there. First touch of 16 MB (~10 ms) is far past 1 ms and far
+    # under the ~205 ms deferral cap; 64 MB (~40 ms idle) crossed the cap on
+    # a loaded 2-vCPU CI runner and jumped.
     "memset": (
         "struct itimerval t = {.it_value = {.tv_usec = 1000}}; setitimer(ITIMER_REAL, &t, 0);"
         f" memset(big, 1, sizeof big); return {_RETURNED};"
@@ -66,7 +68,7 @@ _BODIES = {
 }
 _PRELUDE = (
     "#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n"
-    "#include <sys/time.h>\nchar big[64 << 20];  /* exported: memset is no dead store */\n"
+    "#include <sys/time.h>\nchar big[16 << 20];  /* exported: memset is no dead store */\n"
     "#include <stdio.h>\n#include <pthread.h>\nstatic FILE *f;\n"
     "static void *put(void *a) { fputc('x', (FILE *)a); fflush((FILE *)a); return 0; }\n"
     "enum { N = 4096 }; static void *p[N];\n"

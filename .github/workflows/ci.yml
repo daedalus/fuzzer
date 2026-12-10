@@ -127,10 +127,11 @@ jobs:
         run: mypy src/
 
       # Coverage once: it slows every test, and four identical reports add nothing.
+      # loadfile: a file's tests share one worker, so module fixtures run once.
       - name: Run tests
         run: |
           if [ "${{ matrix.python-version }}" = "3.12" ]; then
-            pytest --cov=fuzzer_tool --cov-report=term-missing
+            pytest -n auto --dist loadfile --cov=fuzzer_tool --cov-report=term-missing
           else
-            pytest
+            pytest -n auto --dist loadfile
           fi

@@ -152,7 +152,9 @@ class TestMain:
             while inbox.received < 2:
                 assert time.monotonic() < deadline, "seeds never arrived"
                 time.sleep(0.01)
-            assert [inbox.pop(), inbox.pop()] == [PNG, TXT]
+            # One connection per seed, read on its own thread: arrival order is
+            # not send order. Send order: test_sent_bloom_second_run_sends_nothing.
+            assert sorted([inbox.pop(), inbox.pop()]) == sorted([PNG, TXT])
         finally:
             inbox.close()
 

@@ -9,6 +9,7 @@ import sys
 import time
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -182,21 +183,44 @@ def _write(tmp_path: Path, name: str, data: bytes) -> Path:
     return p
 
 
+def _recording_sink(sent: list[bytes], real_sink):
+    """Wrap a tcp_sink factory to log send order.
+
+    Order is checked at the sender: the inbox reads each connection on its
+    own thread, so under load it may queue them out of send order.
+    """
+
+    def factory(host, port, delay):
+        send = real_sink(host, port, delay)
+
+        def record(data):
+            sent.append(data)
+            send(data)
+
+        return record
+
+    return factory
+
+
 class TestMain:
     def test_sends_every_message_in_file_order(self, tmp_path, capsys):
         f1 = _write(tmp_path, "data_1", _blob(SAMPLES[Media.PNG], SAMPLES[Media.JPG]))
         f2 = _write(tmp_path, "data_2", _blob(SAMPLES[Media.WEBP]))
+        want = [SAMPLES[Media.PNG], SAMPLES[Media.JPG], SAMPLES[Media.WEBP]]
+        sent: list[bytes] = []
         inbox = TcpSeedInbox(0)
         try:
             argv = [str(f1), str(f2), "--port", str(inbox.port), "--delay", "0"]
-            assert bfs.main(argv) == 0
+            with patch.object(ccs, "tcp_sink", _recording_sink(sent, ccs.tcp_sink)):
+                assert bfs.main(argv) == 0
 
             deadline = time.monotonic() + WAIT_S
             while inbox.received < 3:
                 assert time.monotonic() < deadline, "seeds never arrived"
                 time.sleep(0.01)
             got = [inbox.pop() for _ in range(3)]
-            assert got == [SAMPLES[Media.PNG], SAMPLES[Media.JPG], SAMPLES[Media.WEBP]]
+            assert sent == want
+            assert sorted(got) == sorted(want)
             assert "[*] sent 3 seeds (" in capsys.readouterr().out
         finally:
             inbox.close()

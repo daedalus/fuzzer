@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from fuzzer_tool.services import corpus_manager as cm_service
 from fuzzer_tool.services.corpus_manager import CorpusManager
 from fuzzer_tool.services.crash_gdb import MAX_PENDING, CrashGdbQueue, TraceMode
 from fuzzer_tool.services.fuzz_round import FuzzRound
+from tests.support.proc_wait import KILL_DEADLINE_S, exits
 from tests.test_crash_explain import ASAN_STDERR, _Fuzzer
 
 GDB_MARK = "=== GDB crash replay ==="
@@ -114,15 +116,19 @@ def test_adversarial_hung_gdb_is_killed(tmp_path, release):
     assert FRAME not in txt
     assert "Signal: SIGSEGV" in d["gdb_replay"]
     assert q.pending == 0
-    assert not _alive(int(Path(f"{release}.child").read_text()))
+    assert exits(int(Path(f"{release}.child").read_text()), KILL_DEADLINE_S)
 
 
-def _alive(pid: int) -> bool:
-    """Running, not a zombie awaiting its (dead) parent's reap."""
+def test_regression_exits_waits_for_late_kill():
+    """A kill landing after the check started is still seen; a live pid is not."""
+    proc = subprocess.Popen(["sleep", "60"])
     try:
-        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except FileNotFoundError:
-        return False
+        assert not exits(proc.pid, 0.05)
+        proc.kill()
+        assert exits(proc.pid, KILL_DEADLINE_S)
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def test_adversarial_evicted_crash_not_recreated(tmp_path, release):

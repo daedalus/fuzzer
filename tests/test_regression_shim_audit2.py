@@ -645,6 +645,7 @@ def test_regression_ctx_base_cache_writer_claims_slot(tmp_path):
 # each. A plain |= loses one bit when the two load-or-store pairs overlap.
 _NODE_BITS = r"""
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -661,8 +662,10 @@ static atomic_int stop;
 static void *prober(void *a) {
     long me = (long)a, seen = 0;
     for (;;) {
-        while (atomic_load(&go[me]) == seen)
+        while (atomic_load(&go[me]) == seen) {
             if (atomic_load(&stop)) return 0;
+            sched_yield();   /* 3 spinners on a 2-vCPU runner: hand the CPU over */
+        }
         seen++;
         __afl_probe_distance((uint64_t)me + 1);
         atomic_fetch_add(&done, 1);
@@ -688,7 +691,7 @@ int main(void) {
     for (long r = 1; r <= ROUNDS; r++) {
         bitmap[0] = 0;
         for (int i = 0; i < THREADS; i++) atomic_store(&go[i], r);
-        while (atomic_load(&done) != r * THREADS) {}
+        while (atomic_load(&done) != r * THREADS) sched_yield();
         lost += bitmap[0] != BOTH_BITS;
     }
 

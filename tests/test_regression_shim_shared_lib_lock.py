@@ -126,8 +126,16 @@ def test_control_probe_alone(build):
 
 @requires_clang
 def test_regression_shim_shared_lib_lock(build):
-    """Lock held in a shared library past the budget: defer until it returns."""
-    assert _rcs(build, "LQ") == [RETURNED] * 2
+    """Lock held in a shared library past the budget: defer until it returns.
+
+    L itself may report either: the budget did expire, so a deferred tick
+    that lands after spin_locked returns (preempted in that window on a
+    loaded CI runner) jumps from target code, lock already released. The
+    leak shows on Q, which wedges if the jump happened inside the lock.
+    """
+    rc_l, rc_q = _rcs(build, "LQ")
+    assert rc_l in (RETURNED, GUARD_TIMEOUT_RC)
+    assert rc_q == RETURNED
 
 
 @requires_clang

@@ -504,9 +504,10 @@ def lmn_test(data: bytes, l: int = 4, m: int = 4, n: int = 4) -> float:  # noqa:
     (bit-plane data, packed flag/value pairs) can pass every contiguous test
     while failing this one the moment the gap lines up with the stride.
 
-    As with serial_test, overlapping windows are not independent draws, so
-    the chi-square is an approximation rather than an exact tail; treat this
-    as a fuzzer classification signal, not a certified statistical test.
+    Overlapping windows are not independent draws: a raw chi-square on their
+    counts gave U-shaped null p-values (~2x the nominal rejection rate). The
+    statistic is taken in the Walsh basis instead, where it is exact (see
+    _lmn_weights).
     """
     if l < 1 or n < 0 or m < 0:
         return 1.0
@@ -525,9 +526,58 @@ def lmn_test(data: bytes, l: int = 4, m: int = 4, n: int = 4) -> float:  # noqa:
     for k in range(l + m, span):
         idx = (idx << 1) | ext[k : k + total]
     counts = np.bincount(idx, minlength=1 << w)
-    exp = total / float(1 << w)
-    x2 = float(np.sum((counts - exp) ** 2) / exp)
-    return chisq_sf(x2, (1 << w) - 1)
+    walsh = _fwht(counts.astype(np.float64))
+    weights, df = _lmn_weights(l, m, n)
+    x2 = float(walsh * walsh @ weights) / total
+    return chisq_sf(x2, df)
+
+
+def _fwht(a: np.ndarray) -> np.ndarray:
+    """Fast Walsh-Hadamard transform: out[t] = sum_v a[v] * (-1)^popcount(v & t)."""
+    a = a.copy()
+    h = 1
+    while h < a.size:
+        pairs = a.reshape(-1, 2, h)
+        lo, hi = pairs[:, 0, :].copy(), pairs[:, 1, :]
+        pairs[:, 0, :] += hi
+        pairs[:, 1, :] = lo - hi
+        h *= 2
+    return a
+
+
+@cache
+def _lmn_weights(l: int, m: int, n: int) -> tuple[np.ndarray, int]:  # noqa: E741
+    """Per-Walsh-coefficient weights 1/mult(T) and the chi-square df.
+
+    Window bit j sits at stream offset pos[j]. Coefficient T sums the parity
+    of offsets P(T) over every circular position, so any translate P(T)+d
+    that also fits the window gives the *same* sum. Each translation class
+    is one N(0, n) variable, so weighting by 1/mult(T) counts it once:
+
+        x2 = sum_T W_T^2 / (n * mult(T))  ~  chi2(#classes)
+
+    Contiguous (m=0): #classes = 2^(w-1), NIST's nabla-psi^2 df.
+    """
+    w = l + n
+    span = l + m + n
+    pos = np.array([*range(l), *range(l + m, span)], dtype=np.int64)
+
+    # Each T (MSB = window bit 0) as a bitmask over stream offsets.
+    t = np.arange(1 << w, dtype=np.int64)
+    bits = (t[:, None] >> (w - 1 - np.arange(w))) & 1
+    offs = bits @ (np.int64(1) << pos)
+    window = int((np.int64(1) << pos).sum())
+
+    # mult(T): shifts d with (P(T) + d) still inside the window.
+    mult = np.zeros(t.size, dtype=np.int64)
+    for d in range(-(span - 1), span):
+        moved = offs << d if d >= 0 else offs >> -d
+        lost = 0 if d >= 0 else offs & ((1 << -d) - 1)
+        mult += (lost == 0) & ((moved & ~window) == 0)
+
+    weights = np.zeros(t.size)
+    weights[1:] = 1.0 / mult[1:]
+    return weights, round(weights.sum())
 
 
 def gorilla_test(data: bytes, lag: int = 2) -> float:

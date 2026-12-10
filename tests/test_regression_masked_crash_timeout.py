@@ -34,6 +34,7 @@ from fuzzer_tool.adapters.process import (
 )
 from fuzzer_tool.services import runner as runner_mod
 from fuzzer_tool.services.runner import TargetRunner
+from tests.support.proc_wait import exits
 
 REPORT = "==1==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x1\n"
 
@@ -57,15 +58,6 @@ def script(tmp_path):
     for path in made:
         if os.path.exists(path):
             os.unlink(path)
-
-
-def _alive(pid: int) -> bool:
-    """True when *pid* runs and is not a zombie (PID 1 may never reap it)."""
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().split(") ")[1].split()[0] != "Z"
-    except (OSError, IndexError):
-        return False
 
 
 def _kill_all(pids: list[int]) -> None:
@@ -121,7 +113,7 @@ def test_regression_loader_kills_grandchild_on_timeout(script, tmp_path):
         fs.stop()
 
     pids = [int(p) for p in pidfile.read_text().split()]
-    survivors = [p for p in pids if _alive(p)]
+    survivors = [p for p in pids if not exits(p)]
     _kill_all(survivors)
 
     assert rc == -1
