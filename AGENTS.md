@@ -24,7 +24,7 @@ fuzzer, not just the target.
    - New fuzz targets are wired into `tools/build_targets.sh` rather than built by hand.
    - New schedulers register in `_OPERATOR_STRATEGY_NAMES` and follow the `select_op`/`record`/`bandit_stats` interface.
    - If a convention appears wrong, fix it in one place for everything rather than working around it locally, and say so.
-2. Never bypass the pre-commit hooks (`--no-verify`). Fix the warnings, then recommit. A fresh clone has no hooks installed, so `git commit` silently runs none of them (ruff, gitlint, impactguard, quadfix lint): before the first commit in a clone, run `pip install pre-commit` then `pre-commit install`, and check that `.git/hooks/pre-commit` exists.
+2. Never bypass the pre-commit hooks (`--no-verify`). Fix the warnings, then recommit. A fresh clone has no hooks installed, so `git commit` silently runs none of them (ruff, gitlint, impactguard, quadfix lint): before the first commit in a clone, run `pip install pre-commit impactguard` then `pre-commit install`, and check that `.git/hooks/pre-commit` exists. ImpactGuard is a `language: system` hook: pre-commit does not install it, and the hook fails with `impactguard-check-staged not found` until pip has.
 3. Always fix impactguard breaking changes.
 4. Always use clang, never gcc (build scripts prefer clang automatically).
 5. Stop suggesting `use_direct_lite = False` to work around ASAN in `direct_lite` mode — debug the root cause instead.
