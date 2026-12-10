@@ -87,6 +87,15 @@ def _cubic(data: bytes) -> int:
     return x & (x >> 1) & (x >> 2) ^ 0x1234
 
 
+EXP_P = 1000003  # prime; 5 generates
+
+
+def _exp(data: bytes) -> int:
+    x = int.from_bytes(data[49:53], "little")
+    return 7 * pow(5, x, EXP_P) % EXP_P
+
+
+EXP_TARGET = 7 * pow(5, 0x0BADF00D, EXP_P) % EXP_P
 POLY_TARGET = (0x13572468**2 + 3 * 0x13572468 + 7) & 0xFFFFFFFF
 QUAD_TARGET = _quad16(0xBEEF)
 
@@ -110,6 +119,7 @@ ROT_GATE = (_rot, HELLO)
 HASH_GATE = (lambda d: _u32(_avalanche(d)), _u32(0x46044640))
 POLY_GATE = (lambda d: _u32(_poly(d)), _u32(POLY_TARGET))
 QUAD_GATE = (lambda d: _quad(d).to_bytes(2, "little"), QUAD_TARGET.to_bytes(2, "little"))
+EXP_GATE = (lambda d: _u32(_exp(d)), _u32(EXP_TARGET))
 CUBIC_GATE = (lambda d: _cubic(d).to_bytes(2, "little"), (0x1234 ^ 0x0101).to_bytes(2, "little"))
 
 
@@ -133,8 +143,9 @@ def _search(gate, families, max_execs=400):
         (ROT_GATE, lambda d: _rot(d) == HELLO),
         (POLY_GATE, lambda d: _poly(d) == POLY_TARGET),
         (QUAD_GATE, lambda d: _quad(d) == QUAD_TARGET),
+        (EXP_GATE, lambda d: _exp(d) == EXP_TARGET),
     ],
-    ids=["gf2_syndrome", "additive_sum", "bytemap_rot13", "poly_mod", "gf2_quadratic"],
+    ids=["gf2_syndrome", "additive_sum", "bytemap_rot13", "poly_mod", "gf2_quadratic", "exp_mod"],
 )
 def test_derived_family_queues_a_satisfying_input(gate, holds):
     svc, cands = _search(gate, Families.DERIVED)
@@ -146,8 +157,8 @@ def test_derived_family_queues_a_satisfying_input(gate, holds):
 
 @pytest.mark.parametrize(
     "gate",
-    [SYND_GATE, SUM_GATE, ROT_GATE, POLY_GATE, QUAD_GATE],
-    ids=["gf2", "sum", "rot13", "poly", "quad"],
+    [SYND_GATE, SUM_GATE, ROT_GATE, POLY_GATE, QUAD_GATE, EXP_GATE],
+    ids=["gf2", "sum", "rot13", "poly", "quad", "exp"],
 )
 def test_modular_family_alone_does_not_solve_derived_gates(gate):
     """Falsification: without --derived-cmp these gates stay closed."""
@@ -167,6 +178,25 @@ def test_poly_and_quad_families_are_counted():
     assert svc.stats["poly"] >= 1
     svc, _ = _search(QUAD_GATE, Families.DERIVED)
     assert svc.stats["gf2q"] >= 1
+
+
+def test_exp_family_is_counted():
+    svc, _ = _search(EXP_GATE, Families.DERIVED)
+    assert svc.stats["exp_solved"] >= 1
+    assert "poly" not in svc.stats
+
+
+def test_exp_hard_order_queues_nothing():
+    """Adversarial: ord(4) mod a safe prime has a 63-bit prime factor."""
+    safe = 18446744073709550147
+
+    def gate(d):
+        return pow(4, int.from_bytes(d[49:53], "little"), safe).to_bytes(8, "little")
+
+    svc, cands = _search((gate, pow(4, 0x0BADF00D, safe).to_bytes(8, "little")), Families.DERIVED)
+
+    assert svc.stats["exp_hard"] >= 1
+    assert not any(gate(c) == pow(4, 0x0BADF00D, safe).to_bytes(8, "little") for c in cands)
 
 
 def test_cubic_gf2_gate_is_not_fitted_as_quadratic():
