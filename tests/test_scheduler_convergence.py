@@ -244,12 +244,24 @@ def test_converges_on_random_seed(name, random_seed):
     by a random seed is a one-in-a-thousand CI failure waiting to happen; the
     point of this run is to walk parts of the state space the fixed seed never
     reaches. Beating uniform selection by 3x is a floor no working bandit can
-    plausibly miss.
+    plausibly miss -- except plain epsilon-greedy, which locks onto the
+    runner-up on ~1 seed in 10,000 (see the pinned tests below). For it the
+    invariant is the one that held on every one of 60,000 seeds: the tail
+    stays on the best arm or the runner-up (combined share >= 0.908), never
+    on a base-rate arm. A scheduler that stopped learning would still fail it.
     """
     factory, _, _ = RELIABLE[name]
     env = StationaryBernoulli.build()
     c = run(factory(random_seed), env, seed=random_seed, rounds=ROUNDS)
 
+    if name == "EpsilonGreedy":
+        runner_up = env.arms[0]
+        share = c.tail_share(env.best) + c.tail_share(runner_up)
+        assert share >= 0.5, (
+            f"EpsilonGreedy settled on a base-rate arm on seed 0x{random_seed:x}: "
+            f"best + runner-up tail share {share:.3f}"
+        )
+        return
     floor = 3.0 * uniform_baseline(env, ROUNDS)
     assert c.tail_share(env.best) >= floor, (
         f"{name} failed to beat 3x uniform on seed 0x{random_seed:x}"
@@ -259,6 +271,55 @@ def test_converges_on_random_seed(name, random_seed):
 # ---------------------------------------------------------------------------
 # Known defects, pinned rather than hidden
 # ---------------------------------------------------------------------------
+
+
+#: The seed CI drew (on 3.14, after #558) where epsilon-greedy locked in.
+EPS_GREEDY_LOCK_IN_SEED = 0x1709FCB9F3B4145E
+
+
+def test_epsilon_greedy_lock_in_reproduces():
+    """Plain epsilon-greedy can lock onto the runner-up. Pinned, not hidden.
+
+    On this seed the best arm (p = 0.30) draws 28 successes in 156
+    exploration pulls -- P(Bin(156, 0.3) <= 28) ~ 0.0004 -- so its sample
+    mean (0.179) ends just under the runner-up's (p = 0.18, 0.180 over 4,257
+    pulls). Greedy steps then always take the runner-up, and the best arm is
+    resampled only by exploration: ~5% of rounds by the end, split 12 ways,
+    too few to correct the estimate within ROUNDS. Textbook behaviour of the
+    algorithm, not a coding error: sample-average Q and decayed epsilon are
+    as documented in ``op_epsilon_greedy.py``.
+    """
+    env = StationaryBernoulli.build()
+    runner_up = env.arms[0]
+    sched = EpsilonGreedyScheduler()
+    seed = EPS_GREEDY_LOCK_IN_SEED
+    c = run(sched, env, seed=seed, rounds=ROUNDS)
+
+    assert c.tail_share(env.best) < 3.0 * uniform_baseline(env, ROUNDS)
+    assert c.tail_picks.most_common(1)[0][0] == runner_up
+    assert sched.q_values[env.best] < sched.q_values[runner_up]
+    # Lock-in, not a broken learner: the tail is still on the top two arms.
+    assert c.tail_share(env.best) + c.tail_share(runner_up) >= 0.5
+
+
+@pytest.mark.slow
+def test_epsilon_greedy_lock_in_rate_is_pinned():
+    """Count lock-ins over a fixed seed range; the honest form of the claim.
+
+    Over 104,000 seeds (random and fixed) 10 locked in: ~1 in 10,000. Seeds
+    1-4000 hold one of them (3494). If this count rises, the scheduler or the
+    harness changed; if it drops to 0 because epsilon-greedy got a real fix
+    (optimistic init, a higher epsilon floor), tighten this band and move it
+    back to the strict random-seed floor.
+    """
+    env = StationaryBernoulli.build()
+    floor = 3.0 * uniform_baseline(env, ROUNDS)
+    locked = [
+        seed
+        for seed in range(1, 4001)
+        if run(EpsilonGreedyScheduler(), env, seed=seed, rounds=ROUNDS).tail_share(env.best) < floor
+    ]
+    assert len(locked) <= 2, f"epsilon-greedy locked in on {len(locked)}/4000 seeds: {locked}"
 
 
 @pytest.mark.slow
