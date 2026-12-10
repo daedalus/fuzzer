@@ -45,6 +45,7 @@ import shutil
 import statistics
 import sys
 import tempfile
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,6 +61,7 @@ from fuzzer_tool.core.exact_tests import (  # noqa: E402
     mixture_e_value,
     wilcoxon_signed_rank,
 )
+from fuzzer_tool.core.minimax_regret import mixed_minimax, ratio_regret  # noqa: E402
 from fuzzer_tool.core.state_store import StateStore  # noqa: E402
 from fuzzer_tool.services.mutant_kill import KillScorer, KillSetError  # noqa: E402
 
@@ -1228,13 +1230,17 @@ def cmd_analyse(args: argparse.Namespace) -> int:
 
     # Compute and output risk matrix if requested
     if args.risk_matrix:
-        risk_matrix = compute_risk_matrix({**loaded, args.baseline: base})
+        every = {**loaded, args.baseline: base}
+        kind = Regret(getattr(args, "regret", Regret.H2H.value))
+        matrix = compute_savage_matrix if kind is Regret.SAVAGE else compute_risk_matrix
+        risk_matrix = matrix(every)
         print("\nRisk Matrix (for minimax-robust scheduler selection):")
         print("Format: {scheduler: {target: mean_regret}}")
         print(json.dumps(risk_matrix, indent=2))
-        arm, regret, held = holdout_minimax({**loaded, args.baseline: base})
+        arm, regret, held = holdout_minimax(every, matrix)
         held_s = "n/a" if held is None else f"{held:.3f}"
         print(f"\nminimax-robust arm: {arm} (worst-target regret {regret:.3f}, held-out {held_s})")
+        _print_mixture(risk_matrix)
 
     print(
         "\nMcNemar is the test to read: the matrix is paired by construction. "
@@ -1324,6 +1330,58 @@ def compute_risk_matrix(loaded: dict[str, list[dict]]) -> dict[str, dict[str, fl
     }
 
 
+class Regret(Enum):
+    """Regret definition behind ``--risk-matrix``."""
+
+    H2H = "h2h"  # 1 - mean head-to-head score
+    SAVAGE = "savage"  # 1 - edges / best arm's edges, per cell
+
+
+# Weights under this share are noise in the printed mixture.
+_MIN_SHOWN = 0.005
+
+
+def compute_savage_matrix(loaded: dict[str, list[dict]]) -> dict[str, dict[str, float]]:
+    """Savage regret on edges: mean over seeds of ``1 - edges / best edges``.
+
+    Per (target, seed) cell, replicates are averaged per arm and the best arm
+    sets the scale, so targets of different size are comparable and a gap of
+    1 edge reads differently from a gap of 99. Cells without coverage are not
+    data; a cell where fewer than two arms ran says nothing about regret and
+    is skipped. An arm with no cell on a target gets 1.0: no evidence is the
+    least favourable case.
+    """
+    arms = list(loaded)
+    targets = sorted({r["target"] for rows in loaded.values() for r in rows})
+    if not arms or not targets:
+        return {}
+
+    cells: dict[tuple[str, int], dict[str, list[int]]] = {}
+    for arm, rows in loaded.items():
+        for r in rows:
+            if r["coverage_attached"]:
+                cells.setdefault((r["target"], r["seed"]), {}).setdefault(arm, []).append(
+                    r["edges"]
+                )
+
+    regrets: dict[str, dict[str, list[float]]] = {a: {t: [] for t in targets} for a in arms}
+    for (target, _), per_arm in cells.items():
+        if len(per_arm) < min(2, len(arms)):
+            continue
+        mean_edges = {a: statistics.fmean(v) for a, v in per_arm.items()}
+        for arm, reg in ratio_regret(mean_edges).items():
+            regrets[arm][target].append(reg)
+
+    return {a: {t: statistics.fmean(v) if v else 1.0 for t, v in regrets[a].items()} for a in arms}
+
+
+def _print_mixture(risk_matrix: dict[str, dict[str, float]]) -> None:
+    """Mixed-strategy minimax: can beat the best pure arm, never loses to it."""
+    weights, worst = mixed_minimax(risk_matrix)
+    shown = ", ".join(f"{a} {w:.0%}" for a, w in weights.items() if w >= _MIN_SHOWN)
+    print(f"mixed minimax: {shown} (worst-target regret {worst:.3f})")
+
+
 def minimax_arm(risk_matrix: dict[str, dict[str, float]]) -> tuple[str, float]:
     """Arm minimizing its worst-target regret, and that regret ("", 0.0 if empty).
 
@@ -1347,7 +1405,9 @@ def _seed_fold(loaded: dict[str, list[dict]], seeds: set) -> dict[str, list[dict
     return {arm: [r for r in rows if r["seed"] in seeds] for arm, rows in loaded.items()}
 
 
-def holdout_minimax(loaded: dict[str, list[dict]]) -> tuple[str, float, float | None]:
+def holdout_minimax(
+    loaded: dict[str, list[dict]], matrix=compute_risk_matrix
+) -> tuple[str, float, float | None]:
     """Minimax arm, its in-sample worst regret, and a 2-fold held-out regret.
 
     Picking and scoring on the same seeds reports the winner's own noise as
@@ -1356,7 +1416,7 @@ def holdout_minimax(loaded: dict[str, list[dict]]) -> tuple[str, float, float | 
     wins: each fold's pick shows regret 0, scores 1 held out. None below 2
     seeds.
     """
-    arm, regret = minimax_arm(compute_risk_matrix(loaded))
+    arm, regret = minimax_arm(matrix(loaded))
     seeds = sorted({r["seed"] for rows in loaded.values() for r in rows})
     if len(seeds) < 2:
         return arm, regret, None
@@ -1364,8 +1424,8 @@ def holdout_minimax(loaded: dict[str, list[dict]]) -> tuple[str, float, float | 
     folds = (set(seeds[0::2]), set(seeds[1::2]))
     held = []
     for pick, score in (folds, folds[::-1]):
-        picked, _ = minimax_arm(compute_risk_matrix(_seed_fold(loaded, pick)))
-        risk = compute_risk_matrix(_seed_fold(loaded, score))
+        picked, _ = minimax_arm(matrix(_seed_fold(loaded, pick)))
+        risk = matrix(_seed_fold(loaded, score))
         held.append(max(risk[picked].values()))
     return arm, regret, statistics.fmean(held)
 
@@ -1443,6 +1503,13 @@ def main() -> int:
         "--risk-matrix",
         action="store_true",
         help="output risk matrix for minimax-robust scheduler selection",
+    )
+    a.add_argument(
+        "--regret",
+        choices=[k.value for k in Regret],
+        default=Regret.H2H.value,
+        help="with --risk-matrix: h2h = 1 - head-to-head score; "
+        "savage = 1 - edges / best arm's edges per cell (scale-free across targets)",
     )
     a.set_defaults(func=cmd_analyse)
 
