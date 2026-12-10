@@ -48,6 +48,15 @@ def _records(num: int, stride: int, seed: int = 0, header: int = 2) -> bytes:
     return b"".join(magic + rng.randbytes(stride - header) for _ in range(num))
 
 
+def _template_records(num: int, stride: int, seed: int, header: int) -> bytes:
+    """Random ``header`` + ``num`` records sharing a template; the last quarter varies."""
+    rng = random.Random(seed)
+    fixed = stride - stride // 4
+    template = rng.randbytes(fixed)
+    recs = b"".join(template + rng.randbytes(stride - fixed) for _ in range(num))
+    return rng.randbytes(header) + recs
+
+
 class TestEstimateRecordSize:
     def test_stride8_detected(self):
         buf = _records(64, 8, seed=1)
@@ -87,6 +96,24 @@ class TestEstimateRecordSize:
         buf = _records(1250, 8, seed=7)  # 10000 bytes, stride 8
         assert len(buf) > 4096
         assert estimate_record_size(buf) == 8
+
+    def test_regression_record_size_short_lag(self):
+        # Records sharing most bytes: the shared template's own short-lag
+        # correlation repeats in every record and cleared the 0.10 floor,
+        # so lags 4-11 won over the true stride (L=32: 2/200 correct).
+        for stride in (16, 32, 64):
+            buf = _template_records(40, stride, seed=stride, header=37)
+            assert estimate_record_size(buf) == stride
+
+    def test_identical_records_after_header(self):
+        # Adversarial: fully repeated records behind a random header.
+        buf = random.Random(9).randbytes(100) + random.Random(10).randbytes(24) * 40
+        assert estimate_record_size(buf) == 24
+
+    def test_template_noise_rejected(self):
+        # Falsification: the dominance gate must not turn noise into a stride.
+        for n in (128, 512, 4096):
+            assert estimate_record_size(random.Random(n).randbytes(n)) is None
 
     def test_large_buffer_equals_window_prefix(self):
         # The windowed path analyzes exactly data[:4096] with the same limit

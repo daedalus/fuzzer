@@ -116,6 +116,7 @@ All pair against `pos-arena-uniform`.
 | e-means (`--pos-emeans`, `--pos-emeans-tau`) | 1-D e-means codebook of gain offsets | S | `pos-arena-emeans`; then `pos-arena-emeans-revive` at tau 0.1 and 0.3 vs tau 0 (SuperEMeans post: 0.3 beat 0.1 at d >= 1024; faiss: revival hurts at d <= 2). Must beat `changed`/`kadane` |
 | Fibonacci vs round robin | Bin visit order | N | `--reps >= 3` on png_read (ledger #10-#12 null; fuzzgoat runs do not count, see TODO) |
 | Phase lock | Record-stride extrapolation of TE map | U | lock rate by stride; 64-byte TE cap cost |
+| Stride dominance gate (`FUNDAMENTAL_DOMINANCE`) | `estimate_record_size` rejects template short lags | S | master vs branch on png_read / ffmpeg (record formats; fuzzgoat is JSON); first log stride hit rate on their corpora |
 
 ## Operators
 
