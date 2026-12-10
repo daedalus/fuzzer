@@ -67,7 +67,7 @@ inputs to be permutations of the same set, which byte strings with repeated
 values are not. If the module is kept, that wrapper needs a real definition
 before it is wired anywhere.
 
-## 2. Quadratic corpus-minimization loops (quadfix run over `src/`)
+## 2. Quadratic corpus-minimization loops (fixed 2026-12-10: set beside the list, AB_LEDGER #205)
 
 `PYTHONPATH=src python -m quadfix "<fuzzer>/src/**/*.py" --json`: 683 files,
 11,301 functions. 852 functions get an `O(n^2)`-or-worse static bound,

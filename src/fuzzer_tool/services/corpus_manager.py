@@ -2624,6 +2624,12 @@ class CorpusManager:
         credit_floor = self._credit_floor(credit)
 
         subtree_drops: set[str] = set()
+        # Membership in *unique* is tested per subtree member; a list scan
+        # there made pruning corpus x subtree. *unique* holds distinct seeds
+        # (deduplicated by content key), so a set gives the same answers,
+        # and dropping in one pass after the loop keeps the survivors' order.
+        live: set[bytes] | None = None
+        dropped: set[bytes] = set()
         for seed in f.corpus:
             sk = self.seed_key(seed)
             if sk in kept_keys or sk in subtree_drops:
@@ -2633,7 +2639,11 @@ class CorpusManager:
                 and f._lineage.subtree_weight(sk) < 1.0
                 and credit.get(sk, 0.0) < credit_floor
             ):
-                self._drop_subtree(sk, unique, key_to_seed, protected, subtree_drops)
+                if live is None:
+                    live = set(unique)
+                self._drop_subtree(sk, live, dropped, key_to_seed, protected, subtree_drops)
+        if dropped:
+            unique[:] = [s for s in unique if s not in dropped]
         self._reset_credit_clock()
 
     @staticmethod
@@ -2673,16 +2683,18 @@ class CorpusManager:
     def _drop_subtree(
         self,
         sk: str,
-        unique: list[bytes],
+        live: set[bytes],
+        dropped: set[bytes],
         key_to_seed: dict,
         protected: set[int],
         subtree_drops: set[str],
     ) -> None:
-        """Remove every unprotected seed of *sk*'s lineage subtree from *unique*."""
+        """Move every unprotected seed of *sk*'s lineage subtree from *live* to *dropped*."""
         for k in self.f._lineage.subtree_keys(sk):
             s = key_to_seed.get(k)
-            if s is not None and id(s) not in protected and s in unique:
-                unique.remove(s)
+            if s is not None and id(s) not in protected and s in live:
+                live.discard(s)
+                dropped.add(s)
             subtree_drops.add(k)
 
     def _recover_uncovered(self, unique: list[bytes], mandatory: set[int]) -> None:
@@ -2702,8 +2714,10 @@ class CorpusManager:
 
         recovered_count = 0
         recovered_edges: set[int] = set()
+        # Set beside the list: a list scan per corpus seed was corpus^2.
+        in_unique = set(unique)
         for seed in f.corpus:
-            if seed in unique:
+            if seed in in_unique:
                 continue
             sk = self.seed_key(seed)
             seed_edges = et.attributed_edges(sk)
@@ -2711,6 +2725,7 @@ class CorpusManager:
             if not hit:
                 continue
             unique.append(seed)
+            in_unique.add(seed)
             mandatory.add(id(seed))
             recovered_edges |= hit
             if f.corpus_dir:
@@ -2749,8 +2764,9 @@ class CorpusManager:
 
         # Add pruned seeds to the cuckoo seed filter if enabled
         if getattr(f, "cuckoo_seed_filter", None) is not None:
+            kept_seeds = set(unique)  # a list scan per corpus seed was corpus^2
             for seed in f.corpus:
-                if seed not in unique:
+                if seed not in kept_seeds:
                     h = self.seed_key(seed)
                     f.cuckoo_seed_filter.add(h)
                     # Discard recovered exemption so re-pruned seeds are filtered again
