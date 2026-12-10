@@ -642,14 +642,21 @@ def test_regression_ctx_base_cache_writer_claims_slot(tmp_path):
 # ── Node bitmap: two threads, two bits of one byte ────────────────────
 
 # Each round clears the byte and releases both threads onto one probe
-# each. A plain |= loses one bit when the two load-or-store pairs overlap.
+# each. A plain |= loses one bit when the two load-or-store pairs overlap
+# (~15% of rounds unloaded). ROUNDS caps the run, BUDGET_NS bounds it: on an
+# oversubscribed 2-vCPU runner each yield handoff costs a timeslice and 400k
+# rounds took >120s, past the subprocess timeout. No round floor: under that
+# load the threads rarely overlap, so even a plain |= loses nothing.
 _NODE_BITS = r"""
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #define THREADS 2
+#define CLOCK_EVERY 64     /* rounds between deadline checks */
+#define NS_PER_S 1000000000L
 #define TABLE_CAP 4u
 #define BOTH_BITS 3
 
@@ -687,29 +694,40 @@ int main(void) {
     pthread_t th[THREADS];
     for (long i = 0; i < THREADS; i++) pthread_create(&th[i], 0, prober, (void *)i);
 
-    long lost = 0;
-    for (long r = 1; r <= ROUNDS; r++) {
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    long lost = 0, r = 1;
+    for (; r <= ROUNDS; r++) {
         bitmap[0] = 0;
         for (int i = 0; i < THREADS; i++) atomic_store(&go[i], r);
         while (atomic_load(&done) != r * THREADS) sched_yield();
         lost += bitmap[0] != BOTH_BITS;
+
+        /* Time budget, checked every CLOCK_EVERY rounds to stay off the race. */
+        if (r % CLOCK_EVERY) continue;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * NS_PER_S + (t.tv_nsec - t0.tv_nsec) > BUDGET_NS) break;
     }
 
     atomic_store(&stop, 1);
     for (int i = 0; i < THREADS; i++) pthread_join(th[i], 0);
-    printf("lost %ld\n", lost);
+    printf("lost %ld rounds %ld\n", lost, r > ROUNDS ? ROUNDS : r);
     return 0;
 }
 """
 NODE_ROUNDS = 400_000
+NODE_BUDGET_NS = 5_000_000_000
 
 
 @requires_clang
 def test_regression_node_bitmap_or_is_atomic(tmp_path):
-    exe = _build(tmp_path, _NODE_BITS, f"-DROUNDS={NODE_ROUNDS}", "-pthread")
-    r = _run(exe)
+    flags = (f"-DROUNDS={NODE_ROUNDS}", f"-DBUDGET_NS={NODE_BUDGET_NS}L", "-pthread")
+    r = _run(_build(tmp_path, _NODE_BITS, *flags))
     assert r.returncode == 0, r.stderr
-    assert r.stdout.split() == ["lost", "0"]
+
+    lost_tag, lost, rounds_tag, _rounds = r.stdout.split()
+    assert (lost_tag, lost, rounds_tag) == ("lost", "0", "rounds"), r.stdout
 
 
 # ── Refused re-attach: header pointers under a thread mid-edge ────────

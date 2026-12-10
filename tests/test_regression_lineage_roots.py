@@ -13,7 +13,6 @@ size).
 """
 
 import random
-import time
 
 import pytest
 
@@ -26,6 +25,31 @@ def _scan_roots(tree: LineageTree) -> list[str]:
     return sorted(
         k for k, n in tree.nodes.items() if n.parent_key is None or n.parent_key not in tree.nodes
     )
+
+
+class _ScanCountingDict(dict):
+    """Counts whole-dict iterations; ``in``/``[]`` are not counted."""
+
+    scans = 0
+
+    def _hit(self):
+        self.scans += 1
+
+    def __iter__(self):
+        self._hit()
+        return super().__iter__()
+
+    def keys(self):
+        self._hit()
+        return super().keys()
+
+    def values(self):
+        self._hit()
+        return super().values()
+
+    def items(self):
+        self._hit()
+        return super().items()
 
 
 def _random_tree(seed: int, size: int = 80, max_inactive: int = 50) -> LineageTree:
@@ -123,35 +147,35 @@ class TestRootsComplexity:
             keys.append(key)
         return tree
 
-    def _per_call_us(self, tree, calls=200):
-        scheduler = MCTSSeedScheduler()
+    def _counted(self, tree):
+        # Swap nodes for a dict that counts full scans; lookups stay free.
+        # Wall-clock ratios flaked under CPU load (1/15 runs on 4 cores).
         eligible = set(tree.nodes)
-        start = time.perf_counter()
-        for _ in range(calls):
+        tree.nodes = _ScanCountingDict(tree.nodes)
+        return eligible
+
+    def test_regression_selection_does_not_scan_nodes(self):
+        """The defect this pins: every pick iterated the whole node dict."""
+        tree = self._tree(2_000)
+        eligible = self._counted(tree)
+        scheduler = MCTSSeedScheduler()
+        for _ in range(200):
             scheduler.select(tree, eligible)
             scheduler.update(1.0)
-        return (time.perf_counter() - start) / calls * 1e6
+        assert tree.nodes.scans == 0
 
-    def test_selection_cost_does_not_scale_with_corpus_size(self):
-        """The defect this pins: cost grew linearly with the node count."""
-        small = self._per_call_us(self._tree(500))
-        large = self._per_call_us(self._tree(20_000))
-        # Pre-fix this ratio was ~30x (37us -> 1206us). Allow generous slack
-        # for a loaded machine while still failing on a reintroduced scan.
-        assert large < small * 8, f"selection cost scaled with corpus: {small=} {large=}"
+    def test_regression_roots_lookup_does_not_scan_nodes(self):
+        tree = self._tree(2_000)
+        eligible = self._counted(tree)
+        MCTSSeedScheduler()._roots(tree, eligible)
+        assert tree.nodes.scans == 0
 
-    def test_roots_lookup_is_not_linear(self):
-        small, large = self._tree(500), self._tree(20_000)
-        scheduler = MCTSSeedScheduler()
-
-        def timed(tree):
-            eligible = set(tree.nodes)
-            start = time.perf_counter()
-            for _ in range(500):
-                scheduler._roots(tree, eligible)
-            return time.perf_counter() - start
-
-        assert timed(large) < timed(small) * 8
+    def test_counter_detects_a_reintroduced_scan(self):
+        """Control: the oracle must fire on the old O(n) definition."""
+        tree = self._tree(50)
+        self._counted(tree)
+        _scan_roots(tree)
+        assert tree.nodes.scans == 1
 
     def test_scheduler_still_selects_correctly_on_a_large_tree(self):
         """Speed must not have come at the cost of returning valid keys."""
