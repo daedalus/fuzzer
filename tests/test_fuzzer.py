@@ -508,7 +508,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 capture_output=True,
             )
 
-            r = InProcessRunner(target=so_path, timeout=2)
+            # Generous: the crash is reported in ms; 2 s timed out on a loaded
+            # CI runner (4 xdist workers) and read as -1, not -SIGSEGV.
+            r = InProcessRunner(target=so_path, timeout=10)
 
             rc, err = r.run_one(b"hello")
             assert rc == 0
