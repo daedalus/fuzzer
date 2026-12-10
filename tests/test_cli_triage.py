@@ -83,6 +83,9 @@ def test_real_target_slope(tmp_path, capsys, name, src, lo, hi):
     rc = commands.cmd_triage(_args(target, [seed], shape=["whole"]))
     assert rc == 0
     (row,) = _report(capsys)
+    # auto = the child's CPU time from getrusage: no perf needed (CI has none),
+    # whole-life (perf attaches late), and not inflated by other cores' load.
+    assert row["metric"] == "cpu", row
     assert row["status"] == "ok", row
     assert lo <= row["slope"] <= hi, row
 
