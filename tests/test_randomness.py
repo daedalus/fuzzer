@@ -13,6 +13,7 @@ import struct
 import numpy as np
 import pytest
 
+from fuzzer_tool.core.rand_pool import RandPool
 from fuzzer_tool.core.randomness import (
     binary_matrix_rank,
     birthday_spacings,
@@ -333,3 +334,31 @@ class TestSequenceDiagnostics:
         assert repeat_test(np.zeros(5000, dtype=int)) == 1.0
         with pytest.raises(ValueError):
             permutation_test(rng.integers(0, 137, size=600000), k=9)
+
+
+LMN_SEED = 7
+LMN_DRAWS = 1000
+LMN_BYTES = 4096
+
+
+def _seeded_pvalues(fn) -> np.ndarray:
+    rand = RandPool(seed=LMN_SEED)
+    return np.array([fn(rand.randbytes(LMN_BYTES)) for _ in range(LMN_DRAWS)])
+
+
+def test_regression_lmn_null_calibrated():
+    """Overlapping gapped windows are correlated: raw chi2 gave U-shaped p-values.
+
+    Control first (Hard Rule 46): serial_test, NIST-corrected, must pass the
+    same check, else the check itself is broken.
+    """
+    assert ks_uniform(_seeded_pvalues(serial_test)) > 0.01
+    assert ks_uniform(_seeded_pvalues(lmn_test)) > 0.01
+
+
+def test_lmn_catches_gap_aligned_copy():
+    """Adversarial: bit i+8 copies bit i, invisible to an l=8 contiguous view."""
+    rand = RandPool(seed=LMN_SEED)
+    head = np.unpackbits(np.frombuffer(rand.randbytes(1), dtype=np.uint8))
+    bits = np.tile(head, LMN_BYTES)  # period 8: bits 0-3 equal bits 8-11
+    assert lmn_test(np.packbits(bits).tobytes(), 4, 4, 4) < 0.01

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import select
 import stat
 import subprocess
 from pathlib import Path
@@ -25,6 +24,7 @@ from fuzzer_tool.services import corpus_manager as cm_service
 from fuzzer_tool.services.corpus_manager import CorpusManager
 from fuzzer_tool.services.crash_gdb import MAX_PENDING, CrashGdbQueue, TraceMode
 from fuzzer_tool.services.fuzz_round import FuzzRound
+from tests.support.proc_wait import KILL_DEADLINE_S, exits
 from tests.test_crash_explain import ASAN_STDERR, _Fuzzer
 
 GDB_MARK = "=== GDB crash replay ==="
@@ -116,38 +116,16 @@ def test_adversarial_hung_gdb_is_killed(tmp_path, release):
     assert FRAME not in txt
     assert "Signal: SIGSEGV" in d["gdb_replay"]
     assert q.pending == 0
-    assert _exits(int(Path(f"{release}.child").read_text()), KILL_DEADLINE_S)
-
-
-KILL_DEADLINE_S = 5.0
-"""SIGKILL lands asynchronously; a loaded box (xdist) can lag past close()."""
-
-
-def _exits(pid: int, deadline_s: float) -> bool:
-    """True once *pid* exits (zombie counts), waiting at most *deadline_s*.
-
-    A pidfd turns readable on exit, so this waits for the event, not a poll.
-    """
-    try:
-        fd = os.pidfd_open(pid)
-    except ProcessLookupError:
-        return True
-
-    try:
-        poller = select.poll()
-        poller.register(fd, select.POLLIN)
-        return bool(poller.poll(deadline_s * 1000))
-    finally:
-        os.close(fd)
+    assert exits(int(Path(f"{release}.child").read_text()), KILL_DEADLINE_S)
 
 
 def test_regression_exits_waits_for_late_kill():
     """A kill landing after the check started is still seen; a live pid is not."""
     proc = subprocess.Popen(["sleep", "60"])
     try:
-        assert not _exits(proc.pid, 0.05)
+        assert not exits(proc.pid, 0.05)
         proc.kill()
-        assert _exits(proc.pid, KILL_DEADLINE_S)
+        assert exits(proc.pid, KILL_DEADLINE_S)
     finally:
         proc.kill()
         proc.wait()

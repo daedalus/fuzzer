@@ -16,7 +16,8 @@ import tempfile
 from enum import Enum
 from pathlib import Path
 
-_FIRST_BAD_RE = re.compile(r"^([0-9a-f]{40}) is the first bad commit", re.MULTILINE)
+# git 2.43 prints "<sha> is the first bad commit"; 2.56 quotes the term: 'bad'.
+_FIRST_BAD_RE = re.compile(r"^([0-9a-f]{40}) is the first '?bad'? commit", re.MULTILINE)
 _SKIPPED_ONLY = "only 'skip'ped commits left"
 _SHA_LINE_RE = re.compile(r"^([0-9a-f]{40})$", re.MULTILINE)
 

@@ -4,6 +4,7 @@ import struct
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -13,6 +14,7 @@ sys.path.insert(0, str(TOOLS))
 import chrome_cache_seeds as ccs  # noqa: E402
 
 from fuzzer_tool.adapters.tcp_seed import TcpSeedInbox  # noqa: E402
+from tests.test_blockfile_seeds import _recording_sink  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"P" * 20
 JPG = b"\xff\xd8\xff\xe0" + b"J" * 20
@@ -174,16 +176,20 @@ class TestMain:
         root = tmp_path / "google-chrome"
         _profile(root, "Default", {"1_0": _entry(PNG)})
         _profile(root, "Profile 2", {"1_0": _entry(WEBP)})
+        sent: list[bytes] = []
         inbox = TcpSeedInbox(0)
         try:
             argv = ["--root", str(root), "--port", str(inbox.port), "--delay", "0"]
-            assert ccs.main(argv) == 0
+            with patch.object(ccs, "tcp_sink", _recording_sink(sent, ccs.tcp_sink)):
+                assert ccs.main(argv) == 0
 
             deadline = time.monotonic() + WAIT_S
             while inbox.received < 2:
                 assert time.monotonic() < deadline, "seeds never arrived"
                 time.sleep(0.01)
-            assert [inbox.pop(), inbox.pop()] == [PNG, WEBP]
+            got = [inbox.pop(), inbox.pop()]
+            assert sent == [PNG, WEBP]
+            assert sorted(got) == sorted([PNG, WEBP])
         finally:
             inbox.close()
 
