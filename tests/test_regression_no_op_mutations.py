@@ -556,7 +556,6 @@ def _make_fuzzer() -> Fuzzer:
     # compiled fuzz_loader is required (this is a pure mutation unit test).
     with (
         patch.object(Fuzzer, "_setup_forkserver", lambda self: None),
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         f = Fuzzer(

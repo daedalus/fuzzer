@@ -267,7 +267,7 @@ class TestRealFuzzer:
 
     @staticmethod
     def _fuzzer(tmp_path, lineage):
-        with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+        with patch("os.access", return_value=True):
             return Fuzzer(
                 target="/bin/true",
                 corpus_dir=f"{tmp_path}/corpus",

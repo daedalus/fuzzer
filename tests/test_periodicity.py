@@ -29,7 +29,6 @@ def _mk_fuzzer(**kwargs):
     )
     defaults.update(kwargs)
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         return Fuzzer(**defaults)

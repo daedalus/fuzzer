@@ -110,7 +110,7 @@ def test_operators_run_against_a_bytearray_corpus(op):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
     tmpdir = tempfile.mkdtemp(prefix="noop_regression_")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         f = Fuzzer(
             target="/bin/true",
             corpus_dir=f"{tmpdir}/corpus",

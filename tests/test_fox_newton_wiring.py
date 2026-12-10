@@ -81,7 +81,6 @@ def test_handler_clamps_to_max_len():
 def _fuzzer(**kwargs) -> Fuzzer:
     with (
         tempfile.TemporaryDirectory(prefix="fox_newton_") as tmp,
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         return Fuzzer(

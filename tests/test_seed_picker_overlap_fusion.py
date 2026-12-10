@@ -21,7 +21,7 @@ from fuzzer_tool.services.seed_picker import SeedPicker
 
 def _make_fuzzer():
     tmpdir = tempfile.mkdtemp(prefix="fuzz_overlap_")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         return Fuzzer(
             target="/bin/true",
             corpus_dir=f"{tmpdir}/corpus",

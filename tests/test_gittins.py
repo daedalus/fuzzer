@@ -342,7 +342,6 @@ class TestWiring:
         from fuzzer_tool.services.fuzzer import Fuzzer
 
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
             pytest.raises(ValueError, match="gittins_gamma"),
         ):
@@ -361,7 +360,7 @@ class TestWiring:
 
         from fuzzer_tool.services.fuzzer import Fuzzer
 
-        with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+        with patch("os.access", return_value=True):
             f = Fuzzer(
                 target="/bin/true",
                 corpus_dir=str(tmp_path / "corpus"),

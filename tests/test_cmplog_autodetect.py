@@ -46,7 +46,7 @@ def _make_fuzzer(monkeypatch, cmplog_arg, detected: bool):
     monkeypatch.setattr("fuzzer_tool.core.cmplog.CmplogCollector", _StubCollector)
 
     tmpdir = tempfile.mkdtemp(prefix="cmplog_autodetect_")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         return Fuzzer(
             target="/bin/true",
             corpus_dir=f"{tmpdir}/corpus",

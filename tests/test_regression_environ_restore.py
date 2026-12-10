@@ -77,7 +77,7 @@ def test_fuzzer_init_snapshots_before_any_mutation(monkeypatch):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
     tmpdir = tempfile.mkdtemp(prefix="environ_restore_")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         Fuzzer(
             target="/bin/true",
             corpus_dir=f"{tmpdir}/corpus",

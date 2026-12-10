@@ -39,7 +39,7 @@ def _make_fuzzer(tmp: Path, **kwargs):
         quiet_stats=True,
     )
     defaults.update(kwargs)
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         return Fuzzer(**defaults)
 
 

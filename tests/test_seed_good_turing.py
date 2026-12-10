@@ -288,7 +288,7 @@ def test_cli_passes_flags():
 def fuzzer(tmp_path):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         f = Fuzzer(
             target="/bin/true",
             corpus_dir=str(tmp_path / "corpus"),
@@ -311,7 +311,7 @@ def test_fuzzer_builds_strategy(fuzzer):
 def test_fuzzer_default_off(tmp_path):
     from fuzzer_tool.services.fuzzer import Fuzzer
 
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         f = Fuzzer(
             target="/bin/true",
             corpus_dir=str(tmp_path / "c"),

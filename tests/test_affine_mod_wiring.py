@@ -40,7 +40,6 @@ def _holds(data, a, b, m, t, off, width, order="little"):
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="affine_mod_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -144,7 +143,6 @@ def test_fuzzer_builds_service_only_when_asked(fuzzer):
     assert isinstance(fuzzer._affine_mod, AffineMod)
     with tempfile.TemporaryDirectory(prefix="affine_mod_off_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             off = Fuzzer(

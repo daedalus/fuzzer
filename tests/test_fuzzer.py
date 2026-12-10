@@ -28,7 +28,6 @@ class TestFuzzerUnit:
         )
         defaults.update(kwargs)
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(**defaults)
@@ -310,7 +309,6 @@ class TestFuzzerUnit:
         """
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             # inprocess_direct=True + PIE target → exec mode
@@ -536,7 +534,6 @@ class TestInProcessFuzzer:
         )
         defaults.update(kwargs)
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(**defaults)
@@ -573,7 +570,6 @@ class TestFuzzerHelpers:
         )
         defaults.update(kwargs)
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(**defaults)
@@ -969,7 +965,6 @@ class TestMetropolisCorpusAdmission:
 
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -1032,7 +1027,6 @@ class TestCullQueue:
 
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -1094,7 +1088,6 @@ class TestCullQueue:
 
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             return Fuzzer(
@@ -1155,7 +1148,6 @@ class TestCullQueue:
 
         tmpdir = tempfile.mkdtemp(prefix="fuzz_test_")
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(

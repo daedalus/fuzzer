@@ -135,7 +135,6 @@ def fuzzer():
 
     with tempfile.TemporaryDirectory(prefix="plateau_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -155,7 +154,6 @@ def test_fuzzer_builds_groups_only_when_asked(fuzzer):
     assert isinstance(fuzzer._plateau, PlateauGroups)
     with tempfile.TemporaryDirectory(prefix="plateau_off_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             off = Fuzzer(

@@ -119,7 +119,6 @@ def test_mi_tracker_construction_caps_max_len(tmp_path):
         resume=False,
     )
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         f = Fuzzer(**defaults)
@@ -156,14 +155,12 @@ def test_mi_load_resume_gated(tmp_path):
         )
 
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         f_no = make(False)
     assert f_no._mi.total_observations == 0  # not loaded without --resume
 
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         f_yes = make(True)

@@ -150,7 +150,6 @@ def test_rule_off_leaves_count_alone():
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="one_fifth_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             from fuzzer_tool.services.fuzzer import Fuzzer

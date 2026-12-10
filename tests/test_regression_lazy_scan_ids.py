@@ -62,7 +62,6 @@ def _lite_fuzzer(tmp: str) -> Fuzzer:
     corpus.mkdir()
     (corpus / "seed").write_bytes(b"SEED-0123456789")
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         return Fuzzer(

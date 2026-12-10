@@ -114,7 +114,6 @@ class TestSanitizerReplay:
         )
         defaults.update(kwargs)
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(**defaults)

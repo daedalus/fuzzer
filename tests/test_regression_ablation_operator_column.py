@@ -35,7 +35,7 @@ def fuzzer(tmp_path: Path):
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     (corpus / "seed_a").write_bytes(b"AAAA")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         f = Fuzzer(
             target="/bin/true",
             corpus_dir=str(corpus),

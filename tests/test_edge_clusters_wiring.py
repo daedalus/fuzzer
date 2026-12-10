@@ -37,7 +37,7 @@ HONGG_RARE = 4  # rare_edge_count's default threshold (< 4 owners)
 
 def _make_fuzzer(**kw) -> Fuzzer:
     tmpdir = tempfile.mkdtemp(prefix="fuzz_clusters_")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         return Fuzzer(
             target="/bin/true",
             corpus_dir=f"{tmpdir}/corpus",

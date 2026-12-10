@@ -76,7 +76,7 @@ def _build(monkeypatch, *, has_cmplog: bool, inprocess_direct: bool = True):
     monkeypatch.setattr(Fuzzer, "_probe_so_function", lambda self, target: "LLVMFuzzerTestOneInput")
 
     tmpdir = tempfile.mkdtemp(prefix="cmplog_explicit_inprocess_")
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         f = Fuzzer(
             target="/tmp/fake_target.so",
             corpus_dir=f"{tmpdir}/corpus",

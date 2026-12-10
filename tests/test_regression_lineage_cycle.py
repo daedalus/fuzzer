@@ -126,7 +126,6 @@ def test_adversarial_long_cycle_and_orphans():
 @pytest.fixture
 def fuzzer(tmp_path):
     with (
-        patch("os.path.isfile", return_value=True),
         patch("os.access", return_value=True),
     ):
         return Fuzzer(

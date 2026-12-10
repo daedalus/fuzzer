@@ -147,7 +147,7 @@ def _explicit_inprocess_kwargs(monkeypatch, tmp_path, *, sanitized: bool) -> dic
     monkeypatch.setattr("fuzzer_tool.adapters.inprocess.InProcessRunner", _StubRunner)
     monkeypatch.setattr(Fuzzer, "_probe_so_function", lambda self, target: "fuzz_shm_run")
 
-    with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+    with patch("os.access", return_value=True):
         Fuzzer(
             target=str(tmp_path / "fake_target.so"),
             corpus_dir=str(tmp_path / "corpus"),

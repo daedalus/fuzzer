@@ -23,7 +23,6 @@ ITERS = 8
 def fuzzer():
     with tempfile.TemporaryDirectory(prefix="i2s_fixpoint_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             f = Fuzzer(
@@ -108,7 +107,6 @@ def test_fuzzer_builds_service_only_when_asked(fuzzer):
     assert isinstance(fuzzer._i2s_fixpoint, I2SFixpoint)
     with tempfile.TemporaryDirectory(prefix="i2s_fixpoint_off_") as tmp:
         with (
-            patch("os.path.isfile", return_value=True),
             patch("os.access", return_value=True),
         ):
             off = Fuzzer(
