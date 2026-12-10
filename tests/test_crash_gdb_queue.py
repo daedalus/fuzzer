@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -114,15 +116,41 @@ def test_adversarial_hung_gdb_is_killed(tmp_path, release):
     assert FRAME not in txt
     assert "Signal: SIGSEGV" in d["gdb_replay"]
     assert q.pending == 0
-    assert not _alive(int(Path(f"{release}.child").read_text()))
+    assert _exits(int(Path(f"{release}.child").read_text()), KILL_DEADLINE_S)
 
 
-def _alive(pid: int) -> bool:
-    """Running, not a zombie awaiting its (dead) parent's reap."""
+KILL_DEADLINE_S = 5.0
+"""SIGKILL lands asynchronously; a loaded box (xdist) can lag past close()."""
+
+
+def _exits(pid: int, deadline_s: float) -> bool:
+    """True once *pid* exits (zombie counts), waiting at most *deadline_s*.
+
+    A pidfd turns readable on exit, so this waits for the event, not a poll.
+    """
     try:
-        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except FileNotFoundError:
-        return False
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+
+    try:
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        return bool(poller.poll(deadline_s * 1000))
+    finally:
+        os.close(fd)
+
+
+def test_regression_exits_waits_for_late_kill():
+    """A kill landing after the check started is still seen; a live pid is not."""
+    proc = subprocess.Popen(["sleep", "60"])
+    try:
+        assert not _exits(proc.pid, 0.05)
+        proc.kill()
+        assert _exits(proc.pid, KILL_DEADLINE_S)
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def test_adversarial_evicted_crash_not_recreated(tmp_path, release):

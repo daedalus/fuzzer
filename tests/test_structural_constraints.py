@@ -4,6 +4,7 @@ import random
 
 import pytest
 
+from fuzzer_tool.core import z3_budget
 from fuzzer_tool.core.field_constraints import satisfied
 from fuzzer_tool.core.operator_registry import REGISTRY
 from fuzzer_tool.core.structural_constraints import (
@@ -31,6 +32,19 @@ from fuzzer_tool.core.structural_constraints import (
 # unknown → None even for these trivially-satisfiable instances, flaking the
 # soundness tests. These solve in ~11ms; 5000ms is headroom, not a cost.
 SOLVE_TIMEOUT_MS = 5000
+
+
+@pytest.fixture(autouse=True)
+def _uncapped_z3():
+    """Lift the per-query cap to SOLVE_TIMEOUT_MS; restore defaults after."""
+    z3_budget.BUDGET.configure(SOLVE_TIMEOUT_MS, z3_budget.ROUND_BUDGET_MS)
+    yield
+    z3_budget.BUDGET.configure(z3_budget.QUERY_MAX_MS, z3_budget.ROUND_BUDGET_MS)
+
+
+def test_regression_solve_timeout_not_capped():
+    """The 30 ms --smt-query-cap silently cut SOLVE_TIMEOUT_MS; cold z3 then returned None."""
+    assert z3_budget.BUDGET.grant(SOLVE_TIMEOUT_MS) == SOLVE_TIMEOUT_MS
 
 
 def _nest(payload=b"PAYLOAD"):
