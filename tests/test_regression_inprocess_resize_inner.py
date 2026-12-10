@@ -9,7 +9,7 @@
 Found while modelling map resize order for the TLA+ roadmap.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from fuzzer_tool.adapters import inprocess
 from fuzzer_tool.adapters.inprocess import InProcessRunner
@@ -48,7 +48,9 @@ def test_regression_resize_detaches_cached_ptr():
     r = _runner(_shm_ptr=_OLD_PTR)
     with patch.object(inprocess.libc_shm, "shmdt") as shmdt:
         r.update_shm_after_resize(_NEW_PTR, _NEW_SIZE, _NEW_ID)
-    shmdt.assert_called_once_with(_OLD_PTR)
+    # Only our fake pointer counts: a leaked segment from an earlier test can
+    # be finalized (shmdt'd) inside the patch window.
+    assert shmdt.call_args_list.count(call(_OLD_PTR)) == 1
     assert r._shm_ptr is None
 
 

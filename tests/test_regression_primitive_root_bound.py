@@ -20,7 +20,9 @@ from tests.support.scripted_rng import ScriptedRng
 
 # x^8 + 1 = (x + 1)^8 over GF(2): reducible, so GF(2)[x]/(m) is not a field.
 _REDUCIBLE_DEG8 = 0x101
-_HANG_TIMEOUT_S = 5
+# A hang never ends; `python -O` imports in 0.15 s warm (1.4 s cold) and hit
+# 5 s on a loaded CI runner (4 xdist workers). Stays under the 10 s mark.
+_HANG_TIMEOUT_S = 8
 _SRC = str(Path(__file__).resolve().parent.parent / "src")
 
 

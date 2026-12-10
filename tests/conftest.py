@@ -69,6 +69,8 @@ _ENV_OWNED = (
     "ASAN_OPTIONS",
     "MSAN_OPTIONS",
     "TSAN_OPTIONS",
+    # --hail-mary exports it; a leaked "pkey" adds a shim warning to later stderr.
+    "__AFL_WGUARD",
 )
 
 
