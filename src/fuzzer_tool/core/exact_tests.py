@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from enum import Enum
 
 import numpy as np
 
@@ -79,6 +80,47 @@ def mixture_e_value(b: int, c: int) -> float:
     n = b + c
     log_e = n * math.log(2) + math.lgamma(b + 1) + math.lgamma(c + 1) - math.lgamma(n + 2)
     return math.exp(min(log_e, 700.0))  # exp(700) ~ 1e304: finite for any n
+
+
+class Sprt(Enum):
+    """Where a sequential test stands."""
+
+    CONTINUE = "continue"
+    ACCEPT_H1 = "accept H1"  # win share >= p1: stop, the arm gains
+    ACCEPT_H0 = "accept H0"  # fair coin: stop, no gain of that size
+
+
+def sprt_wl(b: int, c: int, p1: float, alpha: float = 0.05, beta: float = 0.2) -> Sprt:
+    """Wald SPRT on discordant pairs: win share 0.5 (H0) vs *p1* (H1).
+
+    Log-likelihood ratio from *b* wins and *c* losses::
+
+        LLR = b * ln(2 p1) + c * ln(2 (1 - p1))
+
+    Stop for H1 at ``LLR >= ln((1-beta)/alpha)``, for H0 at
+    ``LLR <= ln(beta/(1-alpha))``. Realised error rates stay within
+    ``alpha/(1-beta)`` and ``beta/(1-alpha)`` at any stopping time. Unlike
+    :func:`mixture_e_value` it can stop for futility, so a doomed arm stops
+    costing cells: ``sprt_wl(0, 3, 0.75)`` = ACCEPT_H0. An arm that loses
+    lands there too; read the direction from b vs c.
+
+    Raises:
+        ValueError: on a negative count, ``p1`` outside (0.5, 1), or
+            ``alpha``/``beta`` outside (0, 1).
+    """
+    if b < 0 or c < 0:
+        raise ValueError(f"sprt: negative discordant count ({b}, {c})")
+    if not 0.5 < p1 < 1.0:
+        raise ValueError(f"sprt: p1 must be in (0.5, 1), got {p1}")
+    if not (0.0 < alpha < 1.0 and 0.0 < beta < 1.0):
+        raise ValueError(f"sprt: alpha and beta must be in (0, 1), got {alpha}, {beta}")
+
+    llr = b * math.log(2 * p1) + c * math.log(2 * (1 - p1))
+    if llr >= math.log((1 - beta) / alpha):
+        return Sprt.ACCEPT_H1
+    if llr <= math.log(beta / (1 - alpha)):
+        return Sprt.ACCEPT_H0
+    return Sprt.CONTINUE
 
 
 def fisher_exact(a: int, b: int, c: int, d: int) -> float:

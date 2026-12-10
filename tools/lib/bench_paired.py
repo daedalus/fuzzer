@@ -59,6 +59,7 @@ from fuzzer_tool.core.exact_tests import (  # noqa: E402
     fisher_exact,
     mcnemar_exact,
     mixture_e_value,
+    sprt_wl,
     wilcoxon_signed_rank,
 )
 from fuzzer_tool.core.minimax_regret import mixed_minimax, ratio_regret  # noqa: E402
@@ -1141,6 +1142,15 @@ def cmd_strata(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_sprt(pooled: dict[str, dict], p1: float) -> None:
+    """Sequential verdict per arm: could the run have stopped, and which way."""
+    print(f"\nSPRT (H1: win share of decided cells = {p1}, alpha 0.05, beta 0.2):")
+    for arm, r in pooled.items():
+        verdict = sprt_wl(r["wins"], r["losses"], p1)
+        print(f"  {arm:<24} W{r['wins']} L{r['losses']}  {verdict.value}")
+    print("accept H0 = stop, no gain of that size (an arm that loses lands there too).")
+
+
 def _print_pooled(arm: str, r: dict) -> None:
     """One pooled comparison row, plus the coverage-drop (MCAR) note when cells were dropped."""
     print(
@@ -1219,6 +1229,10 @@ def cmd_analyse(args: argparse.Namespace) -> int:
     _add_holm(list(pooled.values()))
     for arm, r in pooled.items():
         _print_pooled(arm, r)
+
+    p1 = getattr(args, "sprt_p1", None)
+    if p1 is not None:
+        _print_sprt(pooled, p1)
 
     if args.by_target:
         # A pooled row is not enough to read an arm whose effect is expected on
@@ -1503,6 +1517,13 @@ def main() -> int:
         "--risk-matrix",
         action="store_true",
         help="output risk matrix for minimax-robust scheduler selection",
+    )
+    a.add_argument(
+        "--sprt-p1",
+        type=float,
+        default=None,
+        help="sequential test on W/L: H1 win share of decided cells (0.5 < p1 < 1), "
+        "reports per arm whether the run could stop, for gain or futility",
     )
     a.add_argument(
         "--regret",
