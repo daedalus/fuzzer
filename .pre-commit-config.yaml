@@ -40,5 +40,5 @@ repos:
     name: quadfix - new quadratic hot spots
     entry: python tools/quadfix_lint.py
     language: python
-    additional_dependencies: ["quadfix @ git+https://github.com/daedalus/quadfix@87fe455ef2b0358c7c611f2a11567bc3c10f8529"]
+    additional_dependencies: ["quadfix @ git+https://github.com/daedalus/quadfix@27588a43e770c07bcb31e3e7d8cadd607544ff62"]
     files: ^src/.*\.py$
