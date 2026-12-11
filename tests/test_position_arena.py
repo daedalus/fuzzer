@@ -40,6 +40,7 @@ from fuzzer_tool.core.schedulers.pos_chunk import PositionChunkScheduler
 from fuzzer_tool.core.schedulers.pos_cmplog import PositionCmplogScheduler
 from fuzzer_tool.core.schedulers.pos_consolidated import PositionConsolidatedScheduler
 from fuzzer_tool.core.schedulers.pos_context import PositionContextScheduler
+from fuzzer_tool.core.schedulers.pos_cpa import PositionCpaScheduler
 from fuzzer_tool.core.schedulers.pos_effector import PositionEffectorScheduler
 from fuzzer_tool.core.schedulers.pos_emeans import PositionEMeansScheduler
 from fuzzer_tool.core.schedulers.pos_fibonacci import PositionFibonacciScheduler
@@ -612,6 +613,7 @@ def _arena(
     learn=None,
     hotspot=None,
     mutable=None,
+    cpa=None,
 ):
     f = f or _Fuzzer(sensitivity=True, te=True)
     return f, PositionArena(
@@ -645,6 +647,7 @@ def _arena(
         learn=learn,
         hotspot=hotspot,
         mutable=mutable,
+        cpa=cpa,
     )
 
 
@@ -1075,6 +1078,7 @@ class TestPool:
             learn=PositionLearnScheduler(RandPool(seed=1), moved=lambda d: None, emit_tokens=list),
             hotspot=self._hotspot_arm(),
             mutable=PositionMutableScheduler(RandPool(seed=1), [(0, 4)]),
+            cpa=PositionCpaScheduler(RandPool(seed=1), hot_of=lambda d: None, ready=lambda: True),
         )
         assert set(arena.pool()) == set(POSITION_STRATEGY_NAMES)
 

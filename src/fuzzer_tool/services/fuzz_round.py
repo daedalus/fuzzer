@@ -1002,6 +1002,7 @@ class FuzzRound:
     def _observe(self) -> None:
         self._observe_counts()
         self._observe_stack()
+        self._observe_cpa()
         self._cmp_progress()
         self._valid_coverage()
         self._region_liveness()
@@ -1068,6 +1069,18 @@ class FuzzRound:
         if stack_max is None or shm is None or self._is_crash or self._is_timeout:
             return
         self._is_stack_max = stack_max.observe(shm.read_stack_depth())
+
+    def _observe_cpa(self) -> None:
+        # --pos-cpa: fold this mutant's bytes and hit counts into its
+        # parent's byte->edge correlation. Truncated runs skipped: partial counts.
+        cpa = self._f._byte_cpa
+        shm = self._scanned_shm
+        if cpa is None or shm is None or self._is_crash or self._is_timeout:
+            return
+
+        f = self._f
+        ids, counts = shm.get_edge_arrays()
+        cpa.observe(f._doppler_key(f._seed_key(self._data)), self._data, self._mutated, ids, counts)
 
     def _cmp_progress(self) -> None:
         # Comparison progress: a callback family this input satisfied more

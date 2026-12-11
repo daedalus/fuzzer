@@ -198,6 +198,7 @@ POSITION_STRATEGY_NAMES = (
     "learn",
     "hotspot",
     "mutable",
+    "cpa",
 )
 
 
@@ -259,6 +260,7 @@ class PositionArena:
         learn: PositionScheduler | None = None,
         hotspot: PositionScheduler | None = None,
         mutable: PositionScheduler | None = None,
+        cpa: PositionScheduler | None = None,
     ) -> None:
         self._f = f
         # None = every arm whose feature is on; otherwise only these (+ uniform).
@@ -282,7 +284,9 @@ class PositionArena:
         self._boundary = boundary if self.allows("boundary") else None
         # Passive arms gated on their own active(): wired in _add_trackers.
         self._gated: tuple[PositionScheduler, ...] = tuple(
-            a for a in (effector, finch, pca, token, chunk) if a is not None and self.allows(a.name)
+            a
+            for a in (effector, finch, pca, token, chunk, cpa)
+            if a is not None and self.allows(a.name)
         )
         # Gated arms that learn from outcomes: fed every settled round too.
         self._finch = finch if self.allows("finch") else None
