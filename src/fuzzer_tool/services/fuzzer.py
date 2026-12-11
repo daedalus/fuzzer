@@ -2363,6 +2363,9 @@ class Fuzzer:
         # --pos-mutable SPEC: user-declared byte ranges as a position-arena
         # arm (core/schedulers/pos_mutable.py). None off. Appended.
         pos_mutable=None,
+        # --rq-lfsr-key: redqueen through an LFSR scrambler keystream
+        # (core/rq_encodings.py). Appended.
+        rq_lfsr_key=False,
     ):
         # Decision clock (--clock). Built first: start_time, the WFQ clock and
         # several schedulers read it during construction.
@@ -2737,6 +2740,9 @@ class Fuzzer:
         from fuzzer_tool.core.rq_encodings import AddKeyStage, set_add_key_stage  # noqa: PLC0415
 
         set_add_key_stage(AddKeyStage.ON if rq_add_key else AddKeyStage.OFF)
+        from fuzzer_tool.core.rq_encodings import LfsrKeyStage, set_lfsr_key_stage  # noqa: PLC0415
+
+        set_lfsr_key_stage(LfsrKeyStage.ON if rq_lfsr_key else LfsrKeyStage.OFF)
         self.checksum_sites = checksum_sites
         self.merkle_sites = merkle_sites
         self.grimoire = grimoire
