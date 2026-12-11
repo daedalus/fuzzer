@@ -104,6 +104,7 @@ fuzzer, not just the target.
 63. Always remember that .so objects can not be run as a standalone executables but rather they need dlopen.
 64. **Model stateful changes in TLA+ after the initial tests pass.** Any new module, feature, or fixup that adds or alters concurrency, protocol, lifecycle, or shared-memory state gets a TLA+ model under the existing toolchain (`tools/tla_extract.py` (specs in `formal/tla/`), derived from source where a frontend exists, with `--c-drift`) once its tests are green. The model must (a) state its safety invariants and liveness properties, (b) pass `--check` with a bounded state space, and (c) turn any counterexample into a `test_regression_<brief_description>` test. Pure functions and doc-only changes are exempt. Say "exempt: pure function" in the commit message rather than skipping silently.
 65. Always look for an O(n) version of any O(n²) algorithm being implemented.
+66. Everytime a bug is fixed ask yourself why didn't the TLA+ models found the bug before.
 
 ## Corpus Rules
 
