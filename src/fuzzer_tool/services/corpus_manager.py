@@ -2303,21 +2303,28 @@ class CorpusManager:
 
         # Irreplaceable seeds (loaded from corpus/seeds/irreplaceable/) are never pruned.
         # Separate them from the unique pool before minimization; re-add after.
-        irreplaceable_seeds: list[bytes] = []
-        if f.irreplaceable_hashes:
-            for seed in unique[:]:  # iterate copy, mutate original
-                if self.seed_key(seed) in f.irreplaceable_hashes:
-                    irreplaceable_seeds.append(seed)
-                    unique.remove(seed)
-
         # Fresh seeds (fuzz_count == 0) have never been picked by the seed picker.
         # Exclude them from minimization — we don't know their value yet.
+        # One pass, *unique* rewritten in place: a ``unique.remove`` per seed
+        # was corpus^2 bytes compares (quadfix).
+        hashes = f.irreplaceable_hashes
+        seed_meta = f.seed_meta
+        irreplaceable_seeds: list[bytes] = []
         fresh_seeds: list[bytes] = []
-        for seed in unique[:]:  # iterate copy, mutate original
-            meta = f.seed_meta.get(seed)
+        rest: list[bytes] = []
+        for seed in unique:
+            if hashes and self.seed_key(seed) in hashes:
+                irreplaceable_seeds.append(seed)
+                continue
+
+            meta = seed_meta.get(seed)
             if meta and meta["fuzz_count"] == 0:
                 fresh_seeds.append(seed)
-                unique.remove(seed)
+                continue
+
+            rest.append(seed)
+
+        unique[:] = rest
         return irreplaceable_seeds, fresh_seeds
 
     def _stale_ratio(self, unique: list[bytes]) -> float:

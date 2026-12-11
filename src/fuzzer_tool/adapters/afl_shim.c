@@ -8972,6 +8972,9 @@ __AFL_GCC_NO_COV static void __afl_guard_escape(int status) {
     sigjmp_buf *jb = __afl_guard_jmp;
     if (jb) {
         if (!__afl_guard_mine()) return;   /* vfork() child: the real exit */
+        /* Untimed, as the crash and worker-exit landings: after a libc
+         * deferral a fast tick in the landing re-landed it as a timeout. */
+        __afl_guard_timed = 0;
         siglongjmp(*jb, __AFL_JMP_EXIT | (status & 0xFF));
     }
     __afl_worker_exit(status);

@@ -125,14 +125,22 @@ def test_deposit_follows_record_order_and_is_capped():
 
 def test_draw_follows_the_aco_rule():
     """First draw is from the virtual start node: inverse CDF of
-    tau(start, op)^alpha * eta(op)^beta, normalised."""
+    tau(start, op)^alpha * eta(op)^beta, normalised, with
+    eta = mean + max(0, draw - mean) / 2 for the posterior draw."""
     alpha, beta, u = 1.5, 2.0, 0.55
-    s = AntColonyScheduler(alpha=alpha, beta=beta, rng=ScriptedRng(randoms=[u]))
+    draws = [0.2, 0.6, 0.1]
+    s = AntColonyScheduler(
+        alpha=alpha, beta=beta, rng=ScriptedRng(randoms=[u], beta_arrays=[draws])
+    )
     ops = ["a", "b", "c"]
     for op, wins in (("a", 1), ("b", 3), ("c", 0)):
         for i in range(4):
             s.record(op, i < wins)
-    w = [s.pheromone(None, op) ** alpha * s.heuristic(op) ** beta for op in ops]
+    eta = [
+        s.heuristic(op) + max(0.0, d - s.heuristic(op)) / 2
+        for op, d in zip(ops, draws, strict=True)
+    ]
+    w = [s.pheromone(None, op) ** alpha * e**beta for op, e in zip(ops, eta, strict=True)]
     cum, want = 0.0, ops[-1]
     for op, x in zip(ops, w, strict=True):
         cum += x / sum(w)
@@ -140,6 +148,45 @@ def test_draw_follows_the_aco_rule():
             want = op
             break
     assert s.select_op(ops) == want
+
+
+class _BetaSpy(RandPool):
+    """RandPool that records the Beta parameters of each array draw."""
+
+    def __init__(self, seed: int) -> None:
+        super().__init__(seed=seed)
+        self.calls: list[tuple[list[float], list[float]]] = []
+
+    def betavariate_array(self, alphas, betas):
+        self.calls.append((list(alphas), list(betas)))
+        return super().betavariate_array(alphas, betas)
+
+
+def test_draw_samples_eta_from_the_posterior():
+    """eta at selection ~ Beta(wins + a, losses + b), prior from init_arm."""
+    rng = _BetaSpy(3)
+    s = AntColonyScheduler(rng=rng)
+    s.init_arm("a", prior_alpha=2.0, prior_beta=5.0)
+    s.init_arm("b")
+    for i in range(6):
+        s.record("a", i < 2)
+    s.record("b", True)
+    s.select_op(["a", "b"])
+    assert rng.calls == [([2.0 + 2.0, 1.0 + 1.0], [5.0 + 4.0, 1.0 + 0.0])]
+
+
+def test_regression_ant_colony_runner_up_lock_in():
+    """Seeds where the posterior-mean heuristic locked onto the runner-up
+    (p = 0.18) for good: the best arm (p = 0.30), unlucky early, fell to
+    (eta_best / eta_runner)^4 times the floor-level pheromone and was never
+    redrawn (0.000 tail share even at 60k rounds). 15 of 1,003 seeds."""
+    from tests.support.bandit_env import StationaryBernoulli, run, uniform_baseline
+
+    env = StationaryBernoulli.build()
+    floor = 3.0 * uniform_baseline(env, 6_000)
+    for seed in (0x8328ED41570BC90, 0xF463B337D20B5D59, 0xA2A7AE1F3AC7652C):
+        c = run(AntColonyScheduler(rng=RandPool(seed)), env, seed=seed, rounds=6_000)
+        assert c.tail_share(env.best) >= floor, hex(seed)
 
 
 def test_without_pheromone_it_is_the_heuristic():

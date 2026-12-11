@@ -21,10 +21,14 @@ Where it sits among the regularisers here::
 Loss estimate
 -------------
 The paper's reduced-variance estimator: the drawn arm gets
-``b + (loss - b) / p`` and every other arm ``b``, with ``b = 1/2`` when
-``p >= eta_t^2`` and 0 otherwise. The common ``b`` cancels in the
-normaliser (``p`` depends on ``L - x`` only), so only the drawn arm's
-``(loss - b) / p`` is accumulated: O(1) per record.
+``b + (loss - b) / p`` and every other arm ``b``, with ``b_i = 1/2`` when
+``p_i >= eta_t^2`` and 0 otherwise. Only differences enter the
+normaliser (``p`` depends on ``L - x`` only), so 1/2 is subtracted from
+every estimate: the drawn arm accumulates ``(loss - b) / p`` and every
+arm below ``eta_t^2`` -1/2. ``b`` is *not* common to all arms: adding the
+drawn arm's term alone overcharged each unlikely arm 1/2 a round, and
+the best arm, once unlucky early, stayed near p = 0.0002 behind the
+runner-up (15 of 1,003 seeds in tests/test_scheduler_convergence.py).
 
 Why not ``op_corral.py``'s running-mean baseline? Measured: with b ~ 0.95
 (the mean loss at fuzzing yields) a failure costs the drawn arm +0.05/p and
@@ -113,8 +117,9 @@ class TsallisINFScheduler:
         self._pullv = np.zeros(0, dtype=np.int64)
         self._winv = np.zeros(0, dtype=np.float64)
 
-        # Operator -> probability it was drawn with, awaiting its reward.
-        self._pending: dict[str, float] = {}
+        # Operator -> (probability it was drawn with, arm indices below
+        # eta^2 at that draw), awaiting its reward.
+        self._pending: dict[str, tuple[float, np.ndarray]] = {}
         self._ballot: list[str] = []
 
         self._rounds = 0
@@ -135,53 +140,59 @@ class TsallisINFScheduler:
         """``eta / sqrt(t)`` with t the 1-based round about to be played."""
         return self.eta / math.sqrt(self._rounds + 1)
 
+    def _draw_probs(self, ops: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        """(arm indices, draw probabilities) for *ops*, registering anything new."""
+        for op in ops:
+            self.init_arm(op)
+        self._ballot = list(ops)
+        idx = np.fromiter((self._idx[op] for op in ops), dtype=np.int64, count=len(ops))
+        p = tsallis_probs(self._lossv[idx], self.learning_rate())
+        if self.mix > 0.0:
+            p = (1.0 - self.mix) * p + self.mix / len(ops)
+        return idx, p
+
     def probabilities(self, ops: list[str]) -> dict[str, float]:
         """Draw distribution restricted to *ops*, registering anything new."""
         if not ops:
             return {}
-        for op in ops:
-            self.init_arm(op)
-        self._ballot = list(ops)
-        idx = [self._idx[op] for op in ops]
-        p = tsallis_probs(self._lossv[idx], self.learning_rate())
-        if self.mix > 0.0:
-            p = (1.0 - self.mix) * p + self.mix / len(ops)
+        _, p = self._draw_probs(ops)
         return dict(zip(ops, p.tolist(), strict=True))
 
     def select_op(self, ops: list[str]) -> str:
         """Draw one operator by inverse CDF and remember its probability."""
-        probs = self.probabilities(ops)
-        if not probs:
+        if not ops:
             return ""
-        r = self._rng.random()
-        cumulative = 0.0
-        chosen = ops[-1]
-        for op in ops:
-            cumulative += probs[op]
-            if r < cumulative:
-                chosen = op
-                break
+        idx, p = self._draw_probs(ops)
+
+        # First cumulative sum above r; past the end (rounding) is the last op.
+        pos = int(np.searchsorted(np.cumsum(p), self._rng.random(), side="right"))
+        pos = min(pos, len(ops) - 1)
+        chosen = ops[pos]
 
         # Drop the oldest unconsumed draw rather than grow without bound.
         if len(self._pending) >= _PENDING_MAX and chosen not in self._pending:
             self._pending.pop(next(iter(self._pending)))
             self._expired_draws += 1
-        self._pending[chosen] = probs[chosen]
+        eta = self.learning_rate()
+        self._pending[chosen] = (float(p[pos]), idx[p < eta * eta])
         return chosen
 
     def record(self, name: str, success: bool, weight: float = 1.0) -> None:
         """Accumulate the drawn arm's baseline-shifted importance-weighted loss."""
-        p_drawn = self._pending.pop(name, None)
-        if p_drawn is None or p_drawn <= 0.0:
+        draw = self._pending.pop(name, None)
+        if draw is None or draw[0] <= 0.0:
             self._orphans += 1
             return
+        p_drawn, low = draw
         j = self._idx[name]
 
-        # Reduced-variance shift: 1/2 once p clears eta^2 (Zimmert & Seldin).
+        # Reduced-variance shift: 1/2 once p clears eta^2 (Zimmert & Seldin),
+        # every estimate minus 1/2: arms below eta^2 gain 1/2 this round.
         reward = unit_reward(success, weight)
         eta = self.learning_rate()
         b = _HALF_SHIFT if p_drawn >= eta * eta else 0.0
         self._lossv[j] += (1.0 - reward - b) / p_drawn
+        self._lossv[low] -= _HALF_SHIFT
 
         self._rounds += 1
         self._pullv[j] += 1

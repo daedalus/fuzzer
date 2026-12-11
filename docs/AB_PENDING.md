@@ -84,6 +84,7 @@ Status: **U** unmeasured · **S** synthetic/harness only · **N** null/inconclus
 | PHE (`--phe`) | Perturbed-history exploration | S | vs MOSS/consolidated_v2 |
 | Gamma-Poisson (`--gamma-poisson`) | Discounted Gamma–Poisson Thompson | S | vs `--kalman-ts` |
 | Tsallis-INF / Kalman-TS / IDS | Elo-only bandits | S | vs MOSS/consolidated_v2 |
+| FPL per-arm perturbation (2026-12-11) | `0.1 Exp(1)/sqrt(n_i)` replaces `Exp(1)/sqrt(t)` | S | vs the old schedule (AB_LEDGER #210 synthetic) |
 | Bayes-UCB (`--bayes-ucb`) | Quantile UCB | U | vs MOSS and default |
 | Reactive gradient (`--reactive`) | Gradient + success-clocked forgetting, spike guard | N | FFmpeg 2026-10-25 null (W7/L3, p=0.34; control W5/L5): 20+ seeds, `--reps 3` |
 | Chaotic inertia (`--swarm-inertia chaotic`) | Logistic-map PSO inertia | U | vs `constant` for `--mopt`, `--op-firefly` |

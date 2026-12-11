@@ -10,10 +10,23 @@ right after a" is learnable even when b alone is mediocre::
     reward r > 0:  tau(prev, op) += r                (deposit)
     tau clamped to [tau_min, tau_max]; edges start at tau_max
 
-``eta`` is the operator's Laplace success rate (Beta prior, default
-Beta(1, 1)), the classic ACO heuristic. The MMAS bounds are what stop
-stagnation: an edge never evaporates below ``tau_min``, so no transition
-is ever unreachable, and no deposit run lifts one above ``tau_max``.
+``eta`` is the operator's success rate (Beta prior, default Beta(1, 1)),
+the classic ACO heuristic. At selection it is optimistic and tempered
+(``op_consolidated_v2``'s rule): ``mean + t * max(0, draw - mean)`` with
+the draw from the Beta posterior and t = 1/2. The MMAS bounds are what
+stop stagnation: an edge never evaporates below ``tau_min``, so no
+transition is ever unreachable, and no deposit run lifts one above
+``tau_max``.
+
+Why not the mean: a best arm (p = 0.30) unlucky early read eta ~ 0.1
+against the runner-up's 0.18, so (0.1 / 0.18)^4 on top of floor-level
+pheromone, and was never redrawn to correct it: locked onto the runner-up
+for good (0.000 at 60k rounds) on 15 of 1,003 seeds
+(tests/test_scheduler_convergence.py). With the tempered draw: 1, which
+recovers by 20k. Mean successes vs the mean, 40 paired seeds: stationary
++2.6%, decaying +0.3%, rotting -0.6%, Fatigue150 -0.4% (each within
+1.6 SE). Rejected: the plain draw (Fatigue150 -2.6%), t = 1 (-2.8%),
+tau_min 0.05 (decaying -3.6%, rotting -2.5%).
 
 Chains: selection conditions on the operator this scheduler selected
 last; deposits credit the edge from the operator recorded last. Both
@@ -41,6 +54,9 @@ from fuzzer_tool.core.schedulers._reward import unit_reward
 #: Matrix row/column of the virtual start node; arm i lives at i + 1.
 _START = 0
 
+#: Share of a posterior draw's excess over the mean kept at selection.
+_ETA_OPTIMISM = 0.5
+
 #: Global scale below which the stored matrix is folded back to scale 1.
 _RENORM_SCALE = 1e-200
 
@@ -54,7 +70,8 @@ class AntColonyScheduler:
             measurement (convergence harness, 8 seeds; stationary share
             min, regret slope max, DecayingBest late share min):
             beta 2 rho 0.02: 0.879 / 0.828 / 0.719; beta 3 rho 0.02: 0.956
-            / 0.390 / 0.001; beta 4 rho 0.05: 0.962 / 0.343 / 0.704.
+            / 0.390 / 0.001; beta 4 rho 0.05: 0.962 / 0.343 / 0.704
+            (posterior-mean eta).
         rho: Evaporation per record, in (0, 1). Faster evaporation is what
             keeps beta 4 from locking in after a change (0.538 at 0.02).
         tau_min: Pheromone floor, > 0.
@@ -146,8 +163,22 @@ class AntColonyScheduler:
         eta = (self._winv[idx] + a) / (self._pullv[idx] + a + b)
         return tau**self.alpha * eta**self.beta
 
+    def _drawn_weights(self, row: int, idx: np.ndarray) -> np.ndarray:
+        """tau^alpha * eta^beta, eta optimistic and tempered: the selection rule."""
+        tau = np.clip(self._scale * self._tau[row, idx + 1], self.tau_min, self.tau_max)
+        a = self._winv[idx] + self._prior_a[idx]
+        b = self._pullv[idx] - self._winv[idx] + self._prior_b[idx]
+        mean = a / (a + b)
+
+        # Below-mean draws read the mean; above-mean keep _ETA_OPTIMISM of it.
+        eta = np.asarray(self._rng.betavariate_array(a, b)) - mean
+        np.maximum(eta, 0.0, out=eta)
+        eta *= _ETA_OPTIMISM
+        eta += mean
+        return tau**self.alpha * eta**self.beta
+
     def weights(self, prev: str | None, ops: list[str]) -> list[float]:
-        """Unnormalised transition weights from *prev* to each of *ops*."""
+        """Unnormalised transition weights from *prev* to each of *ops* (mean eta)."""
         row = self._node(prev)
         idx = np.fromiter((self._node(op) - 1 for op in ops), dtype=np.int64, count=len(ops))
         return self._weights_at(row, idx).tolist()
@@ -159,7 +190,7 @@ class AntColonyScheduler:
         if not ops:
             return ""
         idx = np.fromiter((self._node(op) - 1 for op in ops), dtype=np.int64, count=len(ops))
-        cum = np.cumsum(self._weights_at(self._sel_prev, idx))
+        cum = np.cumsum(self._drawn_weights(self._sel_prev, idx))
         pos = int(np.searchsorted(cum, self._rng.random() * cum[-1], side="right"))
         pos = min(pos, len(ops) - 1)
         self._sel_prev = int(idx[pos]) + 1

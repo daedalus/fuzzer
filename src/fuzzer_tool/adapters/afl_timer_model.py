@@ -5,6 +5,8 @@ Before jumping it defers while the guarded thread owns a stdio FILE lock
 (``__afl_stdio_defer``, capped by STDIO_DEFER_US), then while the pc is in a
 runtime (``__afl_libc_defer``, capped by LIBC_DEFER_TICKS; a pc parked in one
 syscall jumps after BLOCKED_TICKS). A jump with a lock held leaves it held.
+A crash or exit on the owner (``__afl_crash_handler`` / ``__afl_guard_escape``)
+jumps untimed: ticks that arrive in its landing, before the frame pops, return.
 
     python tools/tla_extract.py shim_timer --check [--c-drift]
 
@@ -36,7 +38,10 @@ _I = tla.Kind.INT
         "_deferred": _I,  # __afl_tick_deferred
         "_parked": _I,  # __afl_tick_parked
         "_sdeferred": _I,  # __afl_tick_stdio
+        "_timed": _B,  # __afl_guard_timed
+        "_landing": _B,  # a crash/exit landing runs, frame not popped yet
         "_leaked": _B,  # ghost: a jump left a lock held
+        "_relabeled": _B,  # ghost: a tick turned a crash/exit landing into a timeout
     },
     invariants={
         # A jump must not leave a lock held (unless its cap ran out).
@@ -47,6 +52,8 @@ _I = tla.Kind.INT
         "DeferBounded": "self._deferred <= 1",
         # A runtime lock is only held in runtime code, never parked in a wait.
         "LockInRuntime": "(self._rt and not self._blocked) or not self._lock",
+        # A crash or exit ends as itself, whenever a tick lands in its landing.
+        "EscapeStaysEscape": "not self._relabeled",
     },
     init=tla.Init.ASSUMED,
 )
@@ -67,6 +74,8 @@ class ShimTimer:
         self._deferred = 0
         self._parked = 0
         self._sdeferred = 0
+        self._landing = False  # the host calls again only once the landing popped
+        self._timed = True
         self._in_call = True
 
     @tla.entry(tla.Phase.CALL, requires="self._in_call and not self._rt")
@@ -101,6 +110,32 @@ class ShimTimer:
         self._in_call = False
 
     @tla.entry(tla.Phase.CALL, requires="self._in_call")
+    def escape(self) -> None:
+        """__afl_crash_handler / __afl_guard_escape on the owner: jump untimed to the landing.
+
+        The entry is gone (``_in_call`` off); the frame stays live until ``land_pop``."""
+        self._timed = False
+        self._lock = False
+        self._blocked = False
+        self._stdio = False
+        self._rt = False
+        self._in_call = False
+        self._landing = True
+
+    @tla.entry(tla.Phase.CALL, requires="self._landing")
+    def landing_tick(self) -> None:
+        """A tick in the crash/exit landing, before __afl_tick_slow: the frame is still live."""
+        try:
+            self._handler()
+        except _Jump:
+            self._relabeled = True
+
+    @tla.entry(tla.Phase.CALL, requires="self._landing")
+    def land_pop(self) -> None:
+        """The crash/exit landing reaches __afl_tick_slow and pops the frame."""
+        self._landing = False
+
+    @tla.entry(tla.Phase.CALL, requires="self._in_call")
     def tick(self) -> None:
         """A tick past the budget: __afl_timeout_handler, landing in __afl_guard_run."""
         try:
@@ -110,6 +145,8 @@ class ShimTimer:
 
     def _handler(self) -> None:
         """__afl_stdio_defer, then __afl_libc_defer, then the jump."""
+        if not self._timed:
+            return
         if self._stdio and self._sdeferred < 1:  # STDIO_DEFER_US / period
             self._sdeferred += 1
             return
@@ -138,10 +175,10 @@ class ShimTimer:
 # python tools/tla_extract.py shim_timer --c-drift
 
 C_SOURCE = "src/fuzzer_tool/adapters/afl_shim.c"
-C_VARS = {"__afl_tick_stdio", "__afl_tick_deferred", "__afl_tick_parked"}
+C_VARS = {"__afl_tick_stdio", "__afl_tick_deferred", "__afl_tick_parked", "__afl_guard_timed"}
 C_CALLS = {"__afl_stdio_held", "__afl_stdio_defer", "__afl_libc_defer", "siglongjmp"}
 _S, _C = "set", "call"
-# function -> (effects, modeled?). Not modeled: the crash / exit / escape jumps.
+# function -> (effects, modeled?). Not modeled: the worker exit hand-off, fork.
 C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
     "__afl_timeout_handler": (
         {
@@ -156,10 +193,12 @@ C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
     ),
     "__afl_stdio_defer": ({(_C, "__afl_stdio_held"), (_S, "__afl_tick_stdio")}, True),
     "__afl_libc_defer": ({(_S, "__afl_tick_deferred"), (_S, "__afl_tick_parked")}, True),
-    "__afl_guard_escape": ({(_C, "siglongjmp")}, False),
-    "__afl_exit_handler": ({(_C, "siglongjmp")}, False),
-    "__afl_crash_handler": ({(_C, "siglongjmp")}, False),
-    "__afl_guard_run": ({(_C, "siglongjmp")}, False),  # late worker exit
+    # escape: the untimed jump; the landing's ticks return (EscapeStaysEscape).
+    "__afl_guard_escape": ({(_S, "__afl_guard_timed"), (_C, "siglongjmp")}, True),
+    "__afl_crash_handler": ({(_S, "__afl_guard_timed"), (_C, "siglongjmp")}, True),
+    "__afl_exit_handler": ({(_S, "__afl_guard_timed"), (_C, "siglongjmp")}, False),
+    "__afl_guard_run": ({(_S, "__afl_guard_timed"), (_C, "siglongjmp")}, False),  # late worker exit
+    "__afl_guard_atfork_child": ({(_S, "__afl_guard_timed")}, False),
 }
 
 

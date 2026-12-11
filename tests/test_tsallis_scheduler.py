@@ -202,10 +202,49 @@ def test_estimate_is_the_shifted_importance_weight():
 
 
 def test_shift_drops_while_p_is_below_eta_squared():
-    """Round 1 at eta = 2: p = 1/2 < eta^2 = 4, so no shift: a failure adds 1/p."""
+    """Round 1 at eta = 2: p = 1/2 < eta^2 = 4, so no shift: a failure costs
+    the drawn arm 1/p more than the other (only differences enter p)."""
     s = TsallisINFScheduler(eta=2.0, rng=ScriptedRng(randoms=[0.1]))
     s.record(s.select_op(["a", "b"]), False)
-    assert s._lossv[s._idx["a"]] == pytest.approx(1.0 / 0.5)
+    assert s._lossv[s._idx["a"]] - s._lossv[s._idx["b"]] == pytest.approx(1.0 / 0.5)
+
+
+def _paper_estimate(probs: list[float], eta: float, drawn: int, loss: float) -> list[float]:
+    """Zimmert & Seldin's reduced-variance estimate, every arm, plain Python:
+    B_i = 1/2 [p_i >= eta^2]; l_i = B_i + [i = drawn] (loss - B_i) / p_i."""
+    out = []
+    for i, p in enumerate(probs):
+        b = 0.5 if p >= eta * eta else 0.0
+        out.append(b + ((loss - b) / p if i == drawn else 0.0))
+    return out
+
+
+@pytest.mark.parametrize("success", [False, True])
+def test_regression_tsallis_shift_per_arm(success):
+    """Arms below eta^2 get B = 0, the rest 1/2: the shift differs per arm,
+    so it does not cancel. Only the drawn arm's term was accumulated, which
+    overcharged every unlikely arm by 1/2 a round relative to the rest and
+    locked TsallisINF onto the runner-up on 15 of 1,003 seeds
+    (test_scheduler_convergence). Checked as differences: p is shift-invariant.
+    """
+    eta = 0.1
+    s = TsallisINFScheduler(eta=eta, rng=ScriptedRng(randoms=[0.1]))
+    ops = ["a", "b", "c"]
+    for op in ops:
+        s.init_arm(op)
+    s._lossv[:] = [0.0, 0.0, 500.0]  # c far behind: p_c < eta^2
+    probs = [s.probabilities(ops)[op] for op in ops]
+    assert probs[2] < eta * eta <= probs[1]  # mixed shifts: the case at issue
+
+    before = s._lossv.copy()
+    drawn = s.select_op(ops)
+    assert drawn == "a"
+    s.record(drawn, success)
+
+    got = s._lossv - before
+    want = _paper_estimate(probs, eta, 0, 0.0 if success else 1.0)
+    for i in (0, 2):
+        assert got[i] - got[1] == pytest.approx(want[i] - want[1])
 
 
 def test_centred_loss_stays_uniform():

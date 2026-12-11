@@ -134,6 +134,8 @@ RELIABLE = {
     "EpsilonGreedy": (lambda seed: EpsilonGreedyScheduler(), 0.85, 0.45),
     "Exp3": (lambda seed: Exp3Scheduler(), 0.78, 0.70),
     "GPUCB": (lambda seed: GPUCBScheduler(), 0.62, 0.75),
+    # Per-arm perturbation (op_fpl.py). Over 1,003 seeds: share min 0.000
+    # on 3 transient seeds (recovered by 20k), slope at FIXED_SEED 0.360.
     "FPL": (lambda seed: FPLScheduler(epsilon=1.0, rng=RandPool(seed)), 0.90, 0.40),
     "Hierarchical": (lambda seed: HierarchicalBanditScheduler(), 0.90, 0.40),
     "MonteCarlo": (lambda seed: MonteCarloScheduler(), 0.90, 0.45),
@@ -176,7 +178,8 @@ RELIABLE = {
     # 0.932, slope max 0.482. At FIXED_SEED: 0.953 / 0.395. In neither
     # RECOVERS nor STUCK: DecayingBest late share min 0.015, median 0.846
     # over 12 seeds (bimodal; 0.001 at FIXED_SEED) -- the anytime
-    # eta/sqrt(t) has shrunk by the switch.
+    # eta/sqrt(t) has shrunk by the switch. Per-arm estimator shift fixed
+    # 2026-12-11 (op_tsallis.py): FIXED_SEED 0.953 / 0.322.
     "TsallisINF": (lambda seed: TsallisINFScheduler(rng=RandPool(seed)), 0.90, 0.55),
     # Over 12 seeds: share min 0.974, slope max 0.292. FIXED_SEED 0.995 / 0.105.
     "KalmanTS": (lambda seed: KalmanTSScheduler(rng=RandPool(seed)), 0.93, 0.40),
@@ -201,7 +204,8 @@ RELIABLE = {
     "Automaton": (lambda seed: LearningAutomatonScheduler(rng=RandPool(seed)), 0.86, 0.60),
     # Ant colony: share 0.962, slope 0.355 (FIXED_SEED 0.992 / 0.255).
     # DecayingBest late share min 0.704, median 0.794 over 12 seeds but 0.583
-    # at FIXED_SEED, so in neither RECOVERS nor STUCK.
+    # at FIXED_SEED, so in neither RECOVERS nor STUCK. Optimistic eta draw
+    # since 2026-12-11 (op_ant_colony.py): FIXED_SEED 0.970 / 0.299.
     "AntColony": (lambda seed: AntColonyScheduler(rng=RandPool(seed)), 0.93, 0.45),
 }
 
@@ -236,35 +240,40 @@ def test_regret_is_sublinear(name):
     assert slope < max_slope, f"{name} regret slope {slope:.2f} is not sublinear enough"
 
 
+#: Random-seed floor on the best + runner-up tail share: twice what uniform
+#: selection gives those two arms (2/12 -> 0.333).
+PAIR_FLOOR_X_UNIFORM = 2.0
+
+
 @pytest.mark.parametrize("name", sorted(RELIABLE))
 def test_converges_on_random_seed(name, random_seed):
     """Weak invariant on a genuinely random seed -- coverage, not statistics.
 
-    Deliberately *not* the strict threshold above. A strict assertion driven
-    by a random seed is a one-in-a-thousand CI failure waiting to happen; the
-    point of this run is to walk parts of the state space the fixed seed never
-    reaches. Beating uniform selection by 3x is a floor no working bandit can
-    plausibly miss -- except plain epsilon-greedy, which locks onto the
-    runner-up on ~1 seed in 10,000 (see the pinned tests below). For it the
-    invariant is the one that held on every one of 60,000 seeds: the tail
-    stays on the best arm or the runner-up (combined share >= 0.908), never
-    on a base-rate arm. A scheduler that stopped learning would still fail it.
+    Deliberately *not* the strict threshold above. The best arm (p = 0.30)
+    can draw a bad early sample and end below the runner-up (p = 0.18);
+    the bandit then exploits the runner-up. Measured over 1,003 random
+    seeds, best-arm tail share fell below 3x uniform on 15 for AntColony and
+    TsallisINF, 13 FPL, 6 ConsolidatedV2, 4 Hierarchical, 2 Consolidated, 1
+    IDS (CI drew three of them in one run). FPL and AntColony never left
+    (0.000 at 60k rounds) and TsallisINF had an estimator bug: fixed
+    2026-12-11, now 3, 1 and 1, every one recovered by 20k rounds, as the
+    other four's already were. A 6k-round campaign cannot tell slow from
+    stuck, so the invariant is the one that survives: the tail stays on the
+    best arm or the runner-up, never on a base-rate arm. Minimum best + runner-up share over those seeds: 0.583
+    (RegretMatching); over 4,000 more, 0.557 RegretMatching, 0.403 EXP3IX.
+    Uniform selection gives 0.167, so a scheduler that stopped learning
+    still fails.
     """
     factory, _, _ = RELIABLE[name]
     env = StationaryBernoulli.build()
     c = run(factory(random_seed), env, seed=random_seed, rounds=ROUNDS)
 
-    if name == "EpsilonGreedy":
-        runner_up = env.arms[0]
-        share = c.tail_share(env.best) + c.tail_share(runner_up)
-        assert share >= 0.5, (
-            f"EpsilonGreedy settled on a base-rate arm on seed 0x{random_seed:x}: "
-            f"best + runner-up tail share {share:.3f}"
-        )
-        return
-    floor = 3.0 * uniform_baseline(env, ROUNDS)
-    assert c.tail_share(env.best) >= floor, (
-        f"{name} failed to beat 3x uniform on seed 0x{random_seed:x}"
+    runner_up = env.arms[0]
+    share = c.tail_share(env.best) + c.tail_share(runner_up)
+    floor = PAIR_FLOOR_X_UNIFORM * 2 * uniform_baseline(env, ROUNDS)
+    assert share >= floor, (
+        f"{name} settled on a base-rate arm on seed 0x{random_seed:x}: "
+        f"best + runner-up tail share {share:.3f} < {floor:.3f}"
     )
 
 
@@ -275,6 +284,9 @@ def test_converges_on_random_seed(name, random_seed):
 
 #: The seed CI drew (on 3.14, after #558) where epsilon-greedy locked in.
 EPS_GREEDY_LOCK_IN_SEED = 0x1709FCB9F3B4145E
+
+#: Fixed range holding exactly one epsilon-greedy lock-in (seed 3494).
+EPS_GREEDY_PIN_SEEDS = range(3001, 4001)
 
 
 def test_epsilon_greedy_lock_in_reproduces():
@@ -307,19 +319,20 @@ def test_epsilon_greedy_lock_in_rate_is_pinned():
     """Count lock-ins over a fixed seed range; the honest form of the claim.
 
     Over 104,000 seeds (random and fixed) 10 locked in: ~1 in 10,000. Seeds
-    1-4000 hold one of them (3494). If this count rises, the scheduler or the
-    harness changed; if it drops to 0 because epsilon-greedy got a real fix
-    (optimistic init, a higher epsilon floor), tighten this band and move it
-    back to the strict random-seed floor.
+    1-4000 hold exactly one (3494), so 3001-4000 pins it at a quarter of the
+    cost: 4,000 campaigns ran past the 300 s slow-test timeout under CI
+    coverage. A changed list means the scheduler or the harness changed; if
+    3494 leaves because epsilon-greedy got a real fix (optimistic init, a
+    higher epsilon floor), move it back to the strict random-seed floor.
     """
     env = StationaryBernoulli.build()
     floor = 3.0 * uniform_baseline(env, ROUNDS)
     locked = [
         seed
-        for seed in range(1, 4001)
+        for seed in EPS_GREEDY_PIN_SEEDS
         if run(EpsilonGreedyScheduler(), env, seed=seed, rounds=ROUNDS).tail_share(env.best) < floor
     ]
-    assert len(locked) <= 2, f"epsilon-greedy locked in on {len(locked)}/4000 seeds: {locked}"
+    assert locked == [3494], f"epsilon-greedy lock-ins in 3001-4000 changed: {locked}"
 
 
 @pytest.mark.slow

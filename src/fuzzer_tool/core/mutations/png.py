@@ -112,18 +112,6 @@ def _pin_cell(wave, tiles: list, cell: int, name: bytes) -> None:
         wave.superpositions[cell][j] = j == tid
 
 
-def _quadfix_filter_notin(xs, ys):
-    if not isinstance(xs, (list, tuple)):
-        xs = list(xs)  # one-shot iterators: the fallback rereads them
-    if not isinstance(ys, (list, tuple)):
-        ys = list(ys)
-    try:
-        _members = set(ys)
-        return [x for x in xs if x not in _members]
-    except TypeError:
-        return [x for x in xs if x not in ys]
-
-
 def _place_chunks(chunks: list[PngChunk], new_order: list) -> list[PngChunk]:
     """Reattach chunks to the WFC tile-type order, first-come per type."""
     # Build chunk lookup by type (preserving IDAT ordering)
@@ -139,10 +127,11 @@ def _place_chunks(chunks: list[PngChunk], new_order: list) -> list[PngChunk]:
         if pool:
             reordered.append(pool.pop(0))
 
-    # If WFC produced a shorter sequence (shouldn't happen), append remaining chunks
-    placed = {c for c in chunks if c not in sum(by_type.values(), [])}
-    remaining = _quadfix_filter_notin(chunks, placed)
-    reordered.extend(remaining)
+    # If WFC produced a shorter sequence (shouldn't happen), append remaining
+    # chunks in input order. PngChunk compares by identity, so an id set is
+    # exact; it replaces a ``sum(lists, [])`` rebuilt per chunk (quadfix).
+    left = {id(c) for pool in by_type.values() for c in pool}
+    reordered.extend(c for c in chunks if id(c) in left)
     return reordered
 
 
