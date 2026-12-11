@@ -2366,6 +2366,9 @@ class Fuzzer:
         # --rq-lfsr-key: redqueen through an LFSR scrambler keystream
         # (core/rq_encodings.py). Appended.
         rq_lfsr_key=False,
+        # --rq-xor-guess: redqueen through a repeating XOR key guessed from
+        # the input (core/xor_period.py). Appended.
+        rq_xor_guess=False,
     ):
         # Decision clock (--clock). Built first: start_time, the WFQ clock and
         # several schedulers read it during construction.
@@ -2743,6 +2746,12 @@ class Fuzzer:
         from fuzzer_tool.core.rq_encodings import LfsrKeyStage, set_lfsr_key_stage  # noqa: PLC0415
 
         set_lfsr_key_stage(LfsrKeyStage.ON if rq_lfsr_key else LfsrKeyStage.OFF)
+        from fuzzer_tool.core.rq_encodings import (  # noqa: PLC0415
+            XorGuessStage,
+            set_xor_guess_stage,
+        )
+
+        set_xor_guess_stage(XorGuessStage.ON if rq_xor_guess else XorGuessStage.OFF)
         self.checksum_sites = checksum_sites
         self.merkle_sites = merkle_sites
         self.grimoire = grimoire
