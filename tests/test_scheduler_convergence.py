@@ -134,6 +134,8 @@ RELIABLE = {
     "EpsilonGreedy": (lambda seed: EpsilonGreedyScheduler(), 0.85, 0.45),
     "Exp3": (lambda seed: Exp3Scheduler(), 0.78, 0.70),
     "GPUCB": (lambda seed: GPUCBScheduler(), 0.62, 0.75),
+    # Per-arm perturbation (op_fpl.py). Over 1,003 seeds: share min 0.000
+    # on 3 transient seeds (recovered by 20k), slope at FIXED_SEED 0.360.
     "FPL": (lambda seed: FPLScheduler(epsilon=1.0, rng=RandPool(seed)), 0.90, 0.40),
     "Hierarchical": (lambda seed: HierarchicalBanditScheduler(), 0.90, 0.40),
     "MonteCarlo": (lambda seed: MonteCarloScheduler(), 0.90, 0.45),
@@ -176,7 +178,8 @@ RELIABLE = {
     # 0.932, slope max 0.482. At FIXED_SEED: 0.953 / 0.395. In neither
     # RECOVERS nor STUCK: DecayingBest late share min 0.015, median 0.846
     # over 12 seeds (bimodal; 0.001 at FIXED_SEED) -- the anytime
-    # eta/sqrt(t) has shrunk by the switch.
+    # eta/sqrt(t) has shrunk by the switch. Per-arm estimator shift fixed
+    # 2026-12-11 (op_tsallis.py): FIXED_SEED 0.953 / 0.322.
     "TsallisINF": (lambda seed: TsallisINFScheduler(rng=RandPool(seed)), 0.90, 0.55),
     # Over 12 seeds: share min 0.974, slope max 0.292. FIXED_SEED 0.995 / 0.105.
     "KalmanTS": (lambda seed: KalmanTSScheduler(rng=RandPool(seed)), 0.93, 0.40),
@@ -201,7 +204,8 @@ RELIABLE = {
     "Automaton": (lambda seed: LearningAutomatonScheduler(rng=RandPool(seed)), 0.86, 0.60),
     # Ant colony: share 0.962, slope 0.355 (FIXED_SEED 0.992 / 0.255).
     # DecayingBest late share min 0.704, median 0.794 over 12 seeds but 0.583
-    # at FIXED_SEED, so in neither RECOVERS nor STUCK.
+    # at FIXED_SEED, so in neither RECOVERS nor STUCK. Optimistic eta draw
+    # since 2026-12-11 (op_ant_colony.py): FIXED_SEED 0.970 / 0.299.
     "AntColony": (lambda seed: AntColonyScheduler(rng=RandPool(seed)), 0.93, 0.45),
 }
 
@@ -250,9 +254,12 @@ def test_converges_on_random_seed(name, random_seed):
     the bandit then exploits the runner-up. Measured over 1,003 random
     seeds, best-arm tail share fell below 3x uniform on 15 for AntColony and
     TsallisINF, 13 FPL, 6 ConsolidatedV2, 4 Hierarchical, 2 Consolidated, 1
-    IDS (CI drew three of them in one run). So the invariant is the one
-    that survives: the tail stays on the best arm or the runner-up, never on
-    a base-rate arm. Minimum best + runner-up share over those seeds: 0.583
+    IDS (CI drew three of them in one run). FPL and AntColony never left
+    (0.000 at 60k rounds) and TsallisINF had an estimator bug: fixed
+    2026-12-11, now 3, 1 and 1, every one recovered by 20k rounds, as the
+    other four's already were. A 6k-round campaign cannot tell slow from
+    stuck, so the invariant is the one that survives: the tail stays on the
+    best arm or the runner-up, never on a base-rate arm. Minimum best + runner-up share over those seeds: 0.583
     (RegretMatching); over 4,000 more, 0.557 RegretMatching, 0.403 EXP3IX.
     Uniform selection gives 0.167, so a scheduler that stopped learning
     still fails.

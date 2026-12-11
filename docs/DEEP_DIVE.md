@@ -1883,6 +1883,19 @@ Speed (AB_LEDGER #205): the three methods together, `HEAD` module vs branch, sam
 
 Not shipped (Hard Rule 58): `list.pop(0)` per placed chunk beats `deque`/cursor below ~5k items per type (#209); `bootstrap_minimize_corpus` k ≥ 2 pop loop is dominated by its per-round rebuild (#208). `quadfix --run --rewrite` per file identified no fuzzer function as a library problem (they take bytes, not int lists), so no generated rewrite applies.
 
+### Scheduler lock-ins (2026-12-11)
+
+`test_converges_on_random_seed` failed in CI on three schedulers in one run. Over 1,003 seeds of `StationaryBernoulli` (best p 0.30, runner-up 0.18) seven schedulers ended a 6k-round campaign with the best arm below 3x uniform: AntColony and TsallisINF 15, FPL 13, ConsolidatedV2 6, Hierarchical 4, Consolidated 2, IDS 1. Rerun at 20k/60k rounds the split is: **stuck** (FPL, AntColony: 0.000 at 60k) vs **slow** (the rest recover by 20k).
+
+- **TsallisINF, bug:** the reduced-variance shift B_i = 1/2 [p_i >= eta^2] is per arm, not common, so it does not cancel; only the drawn arm's term was accumulated, overcharging every arm below eta^2 by 1/2 a round. Now every estimate minus 1/2: the drawn arm `(loss - B) / p`, every arm below eta^2 −1/2. 15 → 1 (recovers). `test_regression_tsallis_shift_per_arm`. AB_LEDGER #212.
+- **FPL:** perturbation `Exp(1) / sqrt(t)` shrank for every arm at once; now `0.1 Exp(1) / sqrt(n_i)` per arm (Kim & Tewari 2019). 13 stuck → 3 slow. AB_LEDGER #210.
+- **AntColony:** posterior-mean eta^4 left an unlucky best arm unreachable; eta is now `mean + max(0, draw - mean) / 2` (ConsolidatedV2's optimistic tempered draw). 15 stuck → 1 slow. AB_LEDGER #211.
+- **Not changed:** ConsolidatedV1/V2, Hierarchical, IDS recover by 20k. Their cause is the category prior (best arm alone among 5% arms: alpha ~0.3 after 0/14) or category-first starvation (Hierarchical, pinned). Flooring alpha at 1 cost Fatigue150 3.6% (AB_LEDGER #213).
+
+Cost per select + record (min-of-9 interleaved, 12 / 260 arms): TsallisINF +8% / −10% (selection now array-only), FPL +5% / +10% (per-arm width lookup), AntColony +70% / +51% (one Beta draw per arm: 6 / 18 us of numpy; it is an Elo-only scheduler). In-run cost unmeasured: AB_PENDING.
+
+The random-seed test asserts best + runner-up share >= 2x uniform: 6k rounds cannot tell slow from stuck. The fixed-seed tests keep the strict best-arm floor; the per-scheduler regression tests pin the stuck seeds.
+
 ### Irreplaceable Seeds
 
 Seeds placed in `corpus/seeds/irreplaceable/` are never pruned by minimization. When the minimizer's set-cover identifies mandatory (keystone) seeds that uniquely cover edges, those seeds are promoted to irreplaceable — copied to `seeds/irreplaceable/` and the original in `seeds/` is removed. On subsequent runs they are loaded alongside regular seeds and bypass all pruning logic.
