@@ -517,6 +517,13 @@ Ported: input boosting (`taint_boost` op), priming check (`--priming-check`).
 - [ ] **Sample-size escalation** — `fuzzer.py` noise stage: confirm noisy verdicts (exec-time anomaly, differential KS) at 10→50→100→500 samples.
 - [ ] **Pair minimizer** — `DifferentialInputMinimizerPass`: zero power-of-two blocks, then copy bytes across, for `--differential` / uninit-probe pairs.
 
+## ChipWhisperer port candidates (2026-12-11, newaetech/chipwhisperer `software/chipwhisperer`)
+Hardware capture (scopes, SimpleSerial, programmers) needs boards: out of scope. Ranked by fit:
+- [ ] **TVLA constant-time oracle** — fixed-vs-random Welch t-test, `|t| > 4.5` per sample point. Traces: exec time, `--hw-perf` counters, per-edge hit counts. Own Welch t (Hard Rule 51). Shares the secp256k1 secret-input mode with *Relational leak oracle*; t-test catches mean shifts chi² bins dilute.
+- [ ] **Streaming CPA byte→edge map** (`analyzer/cpa.py`) — shipped as `--pos-cpa` (2026-12-11, DEEP_DIVE §Position arena). Open: (a) A/B on clang-built fuzzgoat (Hard Rule 52), `--position-arena` with and without the flag, A/A control first; (b) Hard Rule 58 in-run cost check (opt-in; 24 µs/exec micro); (c) the first 256 edges seen take the columns, so constant-count edges waste them: admit only edges whose count varies; (d) offsets are absolute, so insert/delete ops misalign bytes; (e) not persisted across `--resume`; (f) `--lightweight` skips `_observe`, so no feed there.
+- [ ] **Fault-injection sweep** (`common/results/glitch.py` `GlitchController`) — `--ptrace` grid over (insn offset, fault model: skip / register bit-flip / flag flip); groups normal/crash/success; per-parameter success rate. Finds single-fault check bypasses (sig verify, CRC gate). Overlaps G4 Fuzztruction. Effort H.
+- Skip: SAD resync/trigger (no per-exec time series), PGE/key rank (AES-specific), AES leakage models (HW table is `int.bit_count`), random glitch sampling (schedulers cover).
+
 ## Sandsifter port candidates (2026-10-25, xoreaxeaxeax/sandsifter `injector.c`)
 Already covered: 64 KiB signal altstack (`afl_shim.c` `__AFL_ALTSTACK_SIZE`), single-step tracing (`ptrace_coverage.py`).
 - [ ] **Guard-page input placement** (2026-10-25) — shipped as `--input-placement guard` (DEEP_DIVE §Guard-page input placement; micro-benchmark only). Open: (a) underreads need a second guard before the input (input start then unaligned); (b) end-to-end exec/s and fuzzgoat calibration on a clang `*_nosan` build (Hard Rule 52; no build root in this container); (c) rebuild targets for `__afl_last_fault_addr` (Hard Rule 56); (d) persistent/forkserver loaders keep exact placement; (e) `minimize` does not take the flag.

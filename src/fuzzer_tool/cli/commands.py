@@ -1190,6 +1190,7 @@ def cmd_fuzz(args):
         hw_perf=getattr(args, "hw_perf", False),
         ijon=getattr(args, "ijon", False),
         stack_depth_max=getattr(args, "stack_depth_max", False),
+        pos_cpa=getattr(args, "pos_cpa", False),
         ijon_schedule_maxmap=getattr(args, "ijon_schedule_maxmap", DEFAULT_SCHEDULE_MAXMAP),
         c11=getattr(args, "c11", False),
         value_profile=ValueProfile(getattr(args, "value_profile", ValueProfile.OFF.value)),
@@ -3901,6 +3902,10 @@ def cmd_sweep(args):
 # tests/test_regression_hail_mary_gates.py::_EXCLUDED_OPT_IN): the e-means
 # codebook arm has only a synthetic check, no paired run on a real target.
 #
+# pos_cpa (--pos-cpa) is excluded as unmeasured (see
+# tests/test_regression_hail_mary_gates.py::_EXCLUDED_OPT_IN): the byte->edge
+# CPA arm has only synthetic planted-byte checks, no paired run on a real target.
+#
 # pos_pca (--pos-pca) is excluded as unmeasured (see
 # tests/test_regression_hail_mary_gates.py::_EXCLUDED_OPT_IN): the PCA group arm
 # has only a synthetic planted-group check, no paired run on a real target.
@@ -5714,6 +5719,14 @@ def _build_parser() -> _Parsers:
         "groups (core/schedulers/pos_pca.py; needs the deterministic stage). Opt-in: NOT implied by "
         "--position-arena or --hail-mary (unmeasured). Joins the arena pool when "
         "--position-arena is on.",
+    )
+    fuzz_parser.add_argument(
+        "--pos-cpa",
+        action="store_true",
+        help="Enable the position-arena CPA scheduler: correlates each mutant byte with "
+        "edge hit counts over a parent's executed mutants (ChipWhisperer CPA, "
+        "core/byte_edge_cpa.py) and proposes bytes that steer an edge. Needs SHM "
+        "coverage. Opt-in: NOT implied by --position-arena or --hail-mary (unmeasured).",
     )
     fuzz_parser.add_argument(
         "--pos-pca-rotation",

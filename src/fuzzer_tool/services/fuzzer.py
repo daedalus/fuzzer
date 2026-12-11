@@ -64,6 +64,7 @@ from fuzzer_tool.core.analyzers.analyzer_elo import POS_STRATEGY_PREFIX, strateg
 from fuzzer_tool.core.analyzers.analyzer_recurrence import Novelty
 from fuzzer_tool.core.analyzers.analyzer_transfer_entropy import TECorrection
 from fuzzer_tool.core.bloom import BloomFilter
+from fuzzer_tool.core.byte_edge_cpa import ByteEdgeCpa
 from fuzzer_tool.core.byte_entropy import byte_entropy_pct
 from fuzzer_tool.core.byte_pca import Rotation
 from fuzzer_tool.core.cadence import due, phase_of
@@ -1026,6 +1027,8 @@ def _active_position_schedulers(f) -> list[str]:
         names.append("consolidated")
     if getattr(f, "_pos_mutable", None) is not None:
         names.append("mutable")
+    if getattr(f, "_pos_cpa", None) is not None:
+        names.append("cpa")
     if getattr(f, "_pos_cmplog", None) is not None and getattr(f, "_cmplog", None) is not None:
         names.append("cmplog")
     if getattr(f, "_pos_hotspot", None) is not None and getattr(f, "_cmplog", None) is not None:
@@ -2273,6 +2276,9 @@ class Fuzzer:
         stall_mode=None,
         # --stack-depth-max: admit deeper recursion (core/stack_depth.py). Appended.
         stack_depth_max=False,
+        # --pos-cpa: byte->edge CPA position arm (core/byte_edge_cpa.py).
+        # Opt-in, out of --hail-mary. Appended.
+        pos_cpa=False,
         # --trim-new-coverage: trim each new-coverage seed on admission. Appended.
         trim_new_coverage=Switch.OFF,
         # --seed-fess-scheduler: FESS feature-grid seed arm
@@ -4333,9 +4339,10 @@ class Fuzzer:
             "centroid": pos_centroid,
             "finch": pos_finch,
             "pca": pos_pca,
+            "cpa": pos_cpa,
         }
         # Unmeasured arms are built by their own flag only, never by the arena.
-        opt_in_only = frozenset({"pca"})
+        opt_in_only = frozenset({"pca", "cpa"})
         self._build_new_pos_arms(
             frozenset(
                 n for n, on in flags.items() if on or (position_arena and n not in opt_in_only)
@@ -4346,6 +4353,10 @@ class Fuzzer:
         self._position_arena = None
         if pos_arena_arms is not None and not position_arena:
             log.warning("--pos-arena-arms has no effect without --position-arena")
+        # --pos-cpa: only the arena reads the map; without it skip the per-exec sums.
+        if pos_cpa and not position_arena:
+            log.warning("--pos-cpa has no effect without --position-arena")
+            self._byte_cpa = self._pos_cpa = None
         if position_arena:
             # The ctor parameter, not self._use_elo: that attribute is only
             # assigned ~500 lines further down, so reading it here raised
@@ -4379,6 +4390,7 @@ class Fuzzer:
                 learn=self._pos_learn,
                 finch=self._pos_finch,
                 pca=self._pos_pca,
+                cpa=self._pos_cpa,
                 cmplog=self._pos_cmplog,
                 hotspot=self._pos_hotspot,
                 mutable=self._pos_mutable,
@@ -8351,6 +8363,7 @@ class Fuzzer:
         from fuzzer_tool.core.schedulers.pos_centroid import PositionCentroidScheduler
         from fuzzer_tool.core.schedulers.pos_changed import PositionChangedScheduler
         from fuzzer_tool.core.schedulers.pos_chunk import PositionChunkScheduler
+        from fuzzer_tool.core.schedulers.pos_cpa import PositionCpaScheduler
         from fuzzer_tool.core.schedulers.pos_effector import PositionEffectorScheduler
         from fuzzer_tool.core.schedulers.pos_finch import PositionFinchScheduler
         from fuzzer_tool.core.schedulers.pos_pca import PositionPCAScheduler
@@ -8362,6 +8375,7 @@ class Fuzzer:
         self._pos_effector = self._pos_token = self._pos_chunk = None
         self._pos_changed = self._pos_rare_mask = self._pos_finch = self._pos_pca = None
         self._pos_centroid = self._pos_clusters = None
+        self._pos_cpa = self._byte_cpa = None
 
         # Byteflip-LIVE bytes from drained deterministic stages.
         if "effector" in enabled:
@@ -8397,6 +8411,20 @@ class Fuzzer:
             log.info("Position pca scheduling enabled (%s rotation)", self._pca_rotation.value)
             if "pca" in asked and not getattr(self, "_skip_detector", None):
                 log.warning("--pos-pca needs --deterministic: the arm stays out of the pool")
+
+        # Bytes correlated with edge hit counts over executed mutants
+        # (core/byte_edge_cpa.py). Needs SHM hit counts.
+        if "cpa" in enabled and self.shm_cov:
+            self._byte_cpa = ByteEdgeCpa()
+            cpa = self._byte_cpa
+            self._pos_cpa = PositionCpaScheduler(
+                self._rng,
+                hot_of=lambda d: cpa.hot(self._doppler_key(self._seed_key(d))),
+                ready=cpa.ready,
+            )
+            log.info("Position cpa scheduling enabled")
+        elif "cpa" in enabled:
+            log.warning("--pos-cpa needs AFL SHM coverage; disabled")
 
         # Dictionary-token occurrences; the list is re-read (it is replaced on prune).
         if "token" in enabled:

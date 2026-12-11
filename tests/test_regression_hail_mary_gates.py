@@ -148,6 +148,9 @@ _EXCLUDED_OPT_IN = frozenset(
         # Unmeasured: the PCA byte-group position arm (core/schedulers/pos_pca.py),
         # same criterion as pos_kadane above.
         "pos_pca",
+        # Unmeasured: the byte->edge CPA position arm (core/schedulers/pos_cpa.py),
+        # same criterion as pos_kadane above.
+        "pos_cpa",
         # Unmeasured: the LearnAFL path-mask position arm (core/schedulers/pos_learn.py),
         # same criterion as pos_kadane above.
         "pos_learn",
