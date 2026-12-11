@@ -1,13 +1,12 @@
 """Regressions from the 2026-11-13 audit: fd leak on failed spawn, stderr on in-process timeout."""
 
-import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 from fuzzer_tool.adapters.inprocess import InProcessRunner
-from fuzzer_tool.adapters.process import run_target_fast
 
 _SPAWN_FAILED_RC = -2
 _TIMEOUT_RC = -1
@@ -35,42 +34,51 @@ int f(const unsigned char *d, unsigned long n) {
 _DEADLINE_S = 0.2
 
 
-def _open_fds() -> int:
-    return len(os.listdir("/proc/self/fd"))
+# Counted in a fresh interpreter: in a shared xdist worker a thread or a GC'd
+# object left by an earlier test opened 2 fds mid-test (CI: 22 != 20).
+_FD_PROBE = r"""
+import os, sys
+from fuzzer_tool.adapters import process
+from fuzzer_tool.adapters.process import run_target_fast
+process._rss_limit_bytes = 0  # a cap would route the spawn through sh
+target, spawns, leak = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "leak"
+if leak:  # control: a spawn that keeps one fd open each call
+    _real = run_target_fast
+    def run_target_fast(*a, **k):
+        os.open(os.devnull, os.O_RDONLY)
+        return _real(*a, **k)
+run_target_fast("/bin/true", b"x", timeout=2)  # opens the cached input fd
+before = len(os.listdir("/proc/self/fd"))
+rcs = sorted({run_target_fast(target, b"x", timeout=2)[0] for _ in range(spawns)})
+print(rcs, len(os.listdir("/proc/self/fd")) - before)
+"""
+
+
+def _spawn_fd_delta(target: str, leak: str = "") -> tuple[str, int]:
+    """(sorted rcs, open fds after - before) of _FAILED_SPAWNS spawns, in a fresh process."""
+    out = subprocess.run(
+        [sys.executable, "-c", _FD_PROBE, target, str(_FAILED_SPAWNS), leak],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    ).stdout.split()
+    return " ".join(out[:-1]), int(out[-1])
 
 
 class TestFastSpawnFds:
     """``run_target_fast`` leaked stdin + stderr-write fds when ``posix_spawn`` raised."""
 
-    @pytest.fixture(autouse=True)
-    def _no_rss_cap(self, monkeypatch):
-        # A Fuzzer built with rss_limit_mb earlier in the process leaves the
-        # cap on; then the spawn goes through sh, which exits 127 instead.
-        from fuzzer_tool.adapters import process
-
-        monkeypatch.setattr(process, "_rss_limit_bytes", 0)
+    def test_control_probe_sees_a_leak(self):
+        """The probe can fail: one stray fd per spawn shows as _FAILED_SPAWNS."""
+        assert _spawn_fd_delta("/bin/true", "leak") == ("[0]", _FAILED_SPAWNS)
 
     def test_regression_failed_spawn_leaks_no_fd(self):
-        run_target_fast("/bin/true", b"x", timeout=2)  # opens the cached input fd
-        before = _open_fds()
-
-        rcs = {
-            run_target_fast("/nonexistent/target", b"x", timeout=2)[0]
-            for _ in range(_FAILED_SPAWNS)
-        }
-
-        assert rcs == {_SPAWN_FAILED_RC}
-        assert _open_fds() == before
+        assert _spawn_fd_delta("/nonexistent/target") == (f"[{_SPAWN_FAILED_RC}]", 0)
 
     def test_successful_spawn_leaks_no_fd(self):
         """Falsification: the success path still closes everything and runs the target."""
-        run_target_fast("/bin/true", b"x", timeout=2)
-        before = _open_fds()
-
-        rcs = {run_target_fast("/bin/true", b"x", timeout=2)[0] for _ in range(_FAILED_SPAWNS)}
-
-        assert rcs == {0}
-        assert _open_fds() == before
+        assert _spawn_fd_delta("/bin/true") == ("[0]", 0)
 
 
 @pytest.fixture(scope="module")

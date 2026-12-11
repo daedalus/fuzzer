@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import math
 import random
+from unittest import mock
 
 import pytest
 
 from fuzzer_tool.core.gaussian import norm_cdf, norm_ppf
+from fuzzer_tool.core.schedulers import op_bayes_ucb
 from fuzzer_tool.core.schedulers.op_bayes_ucb import (
     SHORTLIST_EXACT_BELOW,
     SHORTLIST_K,
@@ -234,21 +236,21 @@ class TestShortlistMechanics:
         assert sched.select_op(ops) == favoured
 
     def test_is_faster_than_exact_when_warm(self):
-        import time
-
+        """Cost as exact bisections (~27us each, the dominant term), not wall clock:
+        a min-of-5 ratio still read 1.36x < 1.5x under CI load."""
         rng = random.Random(41)
         scheds = [_loaded_scheduler(150, 0.0, rng) for _ in range(12)]
-
-        def _timed(pick) -> float:
-            t0 = time.perf_counter()
+        exact = mock.Mock(wraps=beta_quantile)
+        shortlisted = mock.Mock(wraps=op_bayes_ucb.beta_quantile)
+        with (
+            mock.patch.dict(globals(), {"beta_quantile": exact}),
+            mock.patch.object(op_bayes_ucb, "beta_quantile", shortlisted),
+        ):
             for sched, ops in scheds:
-                pick(sched, ops)
-            return time.perf_counter() - t0
+                _exact_pick(sched, ops)
+                sched.select_op(ops)
+        calls = {"exact": exact.call_count, "shortlisted": shortlisted.call_count}
 
-        # Interleaved min-of-5: one preemption under suite load flipped a single shot.
-        runs = [(_timed(_exact_pick), _timed(lambda s, o: s.select_op(o))) for _ in range(5)]
-        exact = min(r[0] for r in runs)
-        shortlisted = min(r[1] for r in runs)
-        # Measured ~2.2x (2026-12-03; was ~7x): 2x flaked in CI. A reverted
-        # shortlist reads ~1x, so 1.5x still catches it.
-        assert shortlisted * 1.5 < exact, (shortlisted, exact)
+        # Control: the oracle bisects every arm. A reverted shortlist reads the same.
+        assert calls["exact"] == sum(len(ops) for _, ops in scheds)
+        assert calls["shortlisted"] == len(scheds) * SHORTLIST_K

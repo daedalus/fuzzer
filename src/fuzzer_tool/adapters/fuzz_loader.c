@@ -213,6 +213,11 @@ static void disarm_timeout(void) {
 enum { RT_LIBC, RT_VDSO, RT_SAN, RT_SPANS };
 static uintptr_t rt_lo[RT_SPANS], rt_hi[RT_SPANS];
 static volatile sig_atomic_t libc_deferred = 0;
+/* 1 from just before the timer is armed until the target returns. A tick
+ * after that is spent: the loader's own disarm (setitimer) is libc code, and
+ * the deferral took a tick there for the target in libc, re-armed past the
+ * disarm, and the restored SIG_DFL then killed the loader with SIGALRM. */
+static volatile sig_atomic_t in_target = 0;
 static volatile sig_atomic_t stdio_deferred = 0;
 
 /* dl_iterate_phdr argument: the object holding fn fills span rt. */
@@ -345,6 +350,7 @@ static long defer_tick(void *uc) {
 static void timeout_handler(int sig, siginfo_t *si, void *uc) {
     (void)sig;
     (void)si;
+    if (!in_target) return;   /* the target returned: nothing left to cut */
     long tick_us = defer_tick(uc);
     if (tick_us) {
         struct itimerval tv = {.it_value = {.tv_sec = 0, .tv_usec = tick_us}};
@@ -352,6 +358,7 @@ static void timeout_handler(int sig, siginfo_t *si, void *uc) {
         return;
     }
     timed_out = 1;
+    in_target = 0;
     siglongjmp(timeout_jmp, 1);
 }
 
@@ -860,8 +867,10 @@ static int run_direct(const uint8_t *data, size_t len) {
     libc_deferred = 0;
     stdio_deferred = 0;
     if (sigsetjmp(timeout_jmp, 1) == 0) {
+        in_target = 1;
         arm_timeout(timeout_seconds);
         rc = target_fn(data, len);
+        in_target = 0;
         disarm_timeout();
     } else {
         /* Longjmp from timeout_handler */
