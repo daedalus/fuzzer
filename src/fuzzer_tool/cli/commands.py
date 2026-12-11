@@ -1195,6 +1195,7 @@ def cmd_fuzz(args):
         value_profile=ValueProfile(getattr(args, "value_profile", ValueProfile.OFF.value)),
         rq_add_key=getattr(args, "rq_add_key", False),
         rq_lfsr_key=getattr(args, "rq_lfsr_key", False),
+        rq_xor_guess=getattr(args, "rq_xor_guess", False),
         stall_mode=StallMode(getattr(args, "stall_mode", StallMode.RANDOM.value)),
         hw_perf_counters=getattr(args, "hw_perf_counters", None),
         hw_instr_limit=getattr(args, "hw_instr_limit", 0),
@@ -4272,6 +4273,7 @@ _HAIL_MARY_FLAGS = (
     "rq_xor_key",
     "rq_add_key",
     "rq_lfsr_key",
+    "rq_xor_guess",
     "checksum_sites",
     "merkle_sites",
     "grimoire",
@@ -9180,6 +9182,14 @@ def _build_parser() -> _Parsers:
         help=(
             "Redqueen through a scrambler keystream (PRBS7-31, 802.11, USB 3 LFSRs, "
             "both bit orders): input descrambled before a compare. Off by default."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--rq-xor-guess",
+        action="store_true",
+        help=(
+            "Redqueen through a repeating XOR key (2-40 bytes) guessed from the input "
+            "itself: lag Hamming distance, then column frequencies. Off by default."
         ),
     )
     fuzz_parser.add_argument(

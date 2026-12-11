@@ -33,6 +33,7 @@ from fuzzer_tool.core.hash_inverse import MIXERS
 from fuzzer_tool.core.lru import LRUCache
 from fuzzer_tool.core.mutations.generic import encode_sleb128, encode_uleb128
 from fuzzer_tool.core.mutations.line_code import CODECS as _LINE_CODECS
+from fuzzer_tool.core.xor_period import guess_period, recover_keys
 
 log = logging.getLogger(__name__)
 
@@ -1248,6 +1249,87 @@ def set_lfsr_key_stage(state: LfsrKeyStage) -> None:
     _lfsr_stage_fn = _lfsr_key_mutations if state is LfsrKeyStage.ON else _xor_stage_off
 
 
+# Guessed-key deobfuscation (cryptopals 1.6): the key comes from the input
+# itself, not from a compare. A key-cancelling lag gives |K| (2..40), column
+# histograms give K (core/xor_period.py); the operand is then searched in the
+# decrypted input. Reaches short operands under long keys, which the lag
+# stage cannot (it needs |operand| >= |K| + 3):
+#
+#   input   x = plain ^ K          guess |K|, K from x alone
+#   search  op_a in x ^ K          -> offset o
+#   write   op_b ^ K[o mod |K|:]   (K extended periodically)
+_GUESS_MIN_OPERAND = 4  # 2^-32 false hits per offset under a junk key
+
+
+def _tile(key: bytes, off: int, m: int) -> bytes:
+    """m key bytes starting at input offset *off* (key phase 0 = offset 0)."""
+    p = len(key)
+    phase = off % p
+    return (key * ((phase + m) // p + 1))[phase : phase + m]
+
+
+class XorGuessEncoder(Encoder):
+    """Input XORed with a repeating key guessed from the input itself."""
+
+    def __init__(self, reverse: bool = False):
+        self.reverse = reverse
+
+    def is_applicable(self, cmp_size, cmp_type, lhs, rhs):  # noqa: ARG002
+        if self.reverse and cmp_type == "STR":
+            return False
+        return len(lhs) >= _GUESS_MIN_OPERAND
+
+    def encode(self, val):
+        return [_reverse_if(val, self.reverse)]
+
+    def name(self):
+        return f"xor_guess_{'r' if self.reverse else 'p'}"
+
+
+_GUESS_ENCODERS = (XorGuessEncoder(False), XorGuessEncoder(True))
+
+
+class _InputKeys:
+    """(key, decrypted input) candidates of the last input.
+
+    Keyed by identity, like _InputLags. Bounded: one input, <= 2 candidates.
+    """
+
+    def __init__(self) -> None:
+        self._data: bytes | None = None
+        self._keys: tuple[tuple[bytes, bytes], ...] = ()
+
+    def get(self, data: bytes) -> tuple[tuple[bytes, bytes], ...]:
+        if data is self._data:
+            return self._keys
+
+        self._data = data
+        period = guess_period(data)
+        keys = recover_keys(data, period) if period else ()
+        n = len(data)
+        self._keys = tuple((k, _xor_bytes(data, _tile(k, 0, n))) for k in keys)
+        return self._keys
+
+
+_input_keys = _InputKeys()
+
+
+class XorGuessStage(Enum):
+    OFF = 0
+    ON = 1
+
+
+# Per new input: lag statistics and key alignment on <= 4 KiB; per pair: one
+# find per candidate key. Armed only with --rq-xor-guess.
+_guess_stage_fn: Callable[..., None] = _xor_stage_off
+
+
+def set_xor_guess_stage(state: XorGuessStage) -> None:
+    """Arm or disarm the guessed-key stage of generate_mutations."""
+    global _guess_stage_fn  # noqa: PLW0603
+    _guess_stage_fn = _xor_guess_mutations if state is XorGuessStage.ON else _xor_stage_off
+
+
 # All built-in encoders.
 # Mirrors the Encoders list in Redqueen encoding.py lines 235-242.
 BUILTIN_ENCODERS: list[Encoder] = []
@@ -1483,6 +1565,9 @@ def generate_mutations(
         _lfsr_stage_fn(
             operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations
         )
+        _guess_stage_fn(
+            operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations
+        )
     return mutations
 
 
@@ -1647,6 +1732,62 @@ def _lfsr_key_mutations(
                 seen.add(k)
                 mutations.append(((off,), (repl,), enc))
                 count += 1
+
+
+def _xor_guess_mutations(
+    op_a: bytes,
+    op_b: bytes,
+    cmp_size: int,
+    cmp_type: str,
+    data: bytes,
+    hammer: bool,
+    seen: set[tuple],
+    mutations: list,
+) -> None:
+    """Append I2S mutations through a key guessed from the input (see XorGuessEncoder)."""
+    if len(op_a) > len(data):
+        return
+    # Identity cache: a mutable buffer could change under the same id.
+    if type(data) is not bytes:
+        data = bytes(data)
+
+    keys = _input_keys.get(data)
+    if not keys:
+        return
+
+    cmp = (cmp_type, cmp_size, hammer)
+    for enc in _GUESS_ENCODERS:
+        if not enc.is_applicable(cmp_size, cmp_type, op_a, op_b):
+            continue
+        a = enc.encode(op_a)[0]
+        for key, plain in keys:
+            _guess_emit(enc, a, op_b, key, plain, data, cmp, seen, mutations)
+
+
+def _guess_emit(enc, a, op_b, key, plain, data, cmp, seen, mutations) -> None:
+    """Mutations for operand *a* found in the input decrypted by one candidate *key*."""
+    cmp_type, cmp_size, hammer = cmp
+    n = len(a)
+    variants = None
+    count = 0
+    for off in find_offsets(plain, a):
+        if count >= MAX_MUTATIONS_PER_PAIR:
+            return
+        # Key 0 over the operand is a plain match: PlainEncoder already wrote it.
+        if not any(_tile(key, off, n)):
+            continue
+
+        if variants is None:
+            variants = _get_encoded_variants(enc, cmp_type, cmp_size, op_b, hammer)
+        for (rv,) in variants:
+            m = len(rv)
+            repl = _xor_bytes(rv, _tile(key, off, m))
+            k = ((off,), (repl,))
+            if repl == data[off : off + m] or k in seen:
+                continue
+            seen.add(k)
+            mutations.append(((off,), (repl,), enc))
+            count += 1
 
 
 def _get_encoded_variants(

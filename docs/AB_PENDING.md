@@ -169,6 +169,7 @@ Off arm needs a tree without the op.
 | I2S fixpoint (`--i2s-fixpoint`) | Iterate I2S patches to self-consistency | S | fuzzgoat |
 | Encoding coverage | Decoder-layer Redqueen encoders | S | vs previous commit (+29% Redqueen cost) |
 | LFSR keystream (`--rq-lfsr-key`) | Redqueen through PRBS / 802.11 / USB 3 scrambler keystreams | U | needs a scrambler gate target; 14x Redqueen call cost |
+| Guessed XOR key (`--rq-xor-guess`) | Redqueen through a 2-40 byte XOR key guessed from the input | U | needs a whole-input XOR gate target; ~0.5 ms per keyed input |
 | FNV / CRC inverses (`fnv1a_*`, `crc32_*`), fake-novelty penalty | Hash preimages; BranchTrap defeat | S | no target |
 | Checksum sites (`--checksum-sites`) | Locate + repair checksum fields | U | png/zlib/gzip |
 | Adler patch, linear checksums, `null_lattice` | Integer checksum recovery | S | zlib/PNG target |
