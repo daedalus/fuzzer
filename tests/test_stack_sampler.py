@@ -175,37 +175,54 @@ class TestTimer:
 
         Python retries EINTR itself (PEP 475); C code in the target does not.
         The ticks land while the main thread is blocked in libc ``read``.
+
+        Runs in a fresh interpreter. Once on CI (3.14), a signal killed the
+        xdist worker mid-test with no traceback: in-process, that loses the
+        cause and every later test on the worker. Here the exit status names
+        the signal.
         """
-        import ctypes
-        import os
+        import subprocess
 
-        libc = ctypes.CDLL(None, use_errno=True)
-        rfd, wfd = os.pipe()
+        proc = subprocess.run(
+            [sys.executable, "-X", "faulthandler", "-c", _SYSCALL_SCRIPT],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
 
-        def burn_then_write():
-            # Blocked here, the kernel must deliver SIGPROF to the main thread,
-            # which sits in read(); otherwise it lands on this busy thread.
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGPROF})
-            end = time.process_time() + 0.2
-            while time.process_time() < end:
-                pass
-            os.write(wfd, b"x")
+        assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stderr[-2000:]}"
+        assert proc.stdout.split() == ["1", "x"], proc.stdout + proc.stderr[-2000:]
 
-        s = StackSampler(interval_s=0.001)
-        t = threading.Thread(target=burn_then_write)
-        buf = ctypes.create_string_buffer(1)
-        s.start()
-        try:
-            t.start()
-            n = libc.read(rfd, buf, 1)
-        finally:
-            s.stop()
-            t.join()
-            os.close(rfd)
-            os.close(wfd)
 
-        assert n == 1, f"errno={ctypes.get_errno()}"
-        assert buf.raw == b"x"
+_SYSCALL_SCRIPT = """\
+import ctypes, os, signal, threading, time
+from fuzzer_tool.adapters.stack_sampler import StackSampler
+
+libc = ctypes.CDLL(None, use_errno=True)
+rfd, wfd = os.pipe()
+
+def burn_then_write():
+    # Blocked here, the kernel must deliver SIGPROF to the main thread,
+    # which sits in read(); otherwise it lands on this busy thread.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGPROF})
+    end = time.process_time() + 0.2
+    while time.process_time() < end:
+        pass
+    os.write(wfd, b"x")
+
+s = StackSampler(interval_s=0.001)
+t = threading.Thread(target=burn_then_write)
+buf = ctypes.create_string_buffer(1)
+s.start()
+try:
+    t.start()
+    n = libc.read(rfd, buf, 1)
+    err = ctypes.get_errno()
+finally:
+    s.stop()
+    t.join()
+print(n, buf.raw.decode() if n == 1 else "errno=%d" % err)
+"""
 
 
 def _tick_from_here(s: StackSampler) -> None:

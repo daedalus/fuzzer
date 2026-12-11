@@ -181,4 +181,8 @@ suppress = [
     "tests/test_regression_review_backlog.py:test_regression_subtree_pool_follows_replaced_corpus",
     "tests/test_regression_review_backlog.py:test_regression_te_position_skips_stale_top",
     "tests/test_regression_review_backlog.py:test_single_ubsan_site_saved_once",
+    # Nested closure of the EINTR test, moved verbatim into the subprocess
+    # script _SYSCALL_SCRIPT (fresh interpreter: a fatal signal fails the
+    # test instead of killing the xdist worker). Never importable.
+    "tests/test_stack_sampler.py:TestTimer.burn_then_write",
 ]

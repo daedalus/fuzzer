@@ -42,11 +42,16 @@ int main(void) {
 }
 """
 
+# Each worker stays alive after its racy write, so the two threads overlap. In
+# the bare version, thread a could exit before b wrote. TSAN then reported
+# nothing (seen once on CI, 3.14 job). A sleep adds no happens-before, so the
+# race still stands. A relaxed-atomic rendezvous does NOT work: TSAN then
+# misses the race every time.
 TSAN_SRC = """\
 #include <pthread.h>
 #include <unistd.h>
 static int shared = 0;
-static void *worker(void *arg) { (void)arg; shared++; return 0; }
+static void *worker(void *arg) { (void)arg; shared++; usleep(50000); return 0; }
 int main(void) {
     char buf[8];
     if (read(0, buf, 1) <= 0) return 0;
@@ -104,8 +109,9 @@ class TestMsan:
 class TestTsan:
     def test_tsan_detects_data_race(self, tmp_path):
         binary = _build(tmp_path, "tsan_bug", TSAN_SRC, ["-fsanitize=thread"])
-        report = SanitizerReport.parse(_run(binary, b"T"))
-        assert report is not None, "TSAN produced no parseable report"
+        stderr = _run(binary, b"T")
+        report = SanitizerReport.parse(stderr)
+        assert report is not None, f"TSAN produced no parseable report:\n{stderr[-2000:]}"
         assert report.sanitizer == "ThreadSanitizer"
 
     def test_tsan_error_type_is_not_truncated(self, tmp_path):
@@ -113,8 +119,9 @@ class TestTsan:
         and the generic \\S+ fallback truncated it to "data", collapsing
         distinct TSAN bug classes into one dedup bucket."""
         binary = _build(tmp_path, "tsan_bug2", TSAN_SRC, ["-fsanitize=thread"])
-        report = SanitizerReport.parse(_run(binary, b"T"))
-        assert report is not None
+        stderr = _run(binary, b"T")
+        report = SanitizerReport.parse(stderr)
+        assert report is not None, f"TSAN produced no parseable report:\n{stderr[-2000:]}"
         assert report.error_type == "data race", f"truncated to {report.error_type!r}"
         assert report.signature == "ThreadSanitizer:data race"
 
