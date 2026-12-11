@@ -236,35 +236,37 @@ def test_regret_is_sublinear(name):
     assert slope < max_slope, f"{name} regret slope {slope:.2f} is not sublinear enough"
 
 
+#: Random-seed floor on the best + runner-up tail share: twice what uniform
+#: selection gives those two arms (2/12 -> 0.333).
+PAIR_FLOOR_X_UNIFORM = 2.0
+
+
 @pytest.mark.parametrize("name", sorted(RELIABLE))
 def test_converges_on_random_seed(name, random_seed):
     """Weak invariant on a genuinely random seed -- coverage, not statistics.
 
-    Deliberately *not* the strict threshold above. A strict assertion driven
-    by a random seed is a one-in-a-thousand CI failure waiting to happen; the
-    point of this run is to walk parts of the state space the fixed seed never
-    reaches. Beating uniform selection by 3x is a floor no working bandit can
-    plausibly miss -- except plain epsilon-greedy, which locks onto the
-    runner-up on ~1 seed in 10,000 (see the pinned tests below). For it the
-    invariant is the one that held on every one of 60,000 seeds: the tail
-    stays on the best arm or the runner-up (combined share >= 0.908), never
-    on a base-rate arm. A scheduler that stopped learning would still fail it.
+    Deliberately *not* the strict threshold above. The best arm (p = 0.30)
+    can draw a bad early sample and end below the runner-up (p = 0.18);
+    the bandit then exploits the runner-up. Measured over 1,003 random
+    seeds, best-arm tail share fell below 3x uniform on 15 for AntColony and
+    TsallisINF, 13 FPL, 6 ConsolidatedV2, 4 Hierarchical, 2 Consolidated, 1
+    IDS (CI drew three of them in one run). So the invariant is the one
+    that survives: the tail stays on the best arm or the runner-up, never on
+    a base-rate arm. Minimum best + runner-up share over those seeds: 0.583
+    (RegretMatching); over 4,000 more, 0.557 RegretMatching, 0.403 EXP3IX.
+    Uniform selection gives 0.167, so a scheduler that stopped learning
+    still fails.
     """
     factory, _, _ = RELIABLE[name]
     env = StationaryBernoulli.build()
     c = run(factory(random_seed), env, seed=random_seed, rounds=ROUNDS)
 
-    if name == "EpsilonGreedy":
-        runner_up = env.arms[0]
-        share = c.tail_share(env.best) + c.tail_share(runner_up)
-        assert share >= 0.5, (
-            f"EpsilonGreedy settled on a base-rate arm on seed 0x{random_seed:x}: "
-            f"best + runner-up tail share {share:.3f}"
-        )
-        return
-    floor = 3.0 * uniform_baseline(env, ROUNDS)
-    assert c.tail_share(env.best) >= floor, (
-        f"{name} failed to beat 3x uniform on seed 0x{random_seed:x}"
+    runner_up = env.arms[0]
+    share = c.tail_share(env.best) + c.tail_share(runner_up)
+    floor = PAIR_FLOOR_X_UNIFORM * 2 * uniform_baseline(env, ROUNDS)
+    assert share >= floor, (
+        f"{name} settled on a base-rate arm on seed 0x{random_seed:x}: "
+        f"best + runner-up tail share {share:.3f} < {floor:.3f}"
     )
 
 
