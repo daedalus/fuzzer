@@ -1883,6 +1883,8 @@ Speed (AB_LEDGER #205): the three methods together, `HEAD` module vs branch, sam
 
 Not shipped (Hard Rule 58): `list.pop(0)` per placed chunk beats `deque`/cursor below ~5k items per type (#209); `bootstrap_minimize_corpus` k ≥ 2 pop loop is dominated by its per-round rebuild (#208). `quadfix --run --rewrite` per file identified no fuzzer function as a library problem (they take bytes, not int lists), so no generated rewrite applies.
 
+Rerun 2026-12-11, quadfix master `87fe455` (rewrite checks widened to bytes and nested lists). Static lint: same 70 baseline findings. `--run --rewrite` over 684 files identified 13 functions and verified 2 rewrites. Shipped: `hash_len_ext._first_primes` (SHA-256 K at import) is a sieve to Rosser's bound `p_n < n (ln n + ln ln n)`, n >= 6, with a table below that; oracle is the trial division it replaced, count −2..399 (AB_LEDGER #214). Not shipped: `gradient_descent._exact_sites` Z-function rewrite, 5-120x slower (it scans `bytes` in Python; `bytes.find` is C) (#215). 19 files stop the harness: a function given an int path `open()`s the harness's fd 1/2 and closes it (silent exit 1); 3 more segfault or are OOM-killed.
+
 ### Scheduler lock-ins (2026-12-11)
 
 `test_converges_on_random_seed` failed in CI on three schedulers in one run. Over 1,003 seeds of `StationaryBernoulli` (best p 0.30, runner-up 0.18) seven schedulers ended a 6k-round campaign with the best arm below 3x uniform: AntColony and TsallisINF 15, FPL 13, ConsolidatedV2 6, Hierarchical 4, Consolidated 2, IDS 1. Rerun at 20k/60k rounds the split is: **stuck** (FPL, AntColony: 0.000 at 60k) vs **slow** (the rest recover by 20k).

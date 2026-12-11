@@ -17,6 +17,7 @@ implemented here (Hard Rule 51) and checked against hashlib in the tests.
 
 from __future__ import annotations
 
+import math
 import struct
 from typing import NamedTuple
 
@@ -170,14 +171,25 @@ def _icbrt(n: int) -> int:
     return lo
 
 
+# Below 6 primes Rosser's bound does not hold.
+_SMALL_PRIMES = (2, 3, 5, 7, 11)
+
+
 def _first_primes(count: int) -> list[int]:
-    primes: list[int] = []
-    n = 2
-    while len(primes) < count:
-        if all(n % p for p in primes if p * p <= n):
-            primes.append(n)
-        n += 1
-    return primes
+    """First *count* primes: sieve up to p_n < n (ln n + ln ln n), n >= 6 (Rosser)."""
+    if count <= len(_SMALL_PRIMES):
+        return list(_SMALL_PRIMES[: max(count, 0)])
+
+    limit = int(count * (math.log(count) + math.log(math.log(count))))
+    flags = bytearray([1]) * (limit + 1)
+    flags[0] = flags[1] = 0
+
+    # Cross off multiples from p^2: one slice assignment per prime.
+    for p in range(2, math.isqrt(limit) + 1):
+        if flags[p]:
+            flags[p * p :: p] = bytes(len(range(p * p, limit + 1, p)))
+
+    return [p for p in range(limit + 1) if flags[p]][:count]
 
 
 # SHA-256 K: first 32 fractional bits of cbrt(prime) = icbrt(prime << 96) mod 2^32.
