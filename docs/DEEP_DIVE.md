@@ -1877,6 +1877,12 @@ Set cover lets one seed hold many rare edges (<= 3 owners, `RARE_OWNERS`, same c
 
 Speed (AB_LEDGER #205): the three methods together, `HEAD` module vs branch, same inputs per rep, arms rotated, logging off, `_prune_files` stubbed. Min-of-N: n = 10, 30: inside noise (−0.3%, +0.3%; medians +1-4%, ≤ 2.5 us); 100: −8.7% (51/61); 300: −24.7% (30/31); 1,000: 10.8 -> 5.1 ms (15/15); 4,000: 121 -> 26 ms (7/7). Control: `HEAD` loaded under two module names gives the same small-n skew (prune +0.8 us, new-faster 138-165/401), so the n = 10 gap is setup noise, not the change.
 
+### quadfix hidden-cost rewrites (2026-12-11)
+
+`tools/quadfix_lint.py` baseline triage. Fixed: `CorpusManager._set_aside` called `unique.remove(seed)` per irreplaceable or fresh seed (corpus^2 bytes compares); now one pass partitions `unique` in place (both predicates depend on content only, so equal-content twins go the same way as before). `png._place_chunks` rebuilt `sum(by_type.values(), [])` once per chunk; now one id set of leftovers (`PngChunk` compares by identity). `root_cause._quadfix_filter_notin` lost its list fallback (edit indices are ints). Oracles: replaced code verbatim, run against itself first, in `tests/test_regression_quadfix_hot_loops.py`. Speed: AB_LEDGER #206, #207.
+
+Not shipped (Hard Rule 58): `list.pop(0)` per placed chunk beats `deque`/cursor below ~5k items per type (#209); `bootstrap_minimize_corpus` k ≥ 2 pop loop is dominated by its per-round rebuild (#208). `quadfix --run --rewrite` per file identified no fuzzer function as a library problem (they take bytes, not int lists), so no generated rewrite applies.
+
 ### Irreplaceable Seeds
 
 Seeds placed in `corpus/seeds/irreplaceable/` are never pruned by minimization. When the minimizer's set-cover identifies mandatory (keystone) seeds that uniquely cover edges, those seeds are promoted to irreplaceable — copied to `seeds/irreplaceable/` and the original in `seeds/` is removed. On subsequent runs they are loaded alongside regular seeds and bypass all pruning logic.

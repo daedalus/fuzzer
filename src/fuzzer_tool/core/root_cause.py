@@ -87,15 +87,8 @@ def apply_edit_subset(base: bytes, script: list[EditOp], active: set[int]) -> by
 
 
 def _quadfix_filter_notin(xs: Iterable[int], ys: Iterable[int]) -> list[int]:
-    if not isinstance(xs, (list, tuple)):
-        xs = list(xs)  # one-shot iterators: the fallback rereads them
-    if not isinstance(ys, (list, tuple)):
-        ys = list(ys)
-    try:
-        _members = set(ys)
-        return [x for x in xs if x not in _members]
-    except TypeError:
-        return [x for x in xs if x not in ys]
+    members = set(ys)  # edit indices are ints: always hashable
+    return [x for x in xs if x not in members]
 
 
 def ddmin_edits(
