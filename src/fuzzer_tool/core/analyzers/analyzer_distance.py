@@ -81,6 +81,7 @@ import struct
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from itertools import accumulate, chain, repeat
 from pathlib import Path
 
 from fuzzer_tool.core import cfg_cache
@@ -120,6 +121,9 @@ _MAX_TARGET_BLOCKS = 512  # cap target-block count for the harmonic BFS
 _REACH_TOL = 1e-12
 _REACH_GS_SWEEPS = 2
 _REACH_MAX_SWEEPS = 10_000
+
+# Reverse Dijkstra: a settled node's dist, below every real (>= 0) distance.
+_SETTLED = -1.0
 
 # Distance reported for seeds that never hit a valued block.
 _NO_VALUE_DISTANCE = 20.0
@@ -235,6 +239,79 @@ def _find_sym_secs(
         elif sh_type == 3 and name == b".strtab":  # SHT_STRTAB
             strtab_sec = sh
     return symtab_sec, strtab_sec
+
+
+class _RevGraph:
+    """Reverse adjacency renumbered 0..n-1, flat (CSR), so searches index lists.
+
+    One dict pass up front replaces a dict/set probe per edge per target
+    (port of contour-search-evolved M61/M68). Built once per CFG and reused
+    across ``reweight`` calls (``TargetDistance._rev_graph``, M95).
+
+        preds {0x10: [0x20, 0x30]}  ->  nodes [0x10, 0x20, 0x30]
+                                         flat  [1, 2]      preds of id c: flat[ptr[c]:ptr[c + 1]]
+                                         ptr   [0, 2, 2, 2]
+
+    Flat lists, not a list per node: a cached per-node list of lists keeps
+    ~n GC-tracked containers alive and triggers collections over the whole
+    heap (measured: 3x slower one-shot ``_compute_bb_values``).
+    """
+
+    __slots__ = ("_shape", "flat", "ids", "nodes", "ptr")
+
+    def __init__(self, ids: dict, preds: list[list[int]]):
+        """*preds*: per node id, predecessor ids (flattened here)."""
+        self.ids = ids
+        self.nodes = list(ids)
+        self.flat = list(chain.from_iterable(preds))
+        self.ptr = list(accumulate(map(len, preds), initial=0))
+        self._shape: tuple[list[int], list[int], list[int], list[int]] | None = None
+
+    @classmethod
+    def of_cfg(cls, cfg: FunctionCFG) -> "_RevGraph":
+        """Reverse of *cfg*'s in-function edges; same edges as ``predecessors``."""
+        blocks = cfg.blocks
+        ids = dict(zip(blocks, range(len(blocks)), strict=True))
+        get = ids.get
+        out: list[list[int]] = [[] for _ in ids]
+        for bi, blk in enumerate(blocks.values()):
+            for s in blk.successors:
+                si = get(s)
+                if si is not None:
+                    out[si].append(bi)
+        return cls(ids, out)
+
+    def branch_shape(self, cfg: FunctionCFG) -> tuple[list[int], list[int], list[int], list[int]]:
+        """What ``_edge_bits`` needs, computed once on first use.
+
+        Returns ``(dst, fu, fv, outdeg)``: per ``flat`` slot the node it is a
+        predecessor of; distinct in-function edges u -> v as two flat lists;
+        per node the distinct out-degree (out-of-function successors too).
+        *cfg* must be the one this graph was built from.
+        """
+        if self._shape is not None:
+            return self._shape
+
+        ptr = self.ptr
+        dst = list(chain.from_iterable(repeat(c, ptr[c + 1] - ptr[c]) for c in range(len(ptr) - 1)))
+        get = self.ids.get
+        fu: list[int] = []
+        fv: list[int] = []
+        outdeg: list[int] = []
+        for u, blk in enumerate(cfg.blocks.values()):
+            distinct = set(blk.successors)
+            outdeg.append(len(distinct))
+            for v in map(get, distinct):
+                if v is not None:
+                    fu.append(u)
+                    fv.append(v)
+        self._shape = (dst, fu, fv, outdeg)
+        return self._shape
+
+    def harmonic(self, sum_inv: list[float], count: list[int], reached: list[int]) -> dict:
+        """AFLGo value count / sum 1/(1+d), per reached node."""
+        nodes = self.nodes
+        return {nodes[i]: count[i] / sum_inv[i] for i in reached}
 
 
 def _harmonic_bfs(preds: dict, tbbs: set[int]) -> tuple[dict[int, float], dict[int, int]]:
@@ -373,61 +450,106 @@ def _reach_values(cfg: FunctionCFG, tbbs: set[int]) -> dict[int, float]:
     return {b: max(0.0, -math.log2(pb)) for b, pb in _reach_probs(cfg, tbbs).items() if pb > 0.0}
 
 
-def _branch_bits(cfg: FunctionCFG, hits: dict[int, int]) -> dict[tuple[int, int], float]:
-    """Cost in bits of each in-function edge: -log2 p(v|u).
+def _edge_bits(rg: _RevGraph, shape: tuple, hits: dict[int, int]) -> list[float]:
+    """Cost in bits of each in-function edge u -> v: -log2 p(v|u), per ``rg.flat`` slot.
 
     p(v|u) = (c(v) + 1) / (sum c(w) + outdeg(u)) over u's distinct
     successors w; c = observed hits of the successor block, 0 when unseen
     or out of function. No hits: p = 1/outdeg (a fall-through costs 0, a
     4-way switch 2).
+
+    *shape*: ``rg.branch_shape(cfg)``. Works on ids: one ``hits`` lookup per
+    block, no per-edge dict (contour-search-evolved M61/M68).
     """
-    blocks = cfg.blocks
-    bits: dict[tuple[int, int], float] = {}
-    for u, blk in blocks.items():
-        succ = set(blk.successors)
-        counts = {v: hits.get(v, 0) if v in blocks else 0 for v in succ}
-        total = sum(counts.values()) + len(succ)
-        for v, c in counts.items():
-            bits[(u, v)] = math.log2(total / (c + 1))
-    return bits
+    dst, fu, fv, outdeg = shape
+    h = [hits.get(b, 0) for b in rg.nodes]
+    total = outdeg.copy()
+    for u, v in zip(fu, fv, strict=True):
+        total[u] += h[v]
+
+    log2 = math.log2
+    return [log2(total[u] / (h[v] + 1)) for u, v in zip(rg.flat, dst, strict=True)]
 
 
-def _harmonic_dijkstra(preds: dict, tbbs: set[int], bits: dict[tuple[int, int], float]):
+def _harmonic_dijkstra(rg: _RevGraph, tbbs: set[int], wflat: list[float]):
     """Reverse Dijkstra per target: per block, sum of 1/(1+d) and target count.
 
-    Edge pred -> cur costs ``bits[(pred, cur)]``, so d(b, t) is the cheapest
-    forward path in bits. Same aggregation as ``_harmonic_bfs``.
+    *wflat*: cost per ``rg.flat`` slot (``_edge_bits``), so d(b, t) is the
+    cheapest forward path in bits. Same aggregation as
+    ``_harmonic_bfs``.
+
+    Pushes only on improvement and drops stale pops by ``d != dist[c]``
+    (contour-search-evolved M137); a settled node holds ``_SETTLED``, below
+    any real distance, so it is never relaxed again.
     """
-    sum_inv: dict[int, float] = {}
-    count: dict[int, int] = {}
-    for t in tbbs:
-        done: set[int] = set()
-        heap = [(0.0, t)]
+    n = len(rg.nodes)
+    flat, ptr = rg.flat, rg.ptr
+    sum_inv = [0.0] * n
+    count = [0] * n
+    reached: list[int] = []
+    dist = [math.inf] * n
+    mark = [-1] * n
+    push, pop = heapq.heappush, heapq.heappop
+
+    for k, t in enumerate(tbbs):
+        ti = rg.ids[t]
+        mark[ti] = k
+        dist[ti] = 0.0
+        heap = [(0.0, ti)]
         while heap:
-            d, cur = heapq.heappop(heap)
-            if cur in done:
+            d, c = pop(heap)
+            if d != dist[c]:
                 continue
-            done.add(cur)
-            sum_inv[cur] = sum_inv.get(cur, 0.0) + 1.0 / (1.0 + d)
-            count[cur] = count.get(cur, 0) + 1
-            for pred in preds.get(cur, ()):
-                if pred not in done:
-                    heapq.heappush(heap, (d + bits[(pred, cur)], pred))
-    return sum_inv, count
+            dist[c] = _SETTLED
+            if not count[c]:
+                reached.append(c)
+            sum_inv[c] += 1.0 / (1.0 + d)
+            count[c] += 1
+
+            for j in range(ptr[c], ptr[c + 1]):
+                p = flat[j]
+                nd = d + wflat[j]
+                if mark[p] != k:
+                    mark[p] = k
+                elif nd >= dist[p]:
+                    continue
+                dist[p] = nd
+                push(heap, (nd, p))
+
+    return sum_inv, count, reached
+
+
+def _rev_graph(cache: dict, cfg: FunctionCFG) -> _RevGraph:
+    """``_RevGraph.of_cfg(cfg)`` from *cache*, built once and reused by every ``reweight``.
+
+    Keyed by name, validated by identity: a different cfg object under the
+    same name (cache reload, test swap) rebuilds.
+    """
+    hit = cache.get(cfg.name)
+    if hit is not None and hit[0] is cfg:
+        return hit[1]
+
+    rg = _RevGraph.of_cfg(cfg)
+    cache[cfg.name] = (cfg, rg)
+    return rg
 
 
 def _likelihood_values(
-    cfg: FunctionCFG, tbbs: set[int], hits: dict[int, int] | None = None
+    cfg: FunctionCFG,
+    tbbs: set[int],
+    hits: dict[int, int] | None = None,
+    cache: dict | None = None,
 ) -> dict[int, float]:
     """AFLGo harmonic value with edges weighted by -log2 p instead of 1 hop.
 
     Shortest path = most probable path: a rare branch one hop away costs
     more than a long straight line. *hits*: observed block hits (see
-    ``TargetDistance.reweight``).
+    ``TargetDistance.reweight``). *cache*: ``_rev_graph`` store reused
+    across calls (``TargetDistance._rev_graphs``); None builds a fresh index.
     """
-    bits = _branch_bits(cfg, hits or {})
-    sum_inv, count = _harmonic_dijkstra(predecessors(cfg), tbbs, bits)
-    return {b: count[b] / sum_inv[b] for b in count}
+    rg = _RevGraph.of_cfg(cfg) if cache is None else _rev_graph(cache, cfg)
+    wflat = _edge_bits(rg, rg.branch_shape(cfg), hits or {})
+    return rg.harmonic(*_harmonic_dijkstra(rg, tbbs, wflat))
 
 
 class DistanceMetric(enum.Enum):
@@ -502,6 +624,12 @@ class TargetDistance:
         self._bb_distances: dict[int, float] = {}
         # Intra-procedural CFGs of target functions (name -> FunctionCFG)
         self._cfgs: dict = {}
+        # cfg.name -> (cfg, _RevGraph.of_cfg(cfg)); LIKELIHOOD only, see _rev_graph
+        self._rev_graphs: dict[str, tuple[FunctionCFG, _RevGraph]] = {}
+        if metric is DistanceMetric.LIKELIHOOD:
+            # One reverse index per CFG across reweight calls. The partial holds
+            # the dict, not self: no reference cycle.
+            self._block_values = functools.partial(_likelihood_values, cache=self._rev_graphs)
         # Valued BB start -> distance (AFLGo BB-level values)
         self._bb_value: dict[int, float] = {}
         # Target BB ranges (start, end) for is_target()
@@ -1113,7 +1241,9 @@ class TargetDistance:
         if self._metric is not DistanceMetric.LIKELIHOOD:
             raise ValueError(f"reweight needs metric likelihood, not {self._metric.value}")
 
-        self._block_values = functools.partial(_likelihood_values, hits=block_hits)
+        self._block_values = functools.partial(
+            _likelihood_values, hits=block_hits, cache=self._rev_graphs
+        )
         self._bb_value.clear()
         self._target_bb_ranges.clear()
         self._bb_gate.clear()
