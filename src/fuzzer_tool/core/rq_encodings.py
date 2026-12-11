@@ -1060,6 +1060,194 @@ def set_add_key_stage(state: AddKeyStage) -> None:
     _add_stage_fn = _add_key_mutations if state is AddKeyStage.ON else _xor_stage_off
 
 
+# LFSR keystream deobfuscation: the target XORs the input with a scrambler
+# keystream S (s_j = XOR s_{j-t}, t in lags) before the compare. The residual
+# R(y)_j = y_j ^ XOR y_{j-t} annihilates S, so it cancels like the XOR key's lag:
+#
+#   input   x = "MAGIC_OK" ^ S        R(x) == R("MAGIC_OK")  (bits j >= L)
+#   search  R(operand_a)[e:] in R(input), e = ceil(L/8)  -> offset o
+#   key     S = input[o:o+n] ^ operand_a
+#   write   operand_b ^ S             (S extended by the recurrence)
+#
+# The repeating XOR key is the case lags = (8p,). Cost: O(len) per stream.
+class BitOrder(Enum):
+    """Keystream bit order inside a byte."""
+
+    MSB = "big"
+    LSB = "little"
+
+
+# Scrambler recurrences (ITU-T O.150 PRBS, IEEE 802.11, USB 3). Galois and
+# Fibonacci conventions differ by the reciprocal, so each comes in both forms.
+_LFSR_POLYS: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("prbs7", (6, 7)),  # x^7 + x^6 + 1, SONET
+    ("wifi", (4, 7)),  # x^7 + x^4 + 1, 802.11, Bluetooth whitening
+    ("prbs9", (5, 9)),
+    ("prbs11", (9, 11)),
+    ("prbs15", (14, 15)),  # DVB energy dispersal
+    ("usb3", (3, 4, 5, 16)),  # x^16 + x^5 + x^4 + x^3 + 1
+    ("prbs20", (3, 20)),
+    ("prbs23", (18, 23)),
+    ("prbs31", (28, 31)),
+)
+_LFSR_MIN_INVARIANT = 4  # residual bytes: 2^-32 false hits per offset, 36 streams
+
+
+def _reciprocal(lags: tuple[int, ...]) -> tuple[int, ...]:
+    """Lags of the reciprocal polynomial: x^L p(1/x)."""
+    width = max(lags)
+    return tuple(sorted({width - t for t in lags if t != width} | {width}))
+
+
+_LFSR_STREAMS: tuple[tuple[str, tuple[int, ...], BitOrder], ...] = tuple(
+    (f"{name}{suffix}_{order.name.lower()}", form, order)
+    for name, lags in _LFSR_POLYS
+    for suffix, form in (("", lags), ("_rcp", _reciprocal(lags)))
+    for order in BitOrder
+)
+
+
+def _residual_of(x: int, n: int, lags: tuple[int, ...], order: BitOrder) -> bytes:
+    """R of the n-byte stream whose int view (int.from_bytes(.., order.value)) is *x*.
+
+    Bit j of the stream sits at int bit 8n-1-j (MSB) or j (LSB), so "j - t"
+    is a right shift (MSB) or a left shift (LSB). Big-int ops beat a numpy
+    bit unpack 12x at 64 B, 1.3x at 64 KiB (36 streams, one int per order).
+    """
+    res = x
+    if order is BitOrder.MSB:
+        for t in lags:
+            res ^= x >> t
+        return res.to_bytes(n, "big")
+
+    for t in lags:
+        res ^= x << t
+    return res.to_bytes(n - (-max(lags) // 8), "little")[:n]
+
+
+def _lfsr_residual(data: bytes, lags: tuple[int, ...], order: BitOrder) -> bytes:
+    """R(data): bit j is data_j ^ XOR data_{j-t}; bits j < L are head garbage."""
+    return _residual_of(int.from_bytes(data, order.value), len(data), lags, order)
+
+
+def _lfsr_extend(key: bytes, lags: tuple[int, ...], order: BitOrder, m: int) -> bytes:
+    """First *m* keystream bytes, continuing *key* by the recurrence."""
+    if m <= len(key):
+        return key[:m]
+
+    bits = np.unpackbits(np.frombuffer(key, np.uint8), bitorder=order.value).tolist()
+    # Sequential by nature: each bit depends on the previous L.
+    for _ in range(8 * (m - len(key))):
+        bit = 0
+        for t in lags:
+            bit ^= bits[-t]
+        bits.append(bit)
+    return np.packbits(np.array(bits, np.uint8), bitorder=order.value).tobytes()
+
+
+# Block extension computes min(lags) bits per numpy step; it beats the bit loop
+# only when that block is wide (measured: lag 9 1.2x faster, lag 6 1.3x slower).
+_BLOCK_MIN_LAG = 9
+
+
+def _lfsr_extend_block(key: bytes, lags: tuple[int, ...], order: BitOrder, m: int) -> bytes:
+    """_lfsr_extend, min(lags) bits per step (all lags reach behind the block)."""
+    if m <= len(key):
+        return key[:m]
+
+    need, j = 8 * m, 8 * len(key)
+    bits = np.zeros(need, np.uint8)
+    bits[:j] = np.unpackbits(np.frombuffer(key, np.uint8), bitorder=order.value)
+
+    step = min(lags)
+    while j < need:
+        end = min(j + step, need)
+        acc = bits[j - lags[0] : end - lags[0]].copy()
+        for t in lags[1:]:
+            acc ^= bits[j - t : end - t]
+        bits[j:end] = acc
+        j = end
+    return np.packbits(bits, bitorder=order.value).tobytes()
+
+
+class LfsrKeyEncoder(Encoder):
+    """Input XORed with a known-polynomial LFSR keystream before a compare."""
+
+    def __init__(self, name: str, lags: tuple[int, ...], order: BitOrder, reverse: bool = False):
+        self.poly = name
+        self.lags = lags
+        self.order = order
+        self.reverse = reverse
+        self.head = -(-max(lags) // 8)  # leading bytes whose residual reads outside
+        self.extend = _lfsr_extend_block if min(lags) >= _BLOCK_MIN_LAG else _lfsr_extend
+
+    def is_applicable(self, cmp_size, cmp_type, lhs, rhs):  # noqa: ARG002
+        if self.reverse and cmp_type == "STR":
+            return False
+        return len(lhs) - self.head >= _LFSR_MIN_INVARIANT
+
+    def encode(self, val):
+        return [_reverse_if(val, self.reverse)]
+
+    def name(self):
+        return f"lfsr_{self.poly}{'_r' if self.reverse else ''}"
+
+
+_LFSR_ENCODERS = tuple(
+    LfsrKeyEncoder(name, lags, order, rev)
+    for name, lags, order in _LFSR_STREAMS
+    for rev in (False, True)
+)
+
+
+class _InputResiduals:
+    """R(input) per stream for the last input; identity-keyed like _InputLags.
+
+    Bounded: one input, <= len(_LFSR_STREAMS) streams.
+    """
+
+    def __init__(self) -> None:
+        self._data: bytes | None = None
+        self._ints: dict[BitOrder, int] = {}
+        self._res: dict[str, bytes] = {}
+
+    def get(self, data: bytes, enc: LfsrKeyEncoder) -> bytes:
+        if data is not self._data:
+            self._data = data
+            self._ints = {}
+            self._res = {}
+
+        res = self._res.get(enc.poly)
+        if res is not None:
+            return res
+
+        # One int view per bit order serves all of that order's streams.
+        x = self._ints.get(enc.order)
+        if x is None:
+            x = self._ints[enc.order] = int.from_bytes(data, enc.order.value)
+        res = self._res[enc.poly] = _residual_of(x, len(data), enc.lags, enc.order)
+        return res
+
+
+_input_residuals = _InputResiduals()
+
+
+class LfsrKeyStage(Enum):
+    OFF = 0
+    ON = 1
+
+
+# 36 residual streams per new input (~0.3 ms on 4 KiB) plus one find per
+# stream per pair (~2 us each on 4 KiB): armed only with --rq-lfsr-key.
+_lfsr_stage_fn: Callable[..., None] = _xor_stage_off
+
+
+def set_lfsr_key_stage(state: LfsrKeyStage) -> None:
+    """Arm or disarm the LFSR-keystream stage of generate_mutations."""
+    global _lfsr_stage_fn  # noqa: PLW0603
+    _lfsr_stage_fn = _lfsr_key_mutations if state is LfsrKeyStage.ON else _xor_stage_off
+
+
 # All built-in encoders.
 # Mirrors the Encoders list in Redqueen encoding.py lines 235-242.
 BUILTIN_ENCODERS: list[Encoder] = []
@@ -1292,6 +1480,9 @@ def generate_mutations(
     if not hash_only:
         _xor_stage_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
         _add_stage_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
+        _lfsr_stage_fn(
+            operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations
+        )
     return mutations
 
 
@@ -1380,6 +1571,76 @@ def _keyed_mutations(encoders, op_a, op_b, cmp_size, cmp_type, data, hammer, see
             for (rv,) in variants:
                 m = len(rv)
                 repl = _key_apply(group, rv, (key * (m // p + 1))[:m])
+                k = ((off,), (repl,))
+                if repl == chunk or k in seen:
+                    continue
+                seen.add(k)
+                mutations.append(((off,), (repl,), enc))
+                count += 1
+
+
+_lfsr_pat_cache: LRUCache = LRUCache(_XOR_PAT_CACHE_MAX)
+
+
+def _lfsr_patterns(op_a: bytes, op_b: bytes, cmp_size: int, cmp_type: str) -> tuple:
+    """Per-pair (encoder, operand, residual pattern) list; input-independent, cached."""
+    pair_key = (op_a, cmp_size, cmp_type)
+    pats = _lfsr_pat_cache.get(pair_key)
+    if pats is not None:
+        return pats
+
+    out = []
+    for enc in _LFSR_ENCODERS:
+        if not enc.is_applicable(cmp_size, cmp_type, op_a, op_b):
+            continue
+        a = enc.encode(op_a)[0]
+        pat = _lfsr_residual(a, enc.lags, enc.order)[enc.head :]
+        # Zero residual: the operand is itself a keystream run, matches every run.
+        if any(pat):
+            out.append((enc, a, pat))
+    pats = tuple(out)
+    _lfsr_pat_cache[pair_key] = pats
+    return pats
+
+
+def _lfsr_key_mutations(
+    op_a: bytes,
+    op_b: bytes,
+    cmp_size: int,
+    cmp_type: str,
+    data: bytes,
+    hammer: bool,
+    seen: set[tuple],
+    mutations: list,
+) -> None:
+    """Append I2S mutations through an LFSR scrambler keystream (see LfsrKeyEncoder)."""
+    n = len(op_a)
+    if n > len(data):
+        return
+    # Identity cache: a mutable buffer could change under the same id.
+    if type(data) is not bytes:
+        data = bytes(data)
+
+    for enc, a, pat in _lfsr_patterns(op_a, op_b, cmp_size, cmp_type):
+        variants = None
+        count = 0
+        for q in find_offsets(_input_residuals.get(data, enc), pat):
+            off = q - enc.head
+            if off < 0 or off + n > len(data):
+                continue
+            if count >= MAX_MUTATIONS_PER_PAIR:
+                break
+
+            # Key 0 is a plain match: PlainEncoder already wrote it.
+            chunk = data[off : off + n]
+            key = _xor_bytes(chunk, a)
+            if not any(key):
+                continue
+
+            if variants is None:
+                variants = _get_encoded_variants(enc, cmp_type, cmp_size, op_b, hammer)
+            for (rv,) in variants:
+                repl = _xor_bytes(rv, enc.extend(key, enc.lags, enc.order, len(rv)))
                 k = ((off,), (repl,))
                 if repl == chunk or k in seen:
                     continue

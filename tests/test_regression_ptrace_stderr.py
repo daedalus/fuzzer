@@ -76,6 +76,8 @@ def test_regression_child_exit_signal_not_crash(tmp_path) -> None:
 
 def test_fault_signal_still_crash(tmp_path) -> None:
     # Falsification: a fault signal still ends the run as a crash.
-    rc, _ = _run(tmp_path, "#!/bin/sh\n/bin/true\nkill -SEGV $$\n")
+    rc, err = _run(tmp_path, "#!/bin/sh\n/bin/true\nkill -SEGV $$\n")
 
-    assert rc == -11
+    # -2 is _NOT_RUN ("exec timeout" past the 1 s first-stop cap, or an
+    # infra error): seen once on CI, not reproduced; the reason says which.
+    assert rc == -11, err

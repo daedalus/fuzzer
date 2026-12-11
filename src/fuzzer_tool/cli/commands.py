@@ -1194,6 +1194,7 @@ def cmd_fuzz(args):
         c11=getattr(args, "c11", False),
         value_profile=ValueProfile(getattr(args, "value_profile", ValueProfile.OFF.value)),
         rq_add_key=getattr(args, "rq_add_key", False),
+        rq_lfsr_key=getattr(args, "rq_lfsr_key", False),
         stall_mode=StallMode(getattr(args, "stall_mode", StallMode.RANDOM.value)),
         hw_perf_counters=getattr(args, "hw_perf_counters", None),
         hw_instr_limit=getattr(args, "hw_instr_limit", 0),
@@ -4270,6 +4271,7 @@ _HAIL_MARY_FLAGS = (
     "op_line_code",
     "rq_xor_key",
     "rq_add_key",
+    "rq_lfsr_key",
     "checksum_sites",
     "merkle_sites",
     "grimoire",
@@ -9170,6 +9172,14 @@ def _build_parser() -> _Parsers:
         help=(
             "Redqueen through an unknown repeating additive key (1-8 bytes, mod 256): "
             "ROT-n, `c - '0'` decodes (AFL++ cmplog arith). Off by default."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--rq-lfsr-key",
+        action="store_true",
+        help=(
+            "Redqueen through a scrambler keystream (PRBS7-31, 802.11, USB 3 LFSRs, "
+            "both bit orders): input descrambled before a compare. Off by default."
         ),
     )
     fuzz_parser.add_argument(

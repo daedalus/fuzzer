@@ -7,6 +7,7 @@ can only ever latch on: one transient spike armed the corpus pruner
 permanently, and the warning printed the stale peak as current usage.
 """
 
+import mmap
 import os
 import tempfile
 from pathlib import Path
@@ -22,6 +23,14 @@ def tmp_root():
         yield Path(d)
 
 
+def _touched_mmap(size: int) -> mmap.mmap:
+    """*size* bytes of fresh anonymous pages, each written once (resident)."""
+    block = mmap.mmap(-1, size)
+    for i in range(0, size, mmap.PAGESIZE):
+        block[i] = 1
+    return block
+
+
 # ── 2. current RSS ────────────────────────────────────────────────────
 
 
@@ -33,13 +42,14 @@ class TestCurrentRss:
         assert 1_000 < rss < 100_000_000
 
     def test_tracks_allocation(self):
+        # Anonymous mmap, not bytearray: in a worker whose heap already held
+        # 80 MiB of resident free pages the bytearray reused them and RSS did
+        # not move (CI: 674816 - 674816). mmap pages are new until touched.
         before = _current_rss_kb()
-        ballast = bytearray(80 * 1024 * 1024)  # 80 MiB, touched below
-        for i in range(0, len(ballast), 4096):
-            ballast[i] = 1
+        ballast = _touched_mmap(80 * 1024 * 1024)
         during = _current_rss_kb()
+        ballast.close()
         assert during - before > 40_000, "current RSS did not follow a real allocation"
-        del ballast
 
 
 class TestCurrentRssFalsification:
@@ -50,10 +60,8 @@ class TestCurrentRssFalsification:
         # after the free.
         import resource
 
-        ballast = bytearray(200 * 1024 * 1024)
-        for i in range(0, len(ballast), 4096):
-            ballast[i] = 1
-        del ballast
+        ballast = _touched_mmap(200 * 1024 * 1024)
+        ballast.close()  # munmap: the pages leave RSS whatever the heap does
 
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         current = _current_rss_kb()
@@ -69,11 +77,9 @@ class TestCurrentRssFalsification:
 
         readings = []
         for _ in range(3):
-            block = bytearray(120 * 1024 * 1024)
-            for i in range(0, len(block), 4096):
-                block[i] = 1
+            block = _touched_mmap(120 * 1024 * 1024)
             readings.append(_current_rss_kb())
-            del block
+            block.close()
             readings.append(_current_rss_kb())
         assert any(b < a for a, b in zip(readings, readings[1:], strict=True)), (
             f"RSS readings never decreased: {readings}"

@@ -4,6 +4,7 @@
   corpus^2 bytes compares.
 - ``png._place_chunks``: ``sum(by_type.values(), [])`` rebuilt per chunk.
 - ``root_cause._quadfix_filter_notin``: list fallback dropped (ints hash).
+- ``hash_len_ext._first_primes``: trial division, now a sieve (``quadfix --run``).
 
 Each oracle is the code it replaced, copied verbatim, run on the same inputs;
 the oracle is first run against itself (Hard Rule 46).
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from fuzzer_tool.core.mutations.hash_len_ext import _first_primes
 from fuzzer_tool.core.mutations.png import PngChunk, _place_chunks
 from fuzzer_tool.core.root_cause import _quadfix_filter_notin
 from fuzzer_tool.services.corpus_manager import CorpusManager
@@ -61,6 +63,16 @@ def _old_place_chunks(chunks, new_order):
 def _old_filter_notin(xs, ys):
     ys = list(ys)
     return [x for x in xs if x not in ys]
+
+
+def _old_first_primes(count):
+    primes = []
+    n = 2
+    while len(primes) < count:
+        if all(n % p for p in primes if p * p <= n):
+            primes.append(n)
+        n += 1
+    return primes
 
 
 # --- fixtures ----------------------------------------------------------------
@@ -148,3 +160,33 @@ def test_filter_notin_matches_list_oracle(rng_seed):
     ys = [rng.randrange(20) for _ in range(rng.randrange(30))]
     assert _quadfix_filter_notin(xs, ys) == _old_filter_notin(xs, ys)
     assert _quadfix_filter_notin(iter(xs), iter(ys)) == _old_filter_notin(xs, ys)
+
+
+PRIME_COUNTS = range(-2, 400)
+
+
+def test_control_first_primes_oracle():
+    assert [_old_first_primes(c) for c in PRIME_COUNTS] == [
+        _old_first_primes(c) for c in PRIME_COUNTS
+    ]
+
+
+def test_first_primes_matches_trial_division():
+    for count in PRIME_COUNTS:
+        assert _first_primes(count) == _old_first_primes(count), count
+
+
+def test_first_primes_rosser_bound_needed():
+    """Falsification: a sieve to n ln n (no ln ln n term) runs short, and the oracle sees it."""
+    import math
+
+    count = 50
+    limit = int(count * math.log(count))
+    short = [p for p in range(2, limit + 1) if all(p % q for q in range(2, math.isqrt(p) + 1))]
+    assert short[:count] != _old_first_primes(count)
+
+
+def test_first_primes_edges():
+    assert _first_primes(-1) == [] and _first_primes(0) == []
+    assert _first_primes(1) == [2] and _first_primes(5) == [2, 3, 5, 7, 11]
+    assert _first_primes(6) == [2, 3, 5, 7, 11, 13]
