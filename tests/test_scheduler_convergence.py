@@ -276,6 +276,9 @@ def test_converges_on_random_seed(name, random_seed):
 #: The seed CI drew (on 3.14, after #558) where epsilon-greedy locked in.
 EPS_GREEDY_LOCK_IN_SEED = 0x1709FCB9F3B4145E
 
+#: Fixed range holding exactly one epsilon-greedy lock-in (seed 3494).
+EPS_GREEDY_PIN_SEEDS = range(3001, 4001)
+
 
 def test_epsilon_greedy_lock_in_reproduces():
     """Plain epsilon-greedy can lock onto the runner-up. Pinned, not hidden.
@@ -307,19 +310,20 @@ def test_epsilon_greedy_lock_in_rate_is_pinned():
     """Count lock-ins over a fixed seed range; the honest form of the claim.
 
     Over 104,000 seeds (random and fixed) 10 locked in: ~1 in 10,000. Seeds
-    1-4000 hold one of them (3494). If this count rises, the scheduler or the
-    harness changed; if it drops to 0 because epsilon-greedy got a real fix
-    (optimistic init, a higher epsilon floor), tighten this band and move it
-    back to the strict random-seed floor.
+    1-4000 hold exactly one (3494), so 3001-4000 pins it at a quarter of the
+    cost: 4,000 campaigns ran past the 300 s slow-test timeout under CI
+    coverage. A changed list means the scheduler or the harness changed; if
+    3494 leaves because epsilon-greedy got a real fix (optimistic init, a
+    higher epsilon floor), move it back to the strict random-seed floor.
     """
     env = StationaryBernoulli.build()
     floor = 3.0 * uniform_baseline(env, ROUNDS)
     locked = [
         seed
-        for seed in range(1, 4001)
+        for seed in EPS_GREEDY_PIN_SEEDS
         if run(EpsilonGreedyScheduler(), env, seed=seed, rounds=ROUNDS).tail_share(env.best) < floor
     ]
-    assert len(locked) <= 2, f"epsilon-greedy locked in on {len(locked)}/4000 seeds: {locked}"
+    assert locked == [3494], f"epsilon-greedy lock-ins in 3001-4000 changed: {locked}"
 
 
 @pytest.mark.slow
