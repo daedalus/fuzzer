@@ -55,13 +55,13 @@ _RETRY_CAP_S = 60.0
 def _close_streams(proc: subprocess.Popen) -> None:
     """Close the raw fds of *proc*, unblocking any thread stuck reading them.
 
-    The fd is closed first because a drain thread blocked inside
-    ``readline()`` holds the BufferedReader's own lock: calling
+    The fd is parked on /dev/null first because a drain thread blocked
+    inside ``readline()`` holds the BufferedReader's own lock: calling
     ``stream.close()`` directly would spin on that lock forever
-    (``_enter_buffered_busy``), while closing the fd underneath makes the
-    blocked read fail with EBADF and the thread exit on its own.  The
-    wrapper is then closed (so its destructor does not raise over the fd we
-    stole).  During interpreter finalization none of this runs: a frozen
+    (``_enter_buffered_busy``). The blocked read returns once the killed
+    loader's pipe hits EOF (Linux does not wake it on close or dup2); its
+    next read sees /dev/null's EOF and the thread exits on its own.  The
+    wrapper is then closed, which frees the fd number.  During interpreter finalization none of this runs: a frozen
     daemon thread may never release the lock it holds, and the process is
     exiting anyway, so the OS reclaims the pipes; forcing anything here
     either deadlocks (close while frozen lock held) or leaves a wrapper
@@ -82,9 +82,25 @@ def _close_streams(proc: subprocess.Popen) -> None:
         if fileno is None:
             continue
         with contextlib.suppress(OSError, ValueError):
-            os.close(fileno())
+            _park_on_devnull(fileno())
         with contextlib.suppress(Exception):
             stream.close()
+
+
+def _park_on_devnull(fd: int) -> None:
+    """Point *fd* at /dev/null in one step, so the number is never free.
+
+    ``os.close(fd)`` freed the number while the wrapper still held it:
+    another thread's ``pipe()`` could take it, and ``stream.close()`` then
+    closed that pipe (EBADF in an unrelated ``subprocess.run``). After the
+    ``dup2`` the wrapper's own close frees the number exactly once; buffered
+    stdin flushes into /dev/null instead of raising EPIPE.
+    """
+    null = os.open(os.devnull, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        os.dup2(null, fd, inheritable=False)
+    finally:
+        os.close(null)
 
 
 _PERSISTENT_LOADER = r"""#!/usr/bin/env python3

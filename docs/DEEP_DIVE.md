@@ -1883,6 +1883,8 @@ Speed (AB_LEDGER #205): the three methods together, `HEAD` module vs branch, sam
 
 Not shipped (Hard Rule 58): `list.pop(0)` per placed chunk beats `deque`/cursor below ~5k items per type (#209); `bootstrap_minimize_corpus` k ≥ 2 pop loop is dominated by its per-round rebuild (#208). `quadfix --run --rewrite` per file identified no fuzzer function as a library problem (they take bytes, not int lists), so no generated rewrite applies.
 
+Rerun 2026-12-11, quadfix master `87fe455` (rewrite checks widened to bytes and nested lists). Static lint: same 70 baseline findings. `--run --rewrite` over 684 files identified 13 functions and verified 2 rewrites. Shipped: `hash_len_ext._first_primes` (SHA-256 K at import) is a sieve to Rosser's bound `p_n < n (ln n + ln ln n)`, n >= 6, with a table below that; oracle is the trial division it replaced, count −2..399 (AB_LEDGER #214). Not shipped: `gradient_descent._exact_sites` Z-function rewrite, 5-120x slower (it scans `bytes` in Python; `bytes.find` is C) (#215). 19 files stopped the harness: a function given an int path `open()`s the harness's fd 1/2 and closes it (silent exit 1), or calls `sys.exit`. Fixed in quadfix `27588a4` (daedalus/quadfix#32, now pinned). Rerun of the 27 files that gave no report: 24 report (`commands.py` 130 functions, `fuzzer.py` 359), with no new identifications. `process.py` and `runner.py` are SIGKILLed and `custom_mutator.py` segfaults (ctypes): signals and `os._exit` still end quadfix.
+
 ### Scheduler lock-ins (2026-12-11)
 
 `test_converges_on_random_seed` failed in CI on three schedulers in one run. Over 1,003 seeds of `StationaryBernoulli` (best p 0.30, runner-up 0.18) seven schedulers ended a 6k-round campaign with the best arm below 3x uniform: AntColony and TsallisINF 15, FPL 13, ConsolidatedV2 6, Hierarchical 4, Consolidated 2, IDS 1. Rerun at 20k/60k rounds the split is: **stuck** (FPL, AntColony: 0.000 at 60k) vs **slow** (the rest recover by 20k).
@@ -1916,6 +1918,24 @@ pytest
 ```
 
 Ground-truth oracles in `tests/support/`: `bandit_env.py` (scheduler convergence: stationary, decaying, pull-indexed `RottingArms`, 150-arm `Fatigue150`) and `sjt.py` (Steinhaus-Johnson-Trotter walk over all n! orders, recosting two jobs per adjacent swap; checks `job_scheduling` optimality).
+
+### Master flakes, Dec 10-11 2026
+
+Seven tests failed now and then on master CI. Each was traced to its cause. Two of the causes were real bugs:
+
+- **`_close_streams` double close** (`adapters/persistent_subprocess.py`). It closed each stream's fd number, then `stream.close()` closed it again. If another thread's `pipe()` reused that number in between, the second close took that thread's pipe (`test_mutant_build` EBADF). Now the fd is parked on `/dev/null` with `dup2`, so the number is never free. A blocked loader read is not woken by `close` or `dup2` on Linux: it returns when the loader pipe hits EOF. Test: `test_regression_close_streams_fd_reuse.py`, which races a `pipe()` against every close.
+- **Spent tick in `fuzz_loader.c` `run_direct`**. The loader's own disarm (`setitimer`) is libc code. A tick landing there was deferred like a target in libc and re-armed 50 us past the disarm. The restored `SIG_DFL` then killed the loader with SIGALRM (3 of 400 runs on one busy CPU). An `in_target` flag now spends any tick that arrives after the target returns. Test: an `LD_PRELOAD` `setitimer` interposer raises SIGALRM right after the disarm, on every run.
+
+The other five were test probes:
+
+- **cmplog drop probe.** The shim clamps operands at their page end, and the 64-byte stack operands sometimes straddled a page under ASLR. The 17-byte records then fit in the pipe, so the marker was never dropped. The operands are now static and 64-byte aligned, with a page-straddling control.
+- **libc deferral probe.** After memset the re-tick is still armed, and a preemption before the disarm is a legal jump (-1). The probe now reads back whether memset ran to its end.
+- **Bayes-UCB warm speed**: counts `beta_quantile` calls instead of wall time.
+- **lz 4k**: min-of-3 `thread_time`.
+- **`current_rss`**: anonymous touched `mmap` instead of a heap the allocator may keep.
+- **Spawn fd leak**: counted in a fresh interpreter. The xdist worker's own threads open and close fds while the probe counts.
+
+Not fixed: `test_fault_signal_still_crash` returned `_NOT_RUN` (-2) once and was not reproduced in 1200 loaded runs. Its assertion now prints the loader's reason (`exec timeout` or an infra error).
 
 ## Development
 

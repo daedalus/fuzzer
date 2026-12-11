@@ -14,9 +14,11 @@ The control is a target that returns at once (Hard Rule 46).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,7 @@ _BUILD_TIMEOUT = 300
 _RETURNED = 7
 _TIMEOUT_RC = -1
 _SIGSEGV_RC = -11
+_CUT = _RETURNED + 1
 
 pytestmark = pytest.mark.skipif(not shutil.which("clang"), reason="clang missing")
 
@@ -40,10 +43,19 @@ _BODIES = {
     # Re-arm the loader's timer to 1 ms, then sit in libc's memset: the tick
     # lands there. First touch of 16 MB (~10 ms) is far past 1 ms and far
     # under the ~205 ms deferral cap; 64 MB (~40 ms idle) crossed the cap on
-    # a loaded 2-vCPU CI runner and jumped.
+    # a loaded 2-vCPU CI runner and jumped. Input "C" reports whether the
+    # last fill reached the end of big (_RETURNED) or was cut (_CUT).
     "memset": (
-        "struct itimerval t = {.it_value = {.tv_usec = 1000}}; setitimer(ITIMER_REAL, &t, 0);"
+        f"if (b[0] == 'C') return big[sizeof big - 1] == 1 ? {_RETURNED} : {_RETURNED + 1};"
+        " struct itimerval t = {.it_value = {.tv_usec = 1000}}; setitimer(ITIMER_REAL, &t, 0);"
         f" memset(big, 1, sizeof big); return {_RETURNED};"
+    ),
+    # The same fill in the target's own code: nothing defers, the tick cuts it.
+    "fill": (
+        f"if (b[0] == 'C') return big[sizeof big - 1] == 1 ? {_RETURNED} : {_RETURNED + 1};"
+        " struct itimerval t = {.it_value = {.tv_usec = 1000}}; setitimer(ITIMER_REAL, &t, 0);"
+        " for (size_t i = 0; i < sizeof big; i++) ((volatile char *)big)[i] = 1;"
+        f" return {_RETURNED};"
     ),
     # Blocked in a syscall: no lock held, so the timeout must still cut it.
     "sleep": f"usleep(300000); return {_RETURNED};",
@@ -165,10 +177,107 @@ def test_control_quick_target_returns(loader, tmp_path, shim):
     assert [_rc(r) for r in rcs] == [_RETURNED] * 3
 
 
+def test_control_fill_in_target_code_is_cut(loader, tmp_path):
+    """Control for the probe: a fill the tick may cut reads back as cut."""
+    so = _target(tmp_path, "fill", shim=False)
+    assert _send(loader, so, "5", [b"A", b"C"]) == [_TIMEOUT_RC, _CUT]
+
+
 def test_regression_fuzz_loader_defers_in_libc(loader, tmp_path):
-    """A SIGALRM landing in libc code must not jump: memset ends, the target returns."""
-    rcs = _runs(loader, _target(tmp_path, "memset", shim=False), "5", 1)
-    assert [_rc(r) for r in rcs] == [_RETURNED]
+    """A SIGALRM landing in libc code must not jump: memset runs to its end.
+
+    The run's own RC is not the probe. The deadline has passed by the time
+    memset returns, and the 50 us re-tick is still armed: a runner that
+    preempts the target between memset's return and the loader's disarm
+    lands the tick in target code, a legal jump (RC -1, 5 of 500 on one busy
+    CPU). Whether memset finished is what the deferral guarantees."""
+    so = _target(tmp_path, "memset", shim=False)
+    first, check = _send(loader, so, "5", [b"A", b"C"])
+    assert first in (_RETURNED, _TIMEOUT_RC)
+    assert check == _RETURNED
+
+
+# A tick that lands in the loader's own disarm: setitimer is libc code, so
+# the deferral took it for the target in libc and re-armed 50 us past the
+# disarm; the restored SIG_DFL then killed the loader with SIGALRM (3 of 400
+# memset runs on one busy CPU). The interposer delivers that tick every time.
+_LATE_TICK = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <signal.h>
+#include <sys/time.h>
+typedef int (*setitimer_fn)(__itimer_which_t, const struct itimerval *, struct itimerval *);
+int setitimer(__itimer_which_t which, const struct itimerval *nv, struct itimerval *ov) {
+    static setitimer_fn real;
+    if (!real) real = (setitimer_fn)dlsym(RTLD_NEXT, "setitimer");
+    int r = real(which, nv, ov);
+    if (which == ITIMER_REAL && nv && !nv->it_value.tv_sec && !nv->it_value.tv_usec)
+        raise(SIGALRM);   /* delivered inside libc, after the disarm */
+    return r;
+}
+"""
+_LATE_TICK_RUNS = 3
+_LATE_TICK_PAUSE = 0.005  # 100x the 50 us re-tick
+
+
+def _late_tick_env(tmp: Path) -> dict[str, str]:
+    src = tmp / "late_tick.c"
+    src.write_text(_LATE_TICK)
+    so = tmp / "late_tick.so"
+    subprocess.run(
+        ["clang", "-O1", "-shared", "-fPIC", "-o", str(so), str(src), "-ldl"],
+        check=True,
+        timeout=_BUILD_TIMEOUT,
+    )
+    return {**os.environ, "LD_PRELOAD": str(so)}
+
+
+def _paced(loader: Path, so: Path, n: int, env: dict[str, str]) -> list[int]:
+    """INIT, then *n* one-byte RUNs, each sent only after the last reply and a
+    pause: the loader idles in read() between runs, as under a real driver,
+    so a stray re-arm fires there instead of being replaced by the next arm."""
+    p = subprocess.Popen(
+        [str(loader)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=env,
+    )
+    assert p.stdin and p.stdout
+    rcs: list[int] = []
+    try:
+        # A dead loader is the finding: rcs keeps what it answered first.
+        with contextlib.suppress(BrokenPipeError):
+            p.stdin.write(f"INIT {so} {_ENTRY} {so.parent / 'in.bin'} 5\n".encode())
+            for _ in range(n):
+                p.stdin.write(b"RUN 1\nA")
+                p.stdin.flush()
+                for line in iter(p.stdout.readline, b""):
+                    if line.startswith(b"RC "):
+                        rcs.append(_rc(line.decode()))
+                        break
+                else:
+                    break  # EOF: the loader died
+                time.sleep(_LATE_TICK_PAUSE)
+    finally:
+        p.kill()
+        p.wait()
+        with contextlib.suppress(BrokenPipeError):
+            p.stdin.close()
+        p.stdout.close()
+    return rcs
+
+
+def test_control_paced_session_without_late_tick(loader, tmp_path):
+    so = _target(tmp_path, "quick", shim=False)
+    assert _paced(loader, so, _LATE_TICK_RUNS, dict(os.environ)) == [_RETURNED] * _LATE_TICK_RUNS
+
+
+def test_regression_tick_in_disarm_does_not_kill_loader(loader, tmp_path):
+    """A tick delivered in the loader's disarm, after the target returned, is spent."""
+    so = _target(tmp_path, "quick", shim=False)
+    rcs = _paced(loader, so, _LATE_TICK_RUNS, _late_tick_env(tmp_path))
+    assert rcs == [_RETURNED] * _LATE_TICK_RUNS
 
 
 def test_blocked_syscall_still_times_out(loader, tmp_path):
@@ -258,8 +367,20 @@ def test_jump_without_deferral_is_caught(tmp_path):
         "long tick_us = defer_tick(uc);",
         "long tick_us = 0;",
     )
-    rcs = _runs(loader, _target(tmp_path, "memset", shim=False), "5", 1)
-    assert [_rc(r) for r in rcs] == [_TIMEOUT_RC]
+    so = _target(tmp_path, "memset", shim=False)
+    assert _send(loader, so, "5", [b"A", b"C"]) == [_TIMEOUT_RC, _CUT]
+
+
+def test_spent_tick_gate_removed_is_caught(tmp_path):
+    """Falsification: without the in_target gate the late tick kills the loader."""
+    loader = _reverted_loader(
+        tmp_path,
+        "    if (!in_target) return;",
+        "",
+    )
+    so = _target(tmp_path, "quick", shim=False)
+    rcs = _paced(loader, so, _LATE_TICK_RUNS, _late_tick_env(tmp_path))
+    assert rcs == [_RETURNED]
 
 
 def test_stdio_check_removed_is_caught(tmp_path):

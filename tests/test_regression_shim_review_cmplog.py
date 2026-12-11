@@ -234,10 +234,17 @@ _FIFO_DRV = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 void __tracecmp_flush(void);
 static int (*volatile f_memcmp)(const void *, const void *, size_t) = memcmp;
 static int rfd;
+/* The shim clamps each operand at its page end. 64-aligned 64-byte operands
+ * never straddle one, so every filler is a full-width record; stack arrays
+ * straddled a page under ASLR now and then, and 17-byte records let the
+ * whole "overfill" fit in the pipe. */
+static unsigned char fa[64] __attribute__((aligned(64)));
+static unsigned char fb[64] __attribute__((aligned(64)));
 
 static void drain(const char *path) {
     FILE *out = fopen(path, "wb");
@@ -250,21 +257,29 @@ static void drain(const char *path) {
 static void marker(void) { f_memcmp("XMARKER-0123456789", "YMARKER-0123456789", 18); }
 
 /* argv: out1 out2 mode. mode d: overfill the pipe so the marker is dropped.
- * mode n: marker alone, nothing dropped. */
+ * mode n: marker alone, nothing dropped. mode c: mode d with operands that
+ * end 8 bytes before a page boundary, so each record is clamped short. */
 int main(int argc, char **argv) {
     rfd = open(getenv("_CMPLOG_OUT"), O_RDONLY | O_NONBLOCK);
     fcntl(rfd, F_SETPIPE_SZ, 65536);
     int cap = fcntl(rfd, F_GETPIPE_SZ);
     if (cap <= 0) cap = 65536;  /* regular-file sink */
-    if (argv[3][0] == 'd') {
-        unsigned char a[64], b[64];
-        int fill = cap / 128 + 64;  /* records are > 128 bytes */
+    if (argv[3][0] == 'd' || argv[3][0] == 'c') {
+        unsigned char *a = fa, *b = fb;
+        if (argv[3][0] == 'c') {
+            long pg = sysconf(_SC_PAGESIZE);
+            unsigned char *m = mmap(NULL, 4 * pg, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            a = m + pg - 8;
+            b = m + 3 * pg - 8;
+        }
+        int fill = cap / 128 + 64;  /* full-width records are > 128 bytes */
         for (int i = 0; i < fill; i++) {
-            memset(a, 'a', sizeof a);
-            memset(b, 'b', sizeof b);
+            memset(a, 'a', 64);
+            memset(b, 'b', 64);
             a[0] = b[0] = (unsigned char)i;
             a[1] = b[1] = (unsigned char)(i >> 8);
-            f_memcmp(a, b, sizeof a);
+            f_memcmp(a, b, 64);
         }
     }
     marker();
@@ -326,6 +341,20 @@ def test_regression_dropped_record_not_deduped(fifo_bin, tmp_path):
     p1, p2 = _run_fifo(fifo_bin, tmp_path, "d")
     assert MARKER not in p1.decode("latin-1"), "probe invalid: marker was not dropped"
     assert any(a == MARKER for a, _ in _cmp_records(p2.decode("latin-1")))
+
+
+def test_control_page_clamped_fillers_let_the_marker_through(fifo_bin, tmp_path):
+    """Why the probe pins its operands: clamped at a page end, the fill fits
+    in the pipe and the marker is not dropped (the old flake, every time)."""
+    p1, _ = _run_fifo(fifo_bin, tmp_path, "c")
+    assert MARKER in p1.decode("latin-1")
+
+
+def test_regression_fifo_fillers_are_full_width(fifo_bin, tmp_path):
+    """The drop probe's premise: every filler record carries all 64 bytes."""
+    p1, _ = _run_fifo(fifo_bin, tmp_path, "d")
+    fillers = [a for a, _ in _cmp_records(p1.decode("latin-1")) if a != MARKER]
+    assert fillers and all(len(a) == 2 * 64 for a in fillers)
 
 
 def test_falsification_written_record_still_deduped(fifo_bin, tmp_path):

@@ -83,9 +83,18 @@ def test_does_not_mutate_block():
     assert bytes(block) == before
 
 
+def _cpu_seconds(fn) -> float:
+    """Min-of-3 CPU time of this thread: preemption under CI load does not count
+    (wall clock read 56 ms for a ~4 ms parse)."""
+    best = float("inf")
+    for _ in range(3):
+        t = time.thread_time()
+        fn()
+        best = min(best, time.thread_time() - t)
+    return best
+
+
 def test_4k_block_is_fast():
-    """Adversarial: the profiled size; naive took ~100 ms here."""
+    """Adversarial: the profiled size; naive took ~100 ms here (~4 ms now)."""
     block = _lcg_bytes(4096, 3, 16)
-    t = time.perf_counter()
-    _lz_tokenize(block, _MIN_MATCH, 64)
-    assert time.perf_counter() - t < 0.05
+    assert _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 64)) < 0.05
