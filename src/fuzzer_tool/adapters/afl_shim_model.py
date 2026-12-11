@@ -13,7 +13,7 @@ of crash / exit / fork / nesting that input fuzzing of the shim cannot reach
 
 Keep it in step with the C by hand: each method names the C function it mirrors.
 Not modeled: the tick/timer deferral, the LTL sink, the symbolizer unwind and
-cmplog locks; ``_timed`` is only the flag the crash handler clears.
+cmplog locks; ``_timed`` is only the flag the jumps to the frame clear.
 
 Worker exit: a worker's landing is two steps, the jump (``_land_begin``) and the
 frame pop (``land_pop``), because the frame pointer stays live in between and the
@@ -99,6 +99,7 @@ class ShimGuard:
         if self._jmp:
             if not self._on_owner():
                 return
+            self._timed = False
             raise _Jump()
 
     def _land(self) -> None:
@@ -363,7 +364,10 @@ C_EFFECTS: dict[str, tuple[set[tuple[str, str]], bool]] = {
         },
         True,
     ),
-    "__afl_guard_escape": ({(_C, "__afl_guard_mine"), (_C, "siglongjmp")}, True),
+    "__afl_guard_escape": (
+        {(_C, "__afl_guard_mine"), (_S, "__afl_guard_timed"), (_C, "siglongjmp")},
+        True,
+    ),
     "__afl_install_crash_handlers": ({(_S, "__afl_handlers_live")}, True),
     "__afl_restore_crash_handlers": ({(_S, "__afl_handlers_live")}, True),
     "__afl_check_crash_handlers": ({(_S, "__afl_handlers_live")}, True),

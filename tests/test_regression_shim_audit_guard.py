@@ -2,6 +2,8 @@
 
   - a crash/exit landing kept the 50 us libc-deferral tick: the next call with
     the same budget timed out after ~250 us
+  - an exit() on the owner jumped timed: a fast tick in its landing re-landed
+    it as a timeout (CI 3.13, 2026-12)
   - double free / realloc of a freed big (> 1 MiB) private block went to glibc
   - realloc's same-class keep path returned freed or interior class pointers
   - the 32-bit call stamp wrapped: a crash reclaimed a slot owned by a call
@@ -25,7 +27,11 @@ import pytest
 from tests.conftest import requires_clang
 from tests.test_regression_shim_audit import _build, _clean_env
 
-FLAGS = ("-fsanitize-coverage=trace-pc-guard", "-D__AFL_PRIVATE_HEAP=1")
+FLAGS = (
+    "-fsanitize-coverage=trace-pc-guard",
+    "-D__AFL_PRIVATE_HEAP=1",
+    "-D__AFL_TEST_LANDING_HOOK=landing_hook",
+)
 HOST_TIMEOUT_S = 30
 BUDGET_US = 20000  # tick 5 ms; a 2 ms call never reaches tick 5
 SIGABRT_RC = -6
@@ -34,6 +40,8 @@ EXIT_STATUS = 3
 
 _TARGET = r"""
 #include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,34 +52,13 @@ _TARGET = r"""
 #define BIG (4u << 20)          /* above the largest class */
 #define SLEEP_NS 60000000L      /* 3x the 20 ms budget, all inside read() */
 #define BUSY_NS 2000000L
+#define HOLD_NS 1000000L       /* 20 fast ticks inside the landing */
+#define EXIT_STATUS 3
 
 void *volatile gp;              /* host-provided libc chunk */
 void *volatile gstale;          /* last private big block freed */
 void *volatile gkeep;           /* slot meant to outlive its call */
 volatile uint64_t gkeep_stamp;
-
-static int wr_fd;
-static void *writer(void *a) {
-    (void)a;
-    struct timespec ts = {0, SLEEP_NS};
-    nanosleep(&ts, 0);
-    (void)!write(wr_fd, "x", 1);
-    return 0;
-}
-
-/* Blocks in libc read() past the budget's tick count: libc deferral. */
-static void park_in_libc(void) {
-    int fd[2];
-    char c;
-    pthread_t th;
-    (void)!pipe(fd);
-    wr_fd = fd[1];
-    pthread_create(&th, 0, writer, 0);
-    (void)!read(fd[0], &c, 1);
-    pthread_join(th, 0);
-    close(fd[0]);
-    close(fd[1]);
-}
 
 static long now_ns(void) {
     struct timespec ts;
@@ -79,12 +66,69 @@ static long now_ns(void) {
     return ts.tv_sec * 1000000000L + ts.tv_nsec;
 }
 
+/* Parks in libc read() past the budget (libc deferral), then leaves it
+ * straight from a handler that holds the tick off (sa_mask): no target code
+ * runs with the tick live past the budget, where a timeout is the right
+ * answer. 's' crashes, 'e' exits, and their landing stalls past a few fast
+ * ticks (landing_hook), which must not turn it into a timeout. 'n' jumps
+ * back into the entry with the tick still held and returns; the host
+ * unmasks it ('u') once the call is over. */
+static volatile int land_mode, landed_fast, stall_landing;
+static pthread_t land_owner;
+static sigjmp_buf land_back;
+static void land(int sig) {
+    (void)sig;
+    landed_fast = __afl_tick_fast;
+    if (land_mode == 'n') siglongjmp(land_back, 1);
+    stall_landing = 1;
+    if (land_mode == 's') *(volatile int *)(uintptr_t)(sig - sig) = 1;
+    exit(EXIT_STATUS);
+}
+void landing_hook(int code) {
+    (void)code;
+    if (!stall_landing) return;
+    stall_landing = 0;
+    /* Mostly target code: a tick finds the pc in clock_gettime 1 in 1024. */
+    long t = now_ns();
+    while (now_ns() - t < HOLD_NS)
+        for (volatile int spin = 0; spin < 1024; spin++) {}
+}
+static void *kicker(void *a) {
+    (void)a;
+    struct timespec ts = {0, SLEEP_NS};
+    nanosleep(&ts, 0);
+    pthread_kill(land_owner, SIGUSR1);
+    return 0;
+}
+static void park_then_land(int mode) {
+    int fd[2];
+    char c;
+    pthread_t th;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = land;
+    sigemptyset(&sa.sa_mask);
+    sigaddset(&sa.sa_mask, __AFL_TIMEOUT_SIG);
+    sigaction(SIGUSR1, &sa, 0);
+    land_mode = mode;
+    land_owner = pthread_self();
+    (void)!pipe(fd);
+    if (sigsetjmp(land_back, 0)) {   /* 0: the tick stays held */
+        close(fd[0]);
+        close(fd[1]);
+        return;
+    }
+    pthread_create(&th, 0, kicker, 0);
+    pthread_detach(th);
+    (void)!read(fd[0], &c, 1);   /* never returns: the handler leaves */
+}
+
 int entry(const uint8_t *d, size_t n) {
     (void)n;
     switch (d[0]) {
-    case 's': park_in_libc(); *(volatile int *)(uintptr_t)(n - n) = 1; break;
-    case 'e': park_in_libc(); exit(3);
-    case 'n': park_in_libc(); break;
+    case 's': park_then_land('s'); break;
+    case 'e': park_then_land('e'); break;
+    case 'n': park_then_land('n'); break;
     case 'b': { long t = now_ns(); while (now_ns() - t < BUSY_NS) {} break; }
     case 'B': { void *p = malloc(BIG); free(p); free(p); break; }
     case 'P': { void *p = malloc(BIG); free(p); p = realloc(p, 2 * BIG); break; }
@@ -106,6 +150,14 @@ int entry(const uint8_t *d, size_t n) {
 
 /* Seams for the host. */
 int tick_fast(void) { return __afl_tick_fast; }
+int landed_tick(void) { return landed_fast; }
+void unmask_tick(void) {
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, __AFL_TIMEOUT_SIG);
+    sigaddset(&m, SIGUSR1);
+    pthread_sigmask(SIG_UNBLOCK, &m, 0);
+}
 void calls_wrap(void) {
     /* Next stamp equals gkeep's modulo 2^32. */
     __afl_ph.calls = (__typeof__(__afl_ph.calls))(gkeep_stamp - 1 + (1ULL << 32));
@@ -118,7 +170,7 @@ void *ph_malloc(size_t n) { return malloc(n); }
 
 # Steps: g<c>[:us] guarded call, m<n> gp = libc malloc(n), a<n> gp = libc
 # page-aligned memalign(n), f<n> fake libc mmapped chunk of n bytes at gstale,
-# t tick probe, w stamp wrap.
+# t tick probe, l tick at the last landing, u unmask the tick, w stamp wrap.
 _HOST = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -163,6 +215,8 @@ int main(int argc, char **argv) {
     void **gp = (void **)dlsym(h, "gp");
     void **gstale = (void **)dlsym(h, "gstale");
     int (*tick)(void) = (int (*)(void))dlsym(h, "tick_fast");
+    int (*landed)(void) = (int (*)(void))dlsym(h, "landed_tick");
+    void (*unmask)(void) = (void (*)(void))dlsym(h, "unmask_tick");
     void (*wrap)(void) = (void (*)(void))dlsym(h, "calls_wrap");
     pthread_t th;
     pthread_create(&th, 0, idle, 0);
@@ -179,6 +233,8 @@ int main(int argc, char **argv) {
         case 'f': *gp = fake_chunk(*gstale, strtoul(s + 1, 0, 10));
                   printf("fake %d\n", *gp != 0); break;
         case 't': printf("tick %d\n", tick()); break;
+        case 'l': printf("landed_tick %d\n", landed()); break;
+        case 'u': unmask(); break;
         case 'w': wrap(); break;
         }
         fflush(stdout);
@@ -287,15 +343,17 @@ def _alive(r: subprocess.CompletedProcess) -> bool:
 class TestStickyFastTick:
     @pytest.mark.parametrize(("mode", "first_rc"), [("s", -11), ("e", EXIT_STATUS)])
     def test_regression_landing_restores_tick(self, rig, mode, first_rc):
-        r = _go(rig, f"g{mode}:{BUDGET_US}", "t", f"gb:{BUDGET_US}")
+        r = _go(rig, f"g{mode}:{BUDGET_US}", "l", "t", f"gb:{BUDGET_US}")
 
         assert _rcs(r) == [first_rc, 0], (r.stdout, r.stderr)
+        assert "landed_tick 1" in r.stdout  # the deferral had sped the tick
         assert "tick 0" in r.stdout
 
     def test_control_return_restores_tick(self, rig):
-        r = _go(rig, f"gn:{BUDGET_US}", "t", f"gb:{BUDGET_US}")
+        r = _go(rig, f"gn:{BUDGET_US}", "l", "t", "u", f"gb:{BUDGET_US}")
 
         assert _rcs(r) == [0, 0], (r.stdout, r.stderr)
+        assert "landed_tick 1" in r.stdout
         assert "tick 0" in r.stdout
 
     def test_adversarial_real_hang_still_times_out(self, rig):
