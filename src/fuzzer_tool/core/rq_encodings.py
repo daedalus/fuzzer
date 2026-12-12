@@ -17,6 +17,7 @@ import functools
 import logging
 import math
 import struct
+import threading
 import zlib
 from collections.abc import Callable
 from enum import Enum
@@ -1039,11 +1040,17 @@ _xor_stage = XorKeyStage.OFF
 _xor_stage_fn: Callable[..., None] = _xor_stage_off
 
 
-def set_xor_key_stage(state: XorKeyStage) -> None:
-    """Arm or disarm the XOR-key stage of generate_mutations."""
+def set_xor_key_stage(state: XorKeyStage) -> Callable[..., None]:
+    """Arm or disarm the XOR-key stage of generate_mutations.
+
+    Returns the stage function now bound, so a Fuzzer that wants instance-
+    scoped arming (not overwritten by a later Fuzzer's constructor) can hold
+    it and pass it via ``generate_mutations(stages=...)``.
+    """
     global _xor_stage, _xor_stage_fn  # noqa: PLW0603
     _xor_stage = state
     _xor_stage_fn = _xor_key_mutations if state is XorKeyStage.ON else _xor_stage_off
+    return _xor_stage_fn
 
 
 class AddKeyStage(Enum):
@@ -1055,10 +1062,11 @@ class AddKeyStage(Enum):
 _add_stage_fn: Callable[..., None] = _xor_stage_off
 
 
-def set_add_key_stage(state: AddKeyStage) -> None:
-    """Arm or disarm the additive-key stage of generate_mutations."""
+def set_add_key_stage(state: AddKeyStage) -> Callable[..., None]:
+    """Arm or disarm the additive-key stage; see set_xor_key_stage."""
     global _add_stage_fn  # noqa: PLW0603
     _add_stage_fn = _add_key_mutations if state is AddKeyStage.ON else _xor_stage_off
+    return _add_stage_fn
 
 
 # LFSR keystream deobfuscation: the target XORs the input with a scrambler
@@ -1243,10 +1251,11 @@ class LfsrKeyStage(Enum):
 _lfsr_stage_fn: Callable[..., None] = _xor_stage_off
 
 
-def set_lfsr_key_stage(state: LfsrKeyStage) -> None:
-    """Arm or disarm the LFSR-keystream stage of generate_mutations."""
+def set_lfsr_key_stage(state: LfsrKeyStage) -> Callable[..., None]:
+    """Arm or disarm the LFSR-keystream stage; see set_xor_key_stage."""
     global _lfsr_stage_fn  # noqa: PLW0603
     _lfsr_stage_fn = _lfsr_key_mutations if state is LfsrKeyStage.ON else _xor_stage_off
+    return _lfsr_stage_fn
 
 
 # Guessed-key deobfuscation (cryptopals 1.6): the key comes from the input
@@ -1292,23 +1301,44 @@ _GUESS_ENCODERS = (XorGuessEncoder(False), XorGuessEncoder(True))
 class _InputKeys:
     """(key, decrypted input) candidates of the last input.
 
-    Keyed by identity, like _InputLags. Bounded: one input, <= 2 candidates.
+    Keyed by content: a fresh ``bytes(buf)`` per round otherwise reruns the
+    ~0.5 ms recovery on unchanged input. Bounded: one input, <= 3 candidates
+    (one per _PLAIN_MODES prior in core/xor_period.py).
+
+    ``_keys is None`` marks a claim whose recovery is still running, so a
+    concurrent equal-content caller misses and recomputes rather than pair
+    another input with stale keys.
     """
+
+    # Serializes claim/publish: get() computes outside the lock and only the
+    # owner (``_data is data`` still true) publishes, so data and keys are
+    # never paired across different inputs.
+    _lock = threading.Lock()
 
     def __init__(self) -> None:
         self._data: bytes | None = None
-        self._keys: tuple[tuple[bytes, bytes], ...] = ()
+        self._keys: tuple[tuple[bytes, bytes], ...] | None = None
 
     def get(self, data: bytes) -> tuple[tuple[bytes, bytes], ...]:
-        if data is self._data:
-            return self._keys
+        with self._lock:
+            if self._data is data and self._keys is not None:
+                return self._keys
+            if self._data is not None and self._keys is not None and self._data == data:
+                self._data = data  # adopt: future identity hits on this object
+                return self._keys
+            self._data = data
+            self._keys = None
 
-        self._data = data
+        # Recovery runs outside the lock (slow: ~0.5 ms on 4 KiB); racing
+        # callers each compute their own and only the owner publishes.
         period = guess_period(data)
         keys = recover_keys(data, period) if period else ()
         n = len(data)
-        self._keys = tuple((k, _xor_bytes(data, _tile(k, 0, n))) for k in keys)
-        return self._keys
+        pairs = tuple((k, _xor_bytes(data, _tile(k, 0, n))) for k in keys)
+        with self._lock:
+            if self._data is data:
+                self._keys = pairs
+        return pairs
 
 
 _input_keys = _InputKeys()
@@ -1324,10 +1354,15 @@ class XorGuessStage(Enum):
 _guess_stage_fn: Callable[..., None] = _xor_stage_off
 
 
-def set_xor_guess_stage(state: XorGuessStage) -> None:
-    """Arm or disarm the guessed-key stage of generate_mutations."""
+def set_xor_guess_stage(state: XorGuessStage) -> Callable[..., None]:
+    """Arm or disarm the guessed-key stage of generate_mutations.
+
+    Returns the stage function now bound (see set_xor_key_stage for the
+    instance-scoped arming rationale).
+    """
     global _guess_stage_fn  # noqa: PLW0603
     _guess_stage_fn = _xor_guess_mutations if state is XorGuessStage.ON else _xor_stage_off
+    return _guess_stage_fn
 
 
 # All built-in encoders.
@@ -1466,6 +1501,7 @@ def generate_mutations(
     *,
     hammer: bool = False,
     is_hash: Callable | None = None,
+    stages: tuple[Callable[..., None], ...] | None = None,
 ) -> list[tuple[tuple[int, ...], tuple[bytes, ...], Encoder]]:
     """Generate I2S mutations for a single cmplog pair.
 
@@ -1485,6 +1521,8 @@ def generate_mutations(
         cmp_type: ``"CMP"``, ``"SUB"``, ``"STR"``, or ``"LEA"``.
         input_data: The current fuzz input for offset search.
         hammer: If True, generate more aggressive +/- offsets (for LEA/SUB).
+        stages: Instance-scoped (xor, add, lfsr, guess) stage functions.
+            ``None`` (default) uses the module globals, as before.
 
     Returns:
         List of ``(offset_tuple, replacement_tuple, encoder)`` tuples.
@@ -1559,15 +1597,19 @@ def generate_mutations(
                             count += 1
 
     # Keyed stages: substitution through a key, so hash-like pairs skip them.
+    # *stages* overrides the module globals: a second Fuzzer's __init__ used to
+    # overwrite them for every earlier instance (PR #565 review), so a caller
+    # that needs instance-scoped arming passes its own tuple here. Unbound
+    # module globals are looked up at call time, so the default reads the
+    # current arming like before.
+    if stages is None:
+        stages = (_xor_stage_fn, _add_stage_fn, _lfsr_stage_fn, _guess_stage_fn)
     if not hash_only:
-        _xor_stage_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
-        _add_stage_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
-        _lfsr_stage_fn(
-            operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations
-        )
-        _guess_stage_fn(
-            operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations
-        )
+        xor_fn, add_fn, lfsr_fn, guess_fn = stages
+        xor_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
+        add_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
+        lfsr_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
+        guess_fn(operand_a, operand_b, cmp_size, cmp_type, input_data, hammer, seen, mutations)
     return mutations
 
 
@@ -1751,16 +1793,16 @@ def _xor_guess_mutations(
     if type(data) is not bytes:
         data = bytes(data)
 
-    keys = _input_keys.get(data)
-    if not keys:
+    # Applicability first: with only sub-_GUESS_MIN_OPERAND compares there
+    # is nothing this stage can emit, so skip the ~0.5 ms key recovery.
+    cmp = (cmp_type, cmp_size, hammer)
+    encs = [e for e in _GUESS_ENCODERS if e.is_applicable(cmp_size, cmp_type, op_a, op_b)]
+    if not encs:
         return
 
-    cmp = (cmp_type, cmp_size, hammer)
-    for enc in _GUESS_ENCODERS:
-        if not enc.is_applicable(cmp_size, cmp_type, op_a, op_b):
-            continue
+    for enc in encs:
         a = enc.encode(op_a)[0]
-        for key, plain in keys:
+        for key, plain in _input_keys.get(data):
             _guess_emit(enc, a, op_b, key, plain, data, cmp, seen, mutations)
 
 

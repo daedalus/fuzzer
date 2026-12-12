@@ -1922,6 +1922,10 @@ class OperatorEngine:
 
         rng = self.ctx._rng
         input_bytes = bytes(buf)
+        # Instance-scoped keyed stages (Fuzzer.rq_stages): the module globals
+        # are shared across every Fuzzer, so reading them here let a second
+        # construction re-arm the first instance's stages.
+        stages = getattr(self.f, "rq_stages", None)
         for op_a, op_b in sample:
             cmp_size = 512 if len(op_a) > 8 or len(op_b) > 8 else max(len(op_a), len(op_b)) * 8
             cmp_type = "STR" if len(op_a) > 8 else "CMP"
@@ -1934,6 +1938,7 @@ class OperatorEngine:
                 input_bytes,
                 hammer=True,
                 is_hash=getattr(self.ctx.cmplog, "is_hash_candidate", None),
+                stages=stages,
             )
             if not mutations:
                 continue

@@ -7,8 +7,9 @@
            difference randomizes it. Lag p scores well below the other lags.
     key    column j (c[j::p]) is the plaintext histogram shifted by K[j]. Columns
            are aligned to each other by XOR cross-correlation (Walsh-Hadamard),
-           leaving one unknown byte: the plaintext's most common byte, 0x00 for
-           binary, 0x20 for text. Both candidates are returned.
+           leaving one unknown byte: the plaintext's most common byte, prior'd
+           over 0x00 / 0x20 / 0xFF (binary, text, media fill). All candidates
+           are returned; the caller verifies.
 
 The caller verifies a candidate (e.g. finds a cmplog operand in ``c ^ K``):
 both functions only rank, they never prove.
@@ -35,7 +36,12 @@ _DIVISOR_RATIO = 0.75
 # byte periods (4 seeds each): 512 B 53/156 -> 153/156 with 4 passes; flat after.
 _ALIGN_PASSES = 4
 _SMOOTH = 0.5  # add-one-half: log of an unseen byte stays finite
-_PLAIN_MODES = (0x00, 0x20)  # most common plaintext byte: binary, text
+# Priors for the plaintext's most common byte. XOR renaming preserves the
+# count multiset, so the aligned histogram cannot tell which prior is the
+# real one; each prior yields one key candidate, verified by the caller.
+# 0x00: binary/packed; 0x20: text; 0xFF: media stuffing (JPEG/MPEG), fill,
+# inverted buses.
+_PLAIN_MODES = (0x00, 0x20, 0xFF)
 
 _WORD = 8  # bytes per uint64 popcount word
 _EXCLUDED = np.iinfo(np.int64).max  # sorts after every real lag distance
@@ -116,6 +122,14 @@ def recover_keys(data: bytes, period: int) -> tuple[bytes, ...]:
         ref = np.log(aligned + _SMOOTH) @ _WALSH
 
     # aligned is the histogram of plain ^ F: its mode is a plain mode ^ F.
+    # Which plain mode is real cannot come from the distribution: XOR by any
+    # other F' renames byte values and keeps the count multiset, so every
+    # candidate concentrates equally (that symmetry is why the byte must be
+    # a prior, not a measurement). Priors for the most common plaintext
+    # byte: 0x00 binary/packed, 0x20 text, 0xFF media fill (JPEG/MPEG
+    # stuffing) and inverted buses. Each prior yields one key candidate;
+    # the caller verifies by finding op_a in c ^ K (docstring: rank, never
+    # prove), so a wrong prior costs one fruitless find per pair.
     mode = int(np.argmax(aligned))
     keys = ((shift ^ mode ^ m).astype(np.uint8).tobytes() for m in _PLAIN_MODES)
     return tuple(k for k in keys if any(k))

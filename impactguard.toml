@@ -185,4 +185,11 @@ suppress = [
     # script _SYSCALL_SCRIPT (fresh interpreter: a fatal signal fails the
     # test instead of killing the xdist worker). Never importable.
     "tests/test_stack_sampler.py:TestTimer.burn_then_write",
+    # PR #565 review: the four keyed-stage setters now return the bound
+    # stage function (was None) so Fuzzer can hold instance-scoped arming.
+    # Purely additive: every existing caller ignores the return value.
+    "src/fuzzer_tool/core/rq_encodings.py:set_xor_key_stage",
+    "src/fuzzer_tool/core/rq_encodings.py:set_add_key_stage",
+    "src/fuzzer_tool/core/rq_encodings.py:set_lfsr_key_stage",
+    "src/fuzzer_tool/core/rq_encodings.py:set_xor_guess_stage",
 ]

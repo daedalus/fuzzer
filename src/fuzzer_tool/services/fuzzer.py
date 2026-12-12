@@ -2743,21 +2743,28 @@ class Fuzzer:
         from fuzzer_tool.core.rq_encodings import LineEncoders, set_line_encoders  # noqa: PLC0415
 
         set_line_encoders(LineEncoders.ON if op_line_code else LineEncoders.OFF)
-        from fuzzer_tool.core.rq_encodings import XorKeyStage, set_xor_key_stage  # noqa: PLC0415
-
-        set_xor_key_stage(XorKeyStage.ON if rq_xor_key else XorKeyStage.OFF)
-        from fuzzer_tool.core.rq_encodings import AddKeyStage, set_add_key_stage  # noqa: PLC0415
-
-        set_add_key_stage(AddKeyStage.ON if rq_add_key else AddKeyStage.OFF)
-        from fuzzer_tool.core.rq_encodings import LfsrKeyStage, set_lfsr_key_stage  # noqa: PLC0415
-
-        set_lfsr_key_stage(LfsrKeyStage.ON if rq_lfsr_key else LfsrKeyStage.OFF)
         from fuzzer_tool.core.rq_encodings import (  # noqa: PLC0415
+            AddKeyStage,
+            LfsrKeyStage,
             XorGuessStage,
+            XorKeyStage,
+            set_add_key_stage,
+            set_lfsr_key_stage,
             set_xor_guess_stage,
+            set_xor_key_stage,
         )
 
-        set_xor_guess_stage(XorGuessStage.ON if rq_xor_guess else XorGuessStage.OFF)
+        # Per-instance keyed-stage binding: the module globals are shared, so
+        # a second Fuzzer() used to re-arm (or disarm) the first one's stages
+        # mid-campaign. The engine passes this tuple through
+        # generate_mutations(stages=...); each entry is the stage function
+        # armed by *this* construction (PR #565 review).
+        self.rq_stages = (
+            set_xor_key_stage(XorKeyStage.ON if rq_xor_key else XorKeyStage.OFF),
+            set_add_key_stage(AddKeyStage.ON if rq_add_key else AddKeyStage.OFF),
+            set_lfsr_key_stage(LfsrKeyStage.ON if rq_lfsr_key else LfsrKeyStage.OFF),
+            set_xor_guess_stage(XorGuessStage.ON if rq_xor_guess else XorGuessStage.OFF),
+        )
         self.checksum_sites = checksum_sites
         self.merkle_sites = merkle_sites
         self.grimoire = grimoire
