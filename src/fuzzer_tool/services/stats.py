@@ -1361,6 +1361,32 @@ class StatsReporter:
         parts = ", ".join(f"{c.name}(q={c.adjusted:.3f})" for c in rejected)
         return f" | disp-corrected: {parts}"
 
+    def _print_stats_fim_str(self, f) -> str:
+        """Fisher gate readout for the Markov/CEM α (GATED mode only).
+
+        Reads ``f.mc.alpha_gate_stats()`` (CEM) — the scheduler is the only
+        live gate consumer in the status path. Silent in fixed/learned mode
+        and before the first gated refit; shows the gate reason, J and the
+        CI width once a gated CEM refit has run, so a kept-prior campaign
+        can be told apart from an accepted-MLE one on the status line.
+        Read-only; nothing schedules on it.
+        """
+        mc = getattr(f, "mc", None)
+        stats_fn = getattr(mc, "alpha_gate_stats", None)
+        if not callable(stats_fn):
+            return ""
+        d = stats_fn()
+        if not isinstance(d, dict) or d.get("mode") != "gated":
+            return ""
+        s = f" | fim: {d.get('reason', '?')}"
+        info = d.get("information")
+        if self._is_number(info):
+            s += f" J={info:.1f}"
+        lo, hi = d.get("ci", (None, None))
+        if self._is_number(lo) and self._is_number(hi):
+            s += f" ci=[{lo:.3g},{hi:.3g}]"
+        return s
+
     def _print_stats_cov_posterior_str(self, f) -> str:
         """Coverage-posterior calibration alarm (Chao2 forecast vs realized).
 
@@ -2155,6 +2181,7 @@ class StatsReporter:
             + self._print_stats_garch_str(f)
             + self._print_stats_dispersion_corrections_str(f)
             + self._print_stats_cov_posterior_str(f)
+            + self._print_stats_fim_str(f)
             + self._print_stats_continuum_str(f)
             + self._print_stats_kuramoto_sync_str(f)
             + self._print_stats_seed_energy_gini_str(f)

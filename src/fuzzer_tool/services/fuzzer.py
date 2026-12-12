@@ -3772,8 +3772,11 @@ class Fuzzer:
                 decay_interval=mc_decay_interval,
                 arm_decay=mc_arm_decay,
                 cem_dirichlet_concentration=(
-                    _CEM_ALPHA_FALLBACK if dirichlet_alpha is AlphaMode.LEARNED else 0.0
+                    _CEM_ALPHA_FALLBACK
+                    if dirichlet_alpha is AlphaMode.LEARNED or dirichlet_alpha is AlphaMode.GATED
+                    else 0.0
                 ),
+                cem_alpha_gated=dirichlet_alpha is AlphaMode.GATED,
                 rng=self._rng,
             )
             if (mc_bandit or mc_cem or mopt)
@@ -11215,6 +11218,8 @@ class Fuzzer:
             groups["Generation"].append(f"corpus-boost={self._corpus_boost}")
         if getattr(self, "_dirichlet_alpha", AlphaMode.FIXED) is AlphaMode.LEARNED:
             groups["Generation"].append("dirichlet-alpha=learned")
+        elif getattr(self, "_dirichlet_alpha", AlphaMode.FIXED) is AlphaMode.GATED:
+            groups["Generation"].append("dirichlet-alpha=gated")
 
         if self.persistent:
             groups["Execution"].append("persistent")

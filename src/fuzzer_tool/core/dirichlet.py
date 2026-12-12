@@ -31,6 +31,7 @@ class AlphaMode(enum.Enum):
 
     FIXED = "fixed"  # hand-set constant
     LEARNED = "learned"  # dm_alpha MLE refit from the counts
+    GATED = "gated"  # MLE kept only if its Fisher information pins it (core/fisher.py)
 
 
 # Shift x up to this before the asymptotic series (error < 1e-15 beyond it).

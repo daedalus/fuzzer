@@ -13,6 +13,7 @@ import math
 from array import array
 
 from fuzzer_tool.core.dirichlet import AlphaMode, dm_alpha
+from fuzzer_tool.core.fisher import alpha_gate
 from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 from fuzzer_tool.core.state_store import restore_atomic
 
@@ -68,6 +69,9 @@ class MarkovChain:
         self.order = order
         self.smoothing = smoothing
         self.alpha_mode = alpha_mode
+        # Last GATED refit outcome (None until the first refit runs).
+        # Consumers (report, status line) read it without recomputing.
+        self._alpha_gate = None
         self.transitions: dict[bytes, collections.Counter] = collections.defaultdict(
             collections.Counter
         )
@@ -140,15 +144,24 @@ class MarkovChain:
         self.refit_alpha()
 
     def refit_alpha(self) -> None:
-        """Refit *smoothing* to the Dirichlet MLE of the counts (LEARNED only).
+        """Refit *smoothing* to the Dirichlet MLE of the counts (LEARNED/GATED).
 
         Peaked contexts (format grammar) drive it far below the 0.01 default,
         so generation stops spending mass on bytes the format never emits.
+
+        GATED additionally keeps the MLE only when its observed information
+        pins it (``core.fisher.alpha_gate``): a monotone likelihood (the MLE
+        is a boundary clamp) or a wider-than-halving CI keeps the current
+        smoothing instead — the learned-alpha A/B null showed the
+        likelihood-optimal α is not exploration-optimal on thin counts.
         """
-        if self.alpha_mode is not AlphaMode.LEARNED:
-            return
-        rows = (counts.values() for counts in self.transitions.values())
-        self.smoothing = dm_alpha(rows, _BYTE_VALUES, self.smoothing)
+        if self.alpha_mode is AlphaMode.LEARNED:
+            rows = (counts.values() for counts in self.transitions.values())
+            self.smoothing = dm_alpha(rows, _BYTE_VALUES, self.smoothing)
+        elif self.alpha_mode is AlphaMode.GATED:
+            rows = (counts.values() for counts in self.transitions.values())
+            self._alpha_gate = alpha_gate(rows, _BYTE_VALUES, fallback=self.smoothing)
+            self.smoothing = self._alpha_gate.alpha
 
     def generate(self, length: int) -> bytes:
         """Generate a new input of specified length from learned distribution.

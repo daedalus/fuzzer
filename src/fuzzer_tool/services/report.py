@@ -143,6 +143,7 @@ def generate_report(fuzzer, corpus_dir: str, crashes_dir: str) -> str:
     sections.append(_configuration(fuzzer))
     sections.append(_runtime_performance(fuzzer))
     sections.append(_good_turing(fuzzer))
+    sections.append(_alpha_fim(fuzzer))
     sections.append(_coverage_posterior(fuzzer))
     sections.append(_zipf_tail(fuzzer))
     sections.append(_coverage_analysis(fuzzer))
@@ -1188,6 +1189,41 @@ def _crash_analysis(f, crashes_dir) -> str:
     for c in sorted(crashes, key=lambda x: x.name)[:5]:
         lines.append(f"    {c.name} ({_human_size(c.stat().st_size)})")
 
+    return "\n".join(lines)
+
+
+def _alpha_fim(f) -> str:
+    """Fisher information of the Dirichlet α: gate outcome, J, CI.
+
+    Renders the last GATED refit for both α consumers — the CEM
+    concentration (``f.mc.alpha_gate_stats()``) and the Markov smoothing
+    (``f.markov._alpha_gate``), one line each, plus the summary line the
+    features print already carries. Silent outside GATED mode, so the
+    section only exists for campaigns that opted in.
+    """
+    mc = getattr(f, "mc", None)
+    stats_fn = getattr(mc, "alpha_gate_stats", None)
+    d = stats_fn() if callable(stats_fn) else None
+    if not isinstance(d, dict) or d.get("mode") != "gated":
+        return ""
+    lines = ["", "--- Fisher α Gate (CEM concentration) ---"]
+    lines.append("  Mode:                gated")
+    lines.append(f"  Reason:              {d.get('reason', '?')}")
+    if isinstance(d.get("mle"), (int, float)) and isinstance(d.get("learned"), (int, float)):
+        lines.append(f"  MLE α:               {d['mle']:.4g}")
+        lines.append(f"  α in use:            {d['learned']:.4g}")
+    info = d.get("information")
+    if isinstance(info, (int, float)):
+        lines.append(f"  Observed information: {info:.1f}")
+        se = d.get("se")
+        if isinstance(se, (int, float)) and se > 0:
+            lines.append(f"  se(α̂):               {se:.4g}")
+    lo, hi = d.get("ci", (None, None))
+    if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+        lines.append(f"  95% CI (log-normal):  [{lo:.3g}, {hi:.3g}]")
+    gate = getattr(getattr(f, "markov", None), "_alpha_gate", None)
+    if gate is not None:
+        lines.append(f"  Markov smoothing:     {gate.reason.value} (α={gate.alpha:.4g})")
     return "\n".join(lines)
 
 

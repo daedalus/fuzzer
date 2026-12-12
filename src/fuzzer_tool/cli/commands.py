@@ -4898,8 +4898,9 @@ def _build_parser() -> _Parsers:
         "--dirichlet-alpha",
         choices=[m.value for m in AlphaMode],
         default=AlphaMode.FIXED.value,
-        help="Markov smoothing / CEM byte α: 'fixed' (0.01 / add-1) or 'learned' "
-        "(Dirichlet-Multinomial MLE of the counts). Default: fixed.",
+        help="Markov smoothing / CEM byte α: 'fixed' (0.01 / add-1), 'learned' "
+        "(Dirichlet-Multinomial MLE of the counts), or 'gated' (MLE kept only "
+        "when its Fisher information pins it; core/fisher.py). Default: fixed.",
     )
     fuzz_parser.add_argument(
         "--splice-donor",

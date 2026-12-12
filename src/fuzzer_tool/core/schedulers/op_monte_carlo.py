@@ -22,6 +22,7 @@ from fuzzer_tool.core.analyzers.analyzer_structure_function import DispersionInd
 from fuzzer_tool.core.blup import POOL_MAX_STRENGTH, PoolCache
 from fuzzer_tool.core.cycle_detect import cesaro_average, floyd_detect
 from fuzzer_tool.core.dirichlet import dm_alpha
+from fuzzer_tool.core.fisher import alpha_gate
 from fuzzer_tool.core.op_chain2 import SecondOrderChain
 from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 from fuzzer_tool.core.running_stats import (
@@ -133,12 +134,18 @@ class MonteCarloScheduler:
         decay_interval: int = 100,
         hierarchical_pooling: float = 0.0,
         cem_dirichlet_concentration: float = 0.0,
+        cem_alpha_gated: bool = False,
         rng: RandPool | None = None,
         second_order_blend: float = 0.0,
     ):
         self._rng = rng if rng is not None else get_default_rand_pool()
         self._hierarchical_pooling = max(0.0, min(1.0, hierarchical_pooling))
         self._cem_dirichlet_concentration = cem_dirichlet_concentration
+        # GATED mode: the CEM refit keeps the MLE only when its observed
+        # information pins it (core/fisher.py alpha_gate). None until the
+        # first refit; alpha_gate_stats() reports mode=fixed then.
+        self._cem_alpha_gated = cem_alpha_gated
+        self._cem_gate: object | None = None
         self.arm_alpha: dict[str, float] = {}
         self.arm_beta: dict[str, float] = {}
         # Decay target per arm; arms first seen in record() use Beta(1, 1).
@@ -678,10 +685,38 @@ class MonteCarloScheduler:
         positions drive α up toward uniform. The configured concentration
         is the fallback when no position has 2+ observations.
 
+        With ``cem_alpha_gated``, the MLE is kept only when its observed
+        information pins it (``core.fisher.alpha_gate``): a monotone
+        likelihood or a wider-than-halving CI keeps the prior
+        concentration. The gate outcome is stored in self._cem_gate.
+
         Stores the learned alpha_0 in self._cem_learned_alpha.
         """
         rows = (freq.values() for freq in self.byte_freq.values())
-        self._cem_learned_alpha = dm_alpha(rows, _BYTE_VALUES, self._cem_dirichlet_concentration)
+        if not self._cem_alpha_gated:
+            self._cem_learned_alpha = dm_alpha(
+                rows, _BYTE_VALUES, self._cem_dirichlet_concentration
+            )
+            return
+        res = alpha_gate(rows, _BYTE_VALUES, fallback=self._cem_dirichlet_concentration)
+        self._cem_gate = res
+        self._cem_learned_alpha = res.alpha
+
+    def alpha_gate_stats(self) -> dict:
+        """FIM gate diagnostics for the CEM concentration (report/status).
+
+        mode is "fixed" (gate off), "pending" (gate on, no refit yet), or
+        the gate outcome's reason. Shape pinned by
+        ``tests/test_fisher.py`` (mode/learned/reason/information keys).
+        """
+        if not self._cem_alpha_gated:
+            return {"mode": "fixed"}
+        if self._cem_gate is None:
+            return {"mode": "pending"}
+        d = self._cem_gate.as_dict()
+        d["mode"] = "gated"
+        d["learned"] = d.pop("alpha")
+        return d
 
     def _cem_alpha(self) -> float:
         """Get the effective Dirichlet concentration parameter for CEM."""
