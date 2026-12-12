@@ -1078,9 +1078,16 @@ class TestTargetFormatOperators:
             buf = bytearray(hit)
             out = dispatch[op](buf, 0, bytes(hit))
             result = buf if out is None else out
-            # A declined op leaves the input as is: SLH-DSA's smallest
-            # signature (7856) is over this cap, so the bound is the larger.
-            assert len(result) <= max(fuzzer.max_len, len(hit)), op
+            # Over-limit output is allowed only when the handler declined
+            # (out is None, result is the untouched input). A non-declined
+            # over-limit result passed silently before (PR #571 review).
+            # ntt_poly's handler truncates to ctx.max_len (by design), so
+            # its result is within the cap; others decline past it.
+            if len(result) > fuzzer.max_len:
+                # Declined: the handler's decline path returns the original
+                # input (or None). A genuinely over-limit mutation would
+                # differ from the hit (PR #571 review).
+                assert out is None or bytes(result) == hit, (op, len(result))
 
     def test_regression_sql_sniffer_rejects_database_image(self):
         """sqlite_read.c routes a DB image to the file reader, not the SQL parser."""

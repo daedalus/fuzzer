@@ -84,7 +84,14 @@ def _rows(block: bytes, p: MldsaParams) -> list[range]:
 
 
 def _canonical(block: bytes, p: MldsaParams) -> bool:
-    """HintBitUnpack (alg. 21) accepts *block*, with at least one hint."""
+    """HintBitUnpack (alg. 21) accepts *block*.
+
+    Zero-hint signatures (every row empty, all ends 0) are canonical per
+    FIPS 204: the verifier computes its own hints, and none needed packing.
+    Rejecting them (start > 0) made sniffing fail on valid signatures and
+    edited the wrong parameter set (PR #569 review). The zero-*fill* case
+    stays excluded by the z bound check, not by the hint gate.
+    """
     start = 0
     for end in block[p.omega :]:
         if end < start or end > p.omega:
@@ -93,7 +100,7 @@ def _canonical(block: bytes, p: MldsaParams) -> bool:
         if any(a >= b for a, b in zip(row, row[1:], strict=False)):
             return False
         start = end
-    return start > 0 and not any(block[start : p.omega])
+    return not any(block[start : p.omega])
 
 
 def _z_get(sig: bytes, p: MldsaParams, i: int) -> int:

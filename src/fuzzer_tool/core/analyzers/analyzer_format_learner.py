@@ -628,7 +628,11 @@ class FormatCluster:
             delta = entry.coverage_after - entry.coverage_before
             self._update_hypotheses(entry, None)
             self._observe_delta(float(delta))
-        log.info("format_learner: re-segmented cluster %r (%d entries)", self.signature, len(self.timeline))
+        log.info(
+            "format_learner: re-segmented cluster %r (%d entries)",
+            self.signature,
+            len(self.timeline),
+        )
 
     def _predict_effect(self, entry: TimelineEntry):
         """Predict whether a mutation should affect coverage."""

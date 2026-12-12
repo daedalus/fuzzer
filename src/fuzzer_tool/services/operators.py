@@ -5645,9 +5645,11 @@ class OperatorEngine:
         return self._or_declined("ecdsa_sig_mutate", out, buf)
 
     def _op_ec_point_mutate(self, buf, _byte_idx, _data):
-        from fuzzer_tool.core.mutations.ecdsa import ec_point_mutate  # noqa: PLC0415
+        from fuzzer_tool.core.mutations.ecdsa import curves_for, ec_point_mutate  # noqa: PLC0415
 
-        out = ec_point_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        out = ec_point_mutate(
+            bytes(buf), self.ctx._rng, self._max_len(), curves_for(self.ctx.crypto_algos)
+        )
         return self._or_declined("ec_point_mutate", out, buf)
 
     def _op_rsa_key_mutate(self, buf, _byte_idx, _data):

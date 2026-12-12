@@ -192,4 +192,9 @@ suppress = [
     "src/fuzzer_tool/core/rq_encodings.py:set_add_key_stage",
     "src/fuzzer_tool/core/rq_encodings.py:set_lfsr_key_stage",
     "src/fuzzer_tool/core/rq_encodings.py:set_xor_guess_stage",
+    # PR #569 review: the () zero-hint case left the falsify parametrize
+    # (it is now expected to sniff True per FIPS 204) and moved to its own
+    # test_regression_zero_hint_signature_is_canonical; no case was removed
+    # from the suite's coverage.
+    "tests/test_mldsa_sig_mutate.py:test_falsify_non_canonical_hints",
 ]

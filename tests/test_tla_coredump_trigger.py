@@ -44,17 +44,47 @@ def test_trigger_model_holds(tmp_path):
     ("name", "old", "new", "invariant"),
     [
         # the dump hangs off the mutation path only: seed replay / calibration crashes dropped
-        ("dump_in_one_path", "        if self._novel and self._enabled:\n            if self._armed:\n                self._dump()\n            else:\n                self._queued = True\n", "", "NoCrashWithoutAttempt"),
+        (
+            "dump_in_one_path",
+            "        if self._novel and self._enabled:\n            if self._armed:\n                self._dump()\n            else:\n                self._queued = True\n",
+            "",
+            "NoCrashWithoutAttempt",
+        ),
         # a run that ends mid-calibration drops its queued crashes without a word
-        ("drop_silently", "        self._ended = True\n        self._drop_deferred()\n", "        self._ended = True\n", "NoLostDeferred"),
+        (
+            "drop_silently",
+            "        self._ended = True\n        self._drop_deferred()\n",
+            "        self._ended = True\n",
+            "NoLostDeferred",
+        ),
         # arming forgets the queue instead of dumping it
-        ("arm_forgets_queue", "            self._novel = True\n            self._dump()\n", "            self._novel = True\n", "NoCrashWithoutAttempt"),
+        (
+            "arm_forgets_queue",
+            "            self._novel = True\n            self._dump()\n",
+            "            self._novel = True\n",
+            "NoCrashWithoutAttempt",
+        ),
         # a clean exit with empty stderr returns without a word (found by TLC)
-        ("silent_clean_exit", "        else:  # timeout, exec failure or a clean exit (stderr may be empty: still say why)\n            self._told = True\n", "        elif self._choice():\n            self._told = True\n", "NoSilentSkip"),
+        (
+            "silent_clean_exit",
+            "        else:  # timeout, exec failure or a clean exit (stderr may be empty: still say why)\n            self._told = True\n",
+            "        elif self._choice():\n            self._told = True\n",
+            "NoSilentSkip",
+        ),
         # --save-core ignored
-        ("ignores_flag", "if self._novel and self._enabled:", "if self._novel:", "NoDumpWhenDisabled"),
+        (
+            "ignores_flag",
+            "if self._novel and self._enabled:",
+            "if self._novel:",
+            "NoDumpWhenDisabled",
+        ),
         # a duplicate signature dumps again
-        ("dump_for_known", "if self._novel and self._enabled:", "if self._enabled:", "NoDumpForKnownCrash"),
+        (
+            "dump_for_known",
+            "if self._novel and self._enabled:",
+            "if self._enabled:",
+            "NoDumpForKnownCrash",
+        ),
     ],
 )
 def test_trigger_mutants_are_caught(tmp_path, monkeypatch, name, old, new, invariant):

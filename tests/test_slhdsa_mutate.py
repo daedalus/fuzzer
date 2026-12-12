@@ -142,7 +142,22 @@ def test_len_edge_off_by_one_and_cross_set():
 def test_adversarial_declines():
     assert _run(b"\x00" * 100) is None
     sig = _sig("128s")
-    assert _run(sig, [LEN_EDGE, 3], max_len=len(sig)) is None  # +n over max_len
+    # Every growth candidate exceeds max_len; shrink candidates survive, so
+    # the mode declines only when the cands list is empty (max_len below the
+    # shortest shrink, i.e. below S - n).
+    # max_len == len(sig): growth is filtered, shrink survives (candidate 0
+    # is size - n). PR #571 review: the output never exceeds max_len.
+    out = _run(sig, [LEN_EDGE, 0], max_len=len(sig))
+    assert out is not None and len(out) <= len(sig)
+
+
+def test_regression_len_edge_grows_under_cap():
+    """PR #571 review: under a max_len below the smallest signature (the
+    default 4 KiB), the mode used to decline unconditionally. Growth
+    candidates within max_len now survive."""
+    sig = _sig("128s")
+    out = _run(sig, [LEN_EDGE, 3], max_len=len(sig) + 64)  # size + n fits
+    assert out is not None and len(out) == len(sig) + 16
 
 
 def test_fallback_largest_set_that_fits():

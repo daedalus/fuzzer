@@ -164,7 +164,10 @@ def ntt_poly_mutate(data: bytes, rng, fields: tuple[int, ...] = _FIELD_IDXS) -> 
         taken; the inject path may grow a short buffer by a few bytes.
     """
     if not data:
-        return _MOD_BE
+        # Empty seed: consult fields first so a detected scheme's modulus
+        # is injected, not the default field's (PR #570 review).
+        idx = rng.choice(fields)
+        return _LITERALS[idx][0]
 
     # Prefer the transform when the field is already present (so subsequent
     # coverage has a recognised field); otherwise inject it so later

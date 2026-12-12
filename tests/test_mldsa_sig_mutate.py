@@ -101,11 +101,16 @@ def test_falsify_random_bytes():
     [
         ((5, 1),),  # not increasing
         ((3, 3),),  # duplicate
-        (),  # no hints: zero tails would match
     ],
 )
 def test_falsify_non_canonical_hints(rows):
     assert sniff_mldsa_sig(_sig(rows=rows)) is False
+
+
+def test_regression_zero_hint_signature_is_canonical():
+    """PR #569 review: a valid zero-hint signature (all rows empty, z in
+    bound) must sniff, not fail: FIPS 204 packs zero hints legitimately."""
+    assert sniff_mldsa_sig(_sig(rows=())) is True
 
 
 def test_falsify_nonzero_padding():

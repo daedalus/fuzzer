@@ -121,10 +121,37 @@ MLDSA_ZETAS_CENTERED = (25847, -2608894, -518909, 237124)  # pq-crystals ref
 MLKEM_ZETAS_PLAIN = (1729, 2580, 3289, 2642, 630, 1897, 848, 1062)  # spec values
 MLKEM_ZETAS_MONT = (2571, 2970, 1812, 1493, 1422, 287, 202, 3158)  # x 2^16 mod q
 MLKEM_ZETAS_CENTERED = (-758, -359, -1517, 1493, 1422, 287, 202, -171)  # pq-crystals ref
-# SLH-DSA has no tables (hash-only): parameter-set name prefixes in rodata
-# ("SLH-DSA-SHA2-128s" OpenSSL, "SPHINCS+-SHAKE-256f-simple" liboqs).
-# pq-crystals ref carries none.
-SLHDSA_NAMES = (b"SLH-DSA-", b"SPHINCS+")
+# SLH-DSA has no tables (hash-only): parameter-set names in rodata.
+# Full names, not family prefixes (PR #571 review): a generic "SLH-DSA-"
+# or "SPHINCS+" prefix armed the mutator on unrelated targets that merely
+# mention the family. OpenSSL: "SLH-DSA-SHA2-128s"; liboqs:
+# "SPHINCS+-SHAKE-256s-simple"; pq-crystals ref carries none.
+SLHDSA_NAMES = (
+    b"SLH-DSA-SHA2-128s",
+    b"SLH-DSA-SHA2-128f",
+    b"SLH-DSA-SHA2-192s",
+    b"SLH-DSA-SHA2-192f",
+    b"SLH-DSA-SHA2-256s",
+    b"SLH-DSA-SHA2-256f",
+    b"SLH-DSA-SHAKE-128s",
+    b"SLH-DSA-SHAKE-128f",
+    b"SLH-DSA-SHAKE-192s",
+    b"SLH-DSA-SHAKE-192f",
+    b"SLH-DSA-SHAKE-256s",
+    b"SLH-DSA-SHAKE-256f",
+    b"SPHINCS+-SHA2-128s-simple",
+    b"SPHINCS+-SHA2-128f-simple",
+    b"SPHINCS+-SHA2-192s-simple",
+    b"SPHINCS+-SHA2-192f-simple",
+    b"SPHINCS+-SHA2-256s-simple",
+    b"SPHINCS+-SHA2-256f-simple",
+    b"SPHINCS+-SHAKE-128s-simple",
+    b"SPHINCS+-SHAKE-128f-simple",
+    b"SPHINCS+-SHAKE-192s-simple",
+    b"SPHINCS+-SHAKE-192f-simple",
+    b"SPHINCS+-SHAKE-256s-simple",
+    b"SPHINCS+-SHAKE-256f-simple",
+)
 
 
 def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
@@ -267,15 +294,57 @@ def sniff_elf(elf: bytes) -> frozenset[CryptoAlgo]:
     return _classify(_marks(elf, spans))
 
 
+def _provider_images(target: str) -> list[bytes]:
+    """Images of the shared libraries the target dynamically links.
+
+    A target that calls into a dlopen'd/DT_NEEDED provider (liboqs,
+    OpenSSL) usually carries none of the algorithm's names itself; the
+    provider image does. Reading the mapped images of the DT_NEEDED set
+    covers it (PR #571 review). Best-effort: unreadable entries are
+    skipped, so detection degrades to the executable alone, as before.
+    """
+    import glob
+
+    from fuzzer_tool.core.elf import needed_libs
+
+    try:
+        with open(target, "rb") as f:
+            elf = f.read()
+    except OSError:
+        return []
+    needed = needed_libs(elf) or ()
+    # Candidate roots, newest-wins by name: ld.so cache paths, common dirs.
+    roots = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
+    out: list[bytes] = []
+    for soname in needed:
+        hits: list[str] = []
+        for root in roots:
+            hits += glob.glob(f"{root}/{soname.decode(errors='replace')}*")
+        for hit in sorted(hits)[-1:]:
+            try:
+                with open(hit, "rb") as f:
+                    out.append(f.read())
+            except OSError:
+                continue
+    return out
+
+
 def sniff_target(target: str) -> frozenset[CryptoAlgo]:
-    """``sniff_elf`` on a binary on disk; empty if unreadable."""
+    """``sniff_elf`` on the target plus its mapped provider images.
+
+    The executable alone misses algorithms whose tables live in a shared
+    provider it links (PR #571 review); empty if unreadable.
+    """
     try:
         with open(target, "rb") as f:
             elf = f.read()
     except OSError as exc:
         log.debug("crypto sniff: cannot read %s: %s", target, exc)
         return frozenset()
-    return sniff_elf(elf)
+    algos = sniff_elf(elf)
+    for image in _provider_images(target):
+        algos = algos | sniff_elf(image)
+    return algos
 
 
 def resolve_hlx(choice: str | None, algos: Iterable[CryptoAlgo]) -> str | None:

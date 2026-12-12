@@ -112,7 +112,9 @@ def test_no_rule_name_collides_across_shipped_grammars():
     seen: dict[str, str] = {}
     for p in sorted(glob.glob(str(DICT / "*.gram"))):
         for rule in load_grammar(p).rules:
-            assert rule not in seen, f"{rule} defined in both {seen[rule]} and {os.path.basename(p)}"
+            assert rule not in seen, (
+                f"{rule} defined in both {seen[rule]} and {os.path.basename(p)}"
+            )
             seen[rule] = os.path.basename(p)
 
 
@@ -153,7 +155,13 @@ def test_wav_sizes_consistent():
         chunks = dict(_riff_chunks(d[12:], big=False))
         fmt, data = chunks[b"fmt "], chunks[b"data"]
         assert len(fmt) in (16, 18, 40)
-        ch, rate, byterate, align, bits = le(fmt[2:4]), le(fmt[4:8]), le(fmt[8:12]), le(fmt[12:14]), le(fmt[14:16])
+        ch, rate, byterate, align, bits = (
+            le(fmt[2:4]),
+            le(fmt[4:8]),
+            le(fmt[8:12]),
+            le(fmt[12:14]),
+            le(fmt[14:16]),
+        )
         assert align == ch * bits // 8 and byterate == rate * align
         assert len(data) % align == 0
 
@@ -279,7 +287,19 @@ def test_ffmpeg_decodes_generated_files_cleanly(fmt):
             p = os.path.join(tmp, f"{k}.{fmt}")
             Path(p).write_bytes(data)
             r = subprocess.run(
-                ["ffmpeg", "-v", "error", "-xerror", "-err_detect", "crccheck+compliant", "-i", p, "-f", "null", "-"],
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-xerror",
+                    "-err_detect",
+                    "crccheck+compliant",
+                    "-i",
+                    p,
+                    "-f",
+                    "null",
+                    "-",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=60,

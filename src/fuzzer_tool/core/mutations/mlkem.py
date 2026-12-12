@@ -38,6 +38,9 @@ _COEFF_MAX = 0xFFF
 _EDGES = (0, Q - 1, Q, _COEFF_MAX)
 _SEED = 32  # rho, H(ek), z
 _KS = (4, 3, 2)  # largest first
+# FIPS 203 ByteEncode_12: two 12-bit coefficients per 3 bytes -> 384 bytes
+# per polynomial (256 * 12 / 8). Named per AGENTS.md Hard Rule 28.
+_POLY_BYTES = 384
 _PROBE_TRIPLES = 8  # Python prefilter: random data fails ~97% of the time
 # rho is 32 random bytes (~30 distinct); constant fills (0x01 runs are
 # canonical) have 1.
@@ -45,7 +48,7 @@ _MIN_SEED_DISTINCT = 16
 
 
 def _poly_bytes(k: int) -> int:
-    return 384 * k
+    return _POLY_BYTES * k
 
 
 def _ek_len(k: int) -> int:
@@ -87,7 +90,12 @@ def _canonical(data: bytes, off: int, n: int) -> bool:
 def _is_ek(data: bytes, off: int, k: int) -> bool:
     poly = _poly_bytes(k)
     seed = data[off + poly : off + poly + _SEED]
-    if len(set(seed)) < _MIN_SEED_DISTINCT or not any(data[off : off + poly]):
+    # rho still gates (all-zero rho is a constant fill, not a canonical ek),
+    # but the coefficients no longer must be nonzero: a canonical ek whose
+    # polynomials are all zero coefficients is valid and used to miss the
+    # format mutator entirely (PR #570 review). The z bound check in
+    # sniff_mldsa_sig covers the zero-fill case, not this gate.
+    if len(set(seed)) < _MIN_SEED_DISTINCT:
         return False
     return _canonical(data, off, poly)
 

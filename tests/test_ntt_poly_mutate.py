@@ -9,7 +9,6 @@ from fuzzer_tool.core.mutations.ntt_poly import (
     ntt_poly_mutate,
     sniff_ntt_modulus,
 )
-from fuzzer_tool.core.ntt import DEFAULT_MOD
 from fuzzer_tool.core.operator_registry import REGISTRY
 from fuzzer_tool.core.rand_pool import RandPool
 from tests.support.scripted_rng import ScriptedRng
@@ -37,10 +36,15 @@ class TestMutate:
         assert sniff_ntt_modulus(out) is True
 
     def test_empty_input_returns_modulus(self):
+        """PR #570 review: the injected modulus comes from the drawn field
+        (fields_for), not always the default: a detected scheme's empty
+        seeds get that scheme's modulus."""
+        from fuzzer_tool.core.mutations.ntt_poly import _LITERALS
+
         rng = RandPool(seed=2)
         out = ntt_poly_mutate(b"", rng)
         assert sniff_ntt_modulus(out) is True
-        assert DEFAULT_MOD.to_bytes(4, "big") in out or DEFAULT_MOD.to_bytes(4, "little") in out
+        assert any(lit in out for field in _LITERALS for lit in field[:2]), out
 
     def test_transform_preserves_length_when_modulus_present(self):
         rng = RandPool(seed=3)

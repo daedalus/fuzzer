@@ -203,7 +203,7 @@ def _pad_sites(data: bytes) -> list[_Pad]:
     """Type-1 blocks anywhere; a type-2 block only at offset 0."""
     sites = [_Pad(m.start(), m.end() - 1) for m in _SIGN_BLOCK.finditer(data)]
     if data[:2] == bytes((0, _BT_CRYPT)):
-        sep = data.find(0, 2)
+        sep = data.find(b"\x00", 2)
         if sep - 2 >= _PS_MIN:
             sites.append(_Pad(0, sep))
     return sites
@@ -227,9 +227,12 @@ def _digest_info(data: bytes, i: int) -> _Di | None:
     if i >= n or data[i] != _SEQ or (outer := _tlv_at(data, i, n)) is None:
         return None
     j, end = outer
-    if data[j] != _SEQ or (alg := _tlv_at(data, j, end)) is None:
+    # Empty nested SEQUENCE/TLV values are rejected first: indexing data[j]
+    # with j == end crashed (IndexError) on malformed seeds like a DigestInfo
+    # ending in 30 02 30 00 at the input tail (PR #569 review).
+    if j >= end or data[j] != _SEQ or (alg := _tlv_at(data, j, end)) is None:
         return None
-    if data[alg[0]] != _OID or (oid := _tlv_at(data, alg[0], alg[1])) is None:
+    if alg[0] >= alg[1] or data[alg[0]] != _OID or (oid := _tlv_at(data, alg[0], alg[1])) is None:
         return None
     rest = data[oid[1] : alg[1]]
     if rest not in (b"", _NULL_TLV):

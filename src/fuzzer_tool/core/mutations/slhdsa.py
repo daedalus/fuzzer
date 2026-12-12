@@ -151,10 +151,24 @@ def _fors_swap(buf: bytearray, s: _Site, rng: RandPool) -> bytearray | None:
     return buf
 
 
-def _len_edge(buf: bytearray, s: _Site, rng: RandPool) -> bytearray | None:
+def _len_edge(buf: bytearray, s: _Site, rng: RandPool, max_len: int) -> bytearray | None:
+    """Length edge; growth candidates beyond *max_len* are dropped.
+
+    Under the default 4 KiB cap (below the 7,856-byte smallest signature)
+    every growth candidate was rejected afterwards, so the mode always
+    declined and users saw no SLH-DSA mutations at all (PR #571 review).
+    Shrinking candidates always fit and keep their share.
+    """
     size, n = s.p.sig_bytes, s.p.n
     others = [q.sig_bytes for q in PARAM_SETS if q.n == n and q != s.p]
-    new = cast(int, rng.choice([size - n, size - 1, size + 1, size + n, *others]))
+    cands = [
+        x
+        for x in (size - n, size - 1, size + 1, size + n, *others)
+        if len(buf) + (x - size) <= max_len
+    ]
+    if not cands:
+        return None
+    new = cast(int, rng.choice(cands))
     end = s.off + size
     if new <= size:
         return buf[: s.off + new] + buf[end:]
@@ -179,5 +193,8 @@ def slhdsa_sig_mutate(data: bytes, rng: RandPool, max_len: int) -> bytes | None:
         return None
 
     mode = cast(_Mode, rng.choice(_MODES))
-    out = mode(bytearray(data), site, rng)
+    if mode is _len_edge:
+        out = _len_edge(bytearray(data), site, rng, max_len)
+    else:
+        out = mode(bytearray(data), site, rng)
     return bytes(out) if out is not None and len(out) <= max_len else None

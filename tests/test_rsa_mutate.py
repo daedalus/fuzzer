@@ -277,7 +277,9 @@ def test_adversarial_digest_info_growth_beyond_ps_declines():
     di = _di(null=False)
     em = b"\x00\x01" + b"\xff" * 8 + b"\x00" + di
     shrunk = _pad(em, PS_RESIZE, [1])  # PS := 1
-    assert _pad(shrunk, NULL_TOGGLE) is None or not sniff_pkcs1_pad(shrunk)
+    # Direct: the DigestInfo mode must decline, not lean on a sniff fallback
+    # (the `or not sniff` arm passed vacuously, PR #569 review).
+    assert _pad(shrunk, NULL_TOGGLE) is None
 
 
 def test_real_rng_never_raises():

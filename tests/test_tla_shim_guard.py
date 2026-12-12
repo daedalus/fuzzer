@@ -48,9 +48,19 @@ def test_shim_guard_model_holds(tmp_path):
     ("name", "old", "new", "invariant"),
     [
         # __afl_crash_handler jumps without checking a frame exists: a dead-frame jump.
-        ("no_frame_check", "if self._jmp and self._on_owner():", "if self._on_owner():", "NoUncaught"),
+        (
+            "no_frame_check",
+            "if self._jmp and self._on_owner():",
+            "if self._on_owner():",
+            "NoUncaught",
+        ),
         # The frame pointer is not cleared on the landing path: the next fault resumes a dead frame.
-        ("jmp_kept", "        self._jmp = False\n        self._timed = False\n        self._in_entry", "        self._timed = False\n        self._in_entry", "NoDeadFrame"),
+        (
+            "jmp_kept",
+            "        self._jmp = False\n        self._timed = False\n        self._in_entry",
+            "        self._timed = False\n        self._in_entry",
+            "NoDeadFrame",
+        ),
         # A hand-back that is not recorded leaves the frame silently unguarded.
         ("no_hand_back", "        self._handed_back = True\n", "", "HandlersLiveInFrame"),
     ],
@@ -79,10 +89,25 @@ def test_shim_model_matches_c():
 @pytest.mark.parametrize(
     ("name", "old", "new", "needle"),
     [
-        ("timed_not_cleared", "__afl_guard_timed = 0;\n        siglongjmp(*jb, sig);", "siglongjmp(*jb, sig);", "not cleared"),
-        ("no_owner_check", "if (jb && __afl_guard_mine()) {", "if (jb) {", "guarded by __afl_guard_mine"),
+        (
+            "timed_not_cleared",
+            "__afl_guard_timed = 0;\n        siglongjmp(*jb, sig);",
+            "siglongjmp(*jb, sig);",
+            "not cleared",
+        ),
+        (
+            "no_owner_check",
+            "if (jb && __afl_guard_mine()) {",
+            "if (jb) {",
+            "guarded by __afl_guard_mine",
+        ),
         ("no_early_return", "if (!__afl_guard_mine()) return;", "if (0) return;", "owner check"),
-        ("extra_frame_write", "    __afl_guard_jmp = prev;\n    __afl_guard_timed = prev_timed;\n    /* A crash or exit", "    __afl_guard_jmp = prev;\n    __afl_guard_jmp = prev;\n    __afl_guard_timed = prev_timed;\n    /* A crash or exit", "model assumes 3"),
+        (
+            "extra_frame_write",
+            "    __afl_guard_jmp = prev;\n    __afl_guard_timed = prev_timed;\n    /* A crash or exit",
+            "    __afl_guard_jmp = prev;\n    __afl_guard_jmp = prev;\n    __afl_guard_timed = prev_timed;\n    /* A crash or exit",
+            "model assumes 3",
+        ),
     ],
 )
 def test_c_drift_is_caught(name, old, new, needle):

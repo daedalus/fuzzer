@@ -35,9 +35,7 @@ class _Elo:
 
 def _with_genetic():
     f = make_minimal_fuzzer(seed=3)
-    f._use_op_genetic, f._op_genetic = True, OpGeneticScheduler(
-        rng=RandPool(3), pop_size=8
-    )
+    f._use_op_genetic, f._op_genetic = True, OpGeneticScheduler(rng=RandPool(3), pop_size=8)
     # A second ballot entry so Elo actually votes.
     f._use_ducb, f._ducb = True, object()
     f._use_elo, f._elo = True, _Elo()

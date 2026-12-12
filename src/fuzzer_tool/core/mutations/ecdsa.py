@@ -110,8 +110,14 @@ def _sig_sites(data: bytes) -> list[_Sig]:
     return sites
 
 
-def _point_sites(data: bytes) -> list[_Pt]:
-    """Uncompressed points on secp256k1 or P-256 among the first 0x04 positions."""
+def _point_sites(data: bytes, curves: tuple[Curve, ...] = CURVES) -> list[_Pt]:
+    """Uncompressed points on *curves* among the first 0x04 positions.
+
+    ``curves_for(algos)`` narrows to the target's detected curves so a
+    secp256k1-only target does not spend its edits on P-256 points (and
+    vice versa): points for unused curves used to be edited anyway (PR #569
+    review). Probes stay capped as before.
+    """
     sites: list[_Pt] = []
     last = len(data) - _PT_LEN
     seen: set[bytes] = set()
@@ -123,7 +129,7 @@ def _point_sites(data: bytes) -> list[_Pt]:
             seen.add(window)
             x = int.from_bytes(window[:_FIELD], "big")
             y = int.from_bytes(window[_FIELD:], "big")
-            sites.extend(_Pt(i, c, x, y) for c in CURVES if on_curve(c, x, y))
+            sites.extend(_Pt(i, c, x, y) for c in curves if on_curve(c, x, y))
         i = data.find(_UNCOMPRESSED, i + 1)
     return sites
 
@@ -258,9 +264,11 @@ _POINT_MODES: tuple[_PointMode, ...] = (
 )
 
 
-def ec_point_mutate(data: bytes, rng: RandPool, max_len: int) -> bytes | None:
+def ec_point_mutate(
+    data: bytes, rng: RandPool, max_len: int, curves: tuple[Curve, ...] = CURVES
+) -> bytes | None:
     """Re-encode one uncompressed point as an edge form (see module table)."""
-    sites = _point_sites(data)
+    sites = _point_sites(data, curves)
     if not sites:
         return None
 

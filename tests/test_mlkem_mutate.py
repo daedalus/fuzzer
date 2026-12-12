@@ -71,10 +71,17 @@ def test_falsify_sniffer():
 
 
 def test_adversarial_zero_seed_or_zero_coeffs_rejected():
-    """Zero fill is canonical (all coefficients 0): not a key without entropy."""
+    """Zero rho (all 32 bytes equal) is a constant fill, not a key.
+    Zero *coefficients* with a real rho are valid (PR #570 review): a
+    canonical ek may carry all-zero polynomials."""
     assert not sniff_mlkem_key(_ek(2)[:-32] + bytes(32))
-    assert not sniff_mlkem_key(bytes(768) + _ek(2)[-32:])
-    assert not sniff_mlkem_key(b"\x01" * 4096)  # coefficients 257: canonical fill
+    assert not sniff_mlkem_key(b"\x01" * 4096)  # rho constant: rejected
+
+
+def test_regression_zero_coefficient_ek_is_valid():
+    """PR #570 review: a canonical ek with all-zero coefficients (rho real)
+    must sniff; it used to miss the format mutator entirely."""
+    assert sniff_mlkem_key(bytes(768) + _ek(2)[-32:]) is True
 
 
 # ── coeff_edge ────────────────────────────────────────────────────────
