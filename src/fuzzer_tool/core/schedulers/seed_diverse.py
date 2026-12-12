@@ -22,7 +22,7 @@ from typing import cast
 import numpy as np
 
 from fuzzer_tool.core.byte_sketch import PERMS, SketchIndex
-from fuzzer_tool.core.rand_pool import RandPool
+from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
 BANDS = 16
 ROWS = PERMS // BANDS
@@ -41,7 +41,7 @@ class SeedDiverseScheduler:
     supports_priors = False
 
     def __init__(self, rng: RandPool | None = None) -> None:
-        self._rng = rng or RandPool()
+        self._rng = rng or get_default_rand_pool()
         self._index = SketchIndex()
         self._sigs: np.ndarray | None = None  # signatures the arrays below align to
         self._bands: np.ndarray = np.empty((0, BANDS), dtype=np.uint64)

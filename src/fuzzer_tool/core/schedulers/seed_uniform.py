@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from fuzzer_tool.core.rand_pool import RandPool
+from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
 
 class SeedUniformScheduler:
@@ -25,7 +25,7 @@ class SeedUniformScheduler:
     supports_priors = False
 
     def __init__(self, rng: RandPool | None = None) -> None:
-        self._rng = rng or RandPool()
+        self._rng = rng or get_default_rand_pool()
         self._seed_counts: dict[str, list[float]] = {}
         self._seed_order: list[str] = []
 
