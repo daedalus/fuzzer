@@ -207,8 +207,10 @@ def test_inject_keeping_cursor_serves_old_stream(monkeypatch):
 
 def test_regression_randbytes_rewind_replays_batch(monkeypatch):
     """The fixed randbytes bug: rewinding to 0 after a spent pool replayed it."""
+    # The rewind statement lives in _randbytes_locked since the shared-pool
+    # lock refactor (PR #567 review); the mutant is the same statement.
     fix = _replace("self._idx = _POOL_ENTRIES", "self._idx = 0")
-    got = _violations_with(monkeypatch, "randbytes", fix)
+    got = _violations_with(monkeypatch, "_randbytes_locked", fix)
     assert "NoReuse" in got
 
 

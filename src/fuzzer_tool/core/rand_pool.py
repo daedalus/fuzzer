@@ -40,10 +40,14 @@ Modulo bias is acceptable for the hot-path ``randrange`` / ``randint`` up
 to ``_MODULO_SAFE_MAX`` (2**20; relative bias 1/(2**32 // n), at most 2.4e-4)
 -- we are generating test inputs, not cryptographic keys.  Wider ranges
 rejection-sample.  When exact uniformity matters (weighted-choice tables,
-distribution tests) use :meth:`RandPool.random_between` instead.  The pool
-is not thread-safe: set ``FUZZER_RAND_THREAD_CHECK=1`` (or run ``python
--X dev``) to make a draw from a second thread raise instead of silently
-duplicating or skipping words.
+distribution tests) use :meth:`RandPool.random_between` instead. The pool
+is not thread-safe by contract: set ``FUZZER_RAND_THREAD_CHECK=1`` (or run
+``python -X dev``) to make a draw from a second thread raise instead of
+silently duplicating or skipping words. One exception: the shared default
+pool is created ``thread_safe=True``, so its draw/refill state is guarded
+and fallback consumers on different threads serialize; campaign pools
+(the ones production threads construct) remain lock-free per the contract
+above.
 
 Determinism
 -----------
@@ -250,6 +254,7 @@ class RandPool:
         "_min_entropy",
         "_min_hinf",
         "_owner_tid",
+        "_shared_lock",
     )
 
     def __init__(
@@ -257,6 +262,7 @@ class RandPool:
         seed=None,
         min_entropy: float | None = None,
         min_hinf: float | None = None,
+        thread_safe: bool = False,
     ) -> None:
         self._rng = np.random.default_rng(_seed_source(seed))
         self._aux_rng = _derive_aux_rng(self._rng)
@@ -281,6 +287,13 @@ class RandPool:
         # Thread that first refilled (set lazily: a pool may be built in one
         # thread and handed to another before its first draw).
         self._owner_tid: int | None = None
+        # Serializes draw/refill state for the shared default pool only
+        # (thread_safe=True there): two fallback consumers on different
+        # threads would otherwise race _idx (duplicate/skipped words) and
+        # refills, and the owner check cannot fire reliably. Campaign pools
+        # stay lock-free per the single-threaded contract; the attribute is
+        # None for them and every guard is a single None check.
+        self._shared_lock: threading.Lock | None = threading.Lock() if thread_safe else None
 
     def _generate_pool(self) -> None:
         """Fill ``_pool`` and ``_m256`` from the current generator."""
@@ -356,6 +369,14 @@ class RandPool:
         return _shannon_entropy(self._m256.tobytes())
 
     def _draw(self) -> int:
+        lock = self._shared_lock
+        if lock is not None:
+            with lock:
+                return self._draw_locked()
+        return self._draw_locked()
+
+    def _draw_locked(self) -> int:
+        """_draw body; caller holds the shared lock when one exists."""
         if self._idx >= _POOL_ENTRIES:
             self._refill()
         val = self._pool_l[self._idx]
@@ -501,6 +522,14 @@ class RandPool:
         The returned array is a copy: callers may hold it across later draws
         (and refills), which overwrite ``self._pool`` in place.
         """
+        lock = self._shared_lock
+        if lock is not None:
+            with lock:
+                return self._take_locked(count)
+        return self._take_locked(count)
+
+    def _take_locked(self, count: int) -> np.ndarray:
+        """_take body; caller holds the shared lock when one exists."""
         if count <= _POOL_ENTRIES:
             if self._idx + count > _POOL_ENTRIES:
                 self._refill()
@@ -536,6 +565,16 @@ class RandPool:
         keep a seeded run's stream unchanged.
         """
         out: list[int] = []
+        lock = self._shared_lock
+        if lock is not None:
+            with lock:
+                self._sequential_locked(out, count)
+        else:
+            self._sequential_locked(out, count)
+        return [v / 4294967296.0 for v in out]
+
+    def _sequential_locked(self, out: list[int], count: int) -> None:
+        """random_sequential body; caller holds the shared lock when one exists."""
         while count > 0:
             if self._idx >= _POOL_ENTRIES:
                 self._refill()
@@ -543,7 +582,6 @@ class RandPool:
             out.extend(self._pool_l[self._idx : self._idx + take])
             self._idx += take
             count -= take
-        return [v / 4294967296.0 for v in out]
 
     def random_list(self, count: int) -> list[float]:
         """Return *count* random floats in [0.0, 1.0).  Vectorized.
@@ -573,19 +611,27 @@ class RandPool:
         # Fast path: pre-computed % 256 array, only while the request fits
         # in the current pool -- the spanning path has no matching _m256 run.
         if width == 256 and count <= _POOL_ENTRIES:
-            if self._idx + count > _POOL_ENTRIES:
-                self._refill()
-            result = self._m256[self._idx : self._idx + count]
-            self._idx += count
-            if a == 0:
-                return result.tolist()
-            return (result.astype(np.int64) + a).tolist()
+            lock = self._shared_lock
+            if lock is not None:
+                with lock:
+                    return self._randint_list_256(a, count)
+            return self._randint_list_256(a, count)
         result = self._take(count) % width
         if a == 0:
             # Already the answer: skip the cast and add (~2.1 -> 1.1 us at 64).
             return result.tolist()
         # int64 before the offset: the pool is uint32, and numpy rejects a
         # negative Python int against an unsigned array outright.
+        return (result.astype(np.int64) + a).tolist()
+
+    def _randint_list_256(self, a: int, count: int) -> list[int]:
+        """randint_list width-256 path; caller holds the shared lock when one exists."""
+        if self._idx + count > _POOL_ENTRIES:
+            self._refill()
+        result = self._m256[self._idx : self._idx + count]
+        self._idx += count
+        if a == 0:
+            return result.tolist()
         return (result.astype(np.int64) + a).tolist()
 
     def randrange(self, n: int) -> int:
@@ -621,15 +667,23 @@ class RandPool:
         if width <= 0:
             raise ValueError(f"empty range for randint({a}, {b})")
         if width <= _MODULO_SAFE_MAX:
-            if self._idx >= _POOL_ENTRIES:
-                self._refill()
-            pos = self._idx
-            self._idx += 1
-            # Fast path: pre-computed % 256 — avoids modulo at draw time
-            if width == 256:
-                return a + self._m256_l[pos]
-            return a + (self._pool_l[pos] % width)
+            lock = self._shared_lock
+            if lock is not None:
+                with lock:
+                    return self._randint_fast(a, width)
+            return self._randint_fast(a, width)
         return a + self._randbelow(width)
+
+    def _randint_fast(self, a: int, width: int) -> int:
+        """randint fast path; caller holds the shared lock when one exists."""
+        if self._idx >= _POOL_ENTRIES:
+            self._refill()
+        pos = self._idx
+        self._idx += 1
+        # Fast path: pre-computed % 256 — avoids modulo at draw time
+        if width == 256:
+            return a + self._m256_l[pos]
+        return a + (self._pool_l[pos] % width)
 
     def _randbelow(self, n: int) -> int:
         """Return a uniform integer in ``[0, n)`` with no modulo bias.
@@ -690,6 +744,14 @@ class RandPool:
         """
         if n <= 0:
             return b""
+        lock = self._shared_lock
+        if lock is not None:
+            with lock:
+                return self._randbytes_locked(n)
+        return self._randbytes_locked(n)
+
+    def _randbytes_locked(self, n: int) -> bytes:
+        """randbytes body; caller holds the shared lock when one exists."""
         remaining = _POOL_ENTRIES - self._idx
         if n <= remaining:
             # Fast path: all bytes available in current pool
@@ -722,13 +784,21 @@ class RandPool:
         if n == 0:
             raise IndexError("cannot choose from empty sequence")
         if n <= 256:
-            if self._idx >= _POOL_ENTRIES:
-                self._refill()
-            val = self._pool_l[self._idx]
-            self._idx += 1
-            return seq[val % n]
+            lock = self._shared_lock
+            if lock is not None:
+                with lock:
+                    return self._choice_fast(seq, n)
+            return self._choice_fast(seq, n)
         # Modulo bias ≤ n / 2**32: negligible for any in-memory sequence.
         return seq[self.randrange(n)]
+
+    def _choice_fast(self, seq: list | tuple | bytes, n: int) -> object:
+        """choice fast path; caller holds the shared lock when one exists."""
+        if self._idx >= _POOL_ENTRIES:
+            self._refill()
+        val = self._pool_l[self._idx]
+        self._idx += 1
+        return seq[val % n]
 
     def choice_list(self, seq: list | tuple | bytes, count: int) -> list:
         """Return *count* elements randomly chosen from *seq* (with replacement).
@@ -809,14 +879,23 @@ class RandPool:
         """
         n = len(seq)
         if n < 8:
-            for i in range(n - 1, 0, -1):
-                if self._idx >= _POOL_ENTRIES:
-                    self._refill()
-                j = self._pool_l[self._idx] % (i + 1)
-                self._idx += 1
-                seq[i], seq[j] = seq[j], seq[i]
+            lock = self._shared_lock
+            if lock is not None:
+                with lock:
+                    self._shuffle_small(seq, n)
+            else:
+                self._shuffle_small(seq, n)
         else:
             self._rng.shuffle(seq)
+
+    def _shuffle_small(self, seq: list, n: int) -> None:
+        """Small-list Fisher-Yates; caller holds the shared lock when one exists."""
+        for i in range(n - 1, 0, -1):
+            if self._idx >= _POOL_ENTRIES:
+                self._refill()
+            j = self._pool_l[self._idx] % (i + 1)
+            self._idx += 1
+            seq[i], seq[j] = seq[j], seq[i]
 
     def _floyd_indices(self, n: int, k: int) -> list[int]:
         """Floyd's sampling: exactly *k* unique indices in ``[0, n)``.
@@ -1143,10 +1222,32 @@ class RandPool:
 # anything that wasn't handed a pool explicitly.
 _default_instance: RandPool | None = None
 
+# Serializes singleton creation only. The check-then-create race let two
+# threads both see _default_instance as None and build separate pools from
+# the same fallback seed, reproducing the mirrored streams the singleton
+# exists to prevent. The read path (_default_instance is None) stays
+# lock-free: once published, the instance is never replaced except by
+# reset/reseed (test-only / campaign-start paths).
+_default_init_lock = threading.Lock()
+
 
 def is_default_rand_pool_initialized() -> bool:
     """Return whether the process-wide shared ``RandPool`` exists."""
     return _default_instance is not None
+
+
+def _create_default(seed) -> RandPool:
+    """Build the shared pool once; every racing caller gets the same instance.
+
+    thread_safe=True: the shared pool serves fallback consumers on any
+    thread, so its draw/refill state is guarded (a campaign pool keeps the
+    lock-free single-threaded contract; see RandPool.__init__).
+    """
+    global _default_instance  # noqa: PLW0603
+    with _default_init_lock:
+        if _default_instance is None:
+            _default_instance = RandPool(seed=_default_source(seed), thread_safe=True)
+        return _default_instance
 
 
 def get_default_rand_pool(seed=None) -> RandPool:
@@ -1159,10 +1260,8 @@ def get_default_rand_pool(seed=None) -> RandPool:
     To choose the initial seed explicitly, call
     :func:`configure_default_rand_pool_seed` before first use.
     """
-    global _default_instance
     if _default_instance is None:
-        _default_instance = RandPool(seed=_default_source(seed))
-        return _default_instance
+        return _create_default(seed)
     if seed is not None:
         warnings.warn(
             "get_default_rand_pool(seed=...) ignored because the default RandPool "
@@ -1180,12 +1279,13 @@ def configure_default_rand_pool_seed(seed) -> None:
     :func:`get_default_rand_pool`, e.g. at the very top of campaign
     startup, right where ``Fuzzer.__init__`` seeds its own pool.
     """
-    global _default_instance
-    if _default_instance is not None:
-        raise RuntimeError(
-            "default RandPool singleton already created; cannot reconfigure its seed"
-        )
-    _default_instance = RandPool(seed=_default_source(seed))
+    global _default_instance  # noqa: PLW0603
+    with _default_init_lock:
+        if _default_instance is not None:
+            raise RuntimeError(
+                "default RandPool singleton already created; cannot reconfigure its seed"
+            )
+        _default_instance = RandPool(seed=_default_source(seed), thread_safe=True)
 
 
 def reset_default_rand_pool(seed=None) -> None:
@@ -1196,8 +1296,9 @@ def reset_default_rand_pool(seed=None) -> None:
     keep drawing from it; only future ``get_default_rand_pool()`` callers
     see the replacement.
     """
-    global _default_instance
-    _default_instance = RandPool(seed=_default_source(seed))
+    global _default_instance  # noqa: PLW0603
+    with _default_init_lock:
+        _default_instance = RandPool(seed=_default_source(seed), thread_safe=True)
 
 
 def reseed_default_rand_pool(seed=None) -> None:
