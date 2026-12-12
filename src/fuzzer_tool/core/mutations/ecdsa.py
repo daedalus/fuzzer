@@ -25,12 +25,14 @@ Mutators return None to decline: no site, or the output exceeds max_len.
 """
 
 import re
+from collections.abc import Callable, Collection
 from functools import cache
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from fuzzer_tool.core.crypto_consts import CryptoAlgo
 from fuzzer_tool.core.ec import CURVES, P256, SECP256K1, Curve, on_curve, point_mul
 from fuzzer_tool.core.mutations.der import encode_tlv
+from fuzzer_tool.core.rand_pool import RandPool
 
 _SEQ, _INT = 0x30, 0x02
 _INT_MAX = 33  # 256-bit value plus a sign byte
@@ -67,7 +69,7 @@ class _Pt(NamedTuple):
     y: int
 
 
-def curves_for(algos) -> tuple[Curve, ...]:
+def curves_for(algos: Collection[CryptoAlgo]) -> tuple[Curve, ...]:
     """Curves the target carries; both when none was detected."""
     found = tuple(c for a, c in _ALGO_CURVES.items() if a in algos)
     return found or CURVES
@@ -91,20 +93,27 @@ def _int_tlv(data: bytes, i: int, end: int) -> bytes | None:
 
 def _sig_sites(data: bytes) -> list[_Sig]:
     """Every DER ECDSA-Sig-Value: outer length matches both INTEGERs exactly."""
-    sites, n = [], len(data)
+    sites: list[_Sig] = []
+    n = len(data)
     for m in _SIG_HEAD.finditer(data):
         i = m.start()
         end = i + 2 + data[i + 1]
-        r = _int_tlv(data, i + 2, end) if end <= n else None
-        s = _int_tlv(data, i + 2 + len(r), end) if r else None
-        if s and i + 2 + len(r) + len(s) == end:
-            sites.append(_Sig(i, end, r, s))
+        if end > n:
+            continue
+        r = _int_tlv(data, i + 2, end)
+        if r is None:
+            continue
+        s = _int_tlv(data, i + 2 + len(r), end)
+        if s is None or i + 2 + len(r) + len(s) != end:
+            continue
+        sites.append(_Sig(i, end, r, s))
     return sites
 
 
 def _point_sites(data: bytes) -> list[_Pt]:
     """Uncompressed points on secp256k1 or P-256 among the first 0x04 positions."""
-    sites, last = [], len(data) - _PT_LEN
+    sites: list[_Pt] = []
+    last = len(data) - _PT_LEN
     seen: set[bytes] = set()
     i, visited = data.find(_UNCOMPRESSED), 0
     while i != -1 and i <= last and len(seen) < _MAX_PT_PROBES and visited < _MAX_PT_SCAN:
@@ -159,7 +168,9 @@ def _sig_values(c: Curve, v: int) -> tuple[int, ...]:
     return tuple(x for x in dict.fromkeys(raw) if x != v and x < _U256)
 
 
-def ecdsa_sig_mutate(data: bytes, rng, curves: tuple[Curve, ...], max_len: int) -> bytes | None:
+def ecdsa_sig_mutate(
+    data: bytes, rng: RandPool, curves: tuple[Curve, ...], max_len: int
+) -> bytes | None:
     """Set r or s of one DER signature to a curve-order / field edge.
 
     The other INTEGER keeps its original bytes (BER padding included).
@@ -168,12 +179,12 @@ def ecdsa_sig_mutate(data: bytes, rng, curves: tuple[Curve, ...], max_len: int) 
     if not sites:
         return None
 
-    site = rng.choice(sites)
-    curve = rng.choice(curves)
+    site = cast(_Sig, rng.choice(sites))
+    curve = cast(Curve, rng.choice(curves))
     field = rng.randint(0, 1)  # 0: r, 1: s
     tlv = (site.r_tlv, site.s_tlv)[field]
     cur = int.from_bytes(tlv[2:], "big")
-    new = _der_int(rng.choice(_sig_values(curve, cur)))
+    new = _der_int(cast(int, rng.choice(_sig_values(curve, cur))))
 
     body = new + site.s_tlv if field == 0 else site.r_tlv + new
     out = data[: site.start] + encode_tlv(bytes((_SEQ,)), body) + data[site.end :]
@@ -190,49 +201,51 @@ def _enc(x: int, y: int) -> bytes:
 @cache
 def _known(c: Curve) -> tuple[tuple[int, int], ...]:
     """G, -G, 2G: valid points a key check may special-case."""
-    return c.g, (c.gx, c.p - c.gy), point_mul(c, 2, c.g)
+    two_g = cast(tuple[int, int], point_mul(c, 2, c.g))  # finite: n > 2
+    return c.g, (c.gx, c.p - c.gy), two_g
 
 
-def _negate(pt: _Pt, _rng) -> bytes:
+def _negate(pt: _Pt, _rng: RandPool) -> bytes:
     return _enc(pt.x, pt.curve.p - pt.y)
 
 
-def _off_curve(pt: _Pt, _rng) -> bytes:
+def _off_curve(pt: _Pt, _rng: RandPool) -> bytes:
     return _enc(pt.x, pt.y ^ 1)
 
 
-def _x_overflow(pt: _Pt, rng) -> bytes:
+def _x_overflow(pt: _Pt, rng: RandPool) -> bytes:
     p = pt.curve.p
-    return _enc(rng.choice((p, p + 1, _U256 - 1)), pt.y)
+    return _enc(cast(int, rng.choice((p, p + 1, _U256 - 1))), pt.y)
 
 
-def _compress(pt: _Pt, _rng) -> bytes:
+def _compress(pt: _Pt, _rng: RandPool) -> bytes:
     return bytes((2 + (pt.y & 1),)) + pt.x.to_bytes(_FIELD, "big")
 
 
-def _compress_flip(pt: _Pt, _rng) -> bytes:
+def _compress_flip(pt: _Pt, _rng: RandPool) -> bytes:
     return bytes((3 - (pt.y & 1),)) + pt.x.to_bytes(_FIELD, "big")
 
 
-def _hybrid_flip(pt: _Pt, _rng) -> bytes:
+def _hybrid_flip(pt: _Pt, _rng: RandPool) -> bytes:
     return bytes((7 - (pt.y & 1),)) + _enc(pt.x, pt.y)[1:]
 
 
-def _infinity(_pt: _Pt, _rng) -> bytes:
+def _infinity(_pt: _Pt, _rng: RandPool) -> bytes:
     return b"\x00"
 
 
-def _known_point(pt: _Pt, rng) -> bytes:
+def _known_point(pt: _Pt, rng: RandPool) -> bytes:
     cands = tuple(q for q in _known(pt.curve) if q != (pt.x, pt.y))
-    return _enc(*rng.choice(cands))
+    return _enc(*cast(tuple[int, int], rng.choice(cands)))
 
 
-def _cross_curve(pt: _Pt, _rng) -> bytes:
+def _cross_curve(pt: _Pt, _rng: RandPool) -> bytes:
     other = next(c for c in CURVES if c is not pt.curve)
     return _enc(other.gx, other.gy)
 
 
-_POINT_MODES = (
+_PointMode = Callable[[_Pt, RandPool], bytes]
+_POINT_MODES: tuple[_PointMode, ...] = (
     _negate,
     _off_curve,
     _x_overflow,
@@ -245,13 +258,13 @@ _POINT_MODES = (
 )
 
 
-def ec_point_mutate(data: bytes, rng, max_len: int) -> bytes | None:
+def ec_point_mutate(data: bytes, rng: RandPool, max_len: int) -> bytes | None:
     """Re-encode one uncompressed point as an edge form (see module table)."""
     sites = _point_sites(data)
     if not sites:
         return None
 
-    pt = rng.choice(sites)
-    repl = rng.choice(_POINT_MODES)(pt, rng)
+    pt = cast(_Pt, rng.choice(sites))
+    repl = cast(_PointMode, rng.choice(_POINT_MODES))(pt, rng)
     out = data[: pt.off] + repl + data[pt.off + _PT_LEN :]
     return out if len(out) <= max_len else None

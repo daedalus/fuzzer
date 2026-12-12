@@ -19,7 +19,10 @@ Modes return None to decline when they have nothing to edit or the edit is
 a no-op.
 """
 
-from typing import NamedTuple
+from collections.abc import Callable
+from typing import NamedTuple, cast
+
+from fuzzer_tool.core.rand_pool import RandPool
 
 N = 256  # coefficients per polynomial
 
@@ -141,10 +144,10 @@ def _z_edges(p: MldsaParams) -> tuple[int, ...]:
     return (bound - 1, bound, 1 - bound, -bound, p.gamma1, 1 - p.gamma1)
 
 
-def z_edge(sig: bytes, p: MldsaParams, rng) -> bytes | None:
+def z_edge(sig: bytes, p: MldsaParams, rng: RandPool) -> bytes | None:
     """Set one z coefficient to a norm-bound edge (BitPack, alg. 17)."""
     i = rng.randint(0, p.l * N - 1)
-    z = rng.choice(_z_edges(p))
+    z = cast(int, rng.choice(_z_edges(p)))
     if _z_get(sig, p, i) == z:
         return None
 
@@ -158,7 +161,7 @@ def z_edge(sig: bytes, p: MldsaParams, rng) -> bytes | None:
     return sig[:lo] + word.to_bytes(hi - lo, "little") + sig[hi:]
 
 
-def hint_disorder(sig: bytes, p: MldsaParams, rng) -> bytes | None:
+def hint_disorder(sig: bytes, p: MldsaParams, rng: RandPool) -> bytes | None:
     """Swap or duplicate adjacent indices inside one row.
 
     Example: row (1, 5) -> (5, 1) or (1, 1).
@@ -168,7 +171,7 @@ def hint_disorder(sig: bytes, p: MldsaParams, rng) -> bytes | None:
     if not pairs:
         return None
 
-    j = rng.choice(pairs)
+    j = cast(int, rng.choice(pairs))
     a, b = sig[off + j], sig[off + j + 1]
     pair = bytes((b, a)) if rng.randint(0, 1) == 0 else bytes((a, a))
     if pair == bytes((a, b)):
@@ -176,20 +179,20 @@ def hint_disorder(sig: bytes, p: MldsaParams, rng) -> bytes | None:
     return sig[: off + j] + pair + sig[off + j + 2 :]
 
 
-def hint_pad(sig: bytes, p: MldsaParams, rng) -> bytes | None:
+def hint_pad(sig: bytes, p: MldsaParams, rng: RandPool) -> bytes | None:
     """Write a nonzero byte into the zero padding after the last index."""
     off = len(sig) - p.hint_bytes
     rows = _rows(sig[off:], p)
     used = max((r.stop for r in rows), default=0)
-    slots = range(used, p.omega)
+    slots = tuple(range(used, p.omega))
     if not slots:
         return None
 
-    pos = off + rng.choice(slots)
+    pos = off + cast(int, rng.choice(slots))
     return sig[:pos] + bytes((rng.randint(1, 0xFF),)) + sig[pos + 1 :]
 
 
-def hint_end(sig: bytes, p: MldsaParams, rng) -> bytes | None:
+def hint_end(sig: bytes, p: MldsaParams, rng: RandPool) -> bytes | None:
     """Set one row end to an edge: 0, omega, omega + 1, 0xff, or below the previous end."""
     ends = len(sig) - p.k
     i = rng.randint(0, p.k - 1)
@@ -202,13 +205,14 @@ def hint_end(sig: bytes, p: MldsaParams, rng) -> bytes | None:
     cands = tuple(e for e in dict.fromkeys(edges) if e != cur)
 
     pos = ends + i
-    return sig[:pos] + bytes((rng.choice(cands),)) + sig[pos + 1 :]
+    return sig[:pos] + bytes((cast(int, rng.choice(cands)),)) + sig[pos + 1 :]
 
 
-_MODES = (z_edge, hint_disorder, hint_pad, hint_end)
+_Mode = Callable[[bytes, MldsaParams, RandPool], bytes | None]
+_MODES: tuple[_Mode, ...] = (z_edge, hint_disorder, hint_pad, hint_end)
 
 
-def mldsa_sig_mutate(data: bytes, rng) -> bytes | None:
+def mldsa_sig_mutate(data: bytes, rng: RandPool) -> bytes | None:
     """Edit one decode-checked field of the signature at the tail of *data*.
 
     Length-preserving. Returns None when *data* cannot hold a signature or
@@ -219,7 +223,7 @@ def mldsa_sig_mutate(data: bytes, rng) -> bytes | None:
         return None
 
     head = len(data) - p.sig_bytes
-    out = rng.choice(_MODES)(data[head:], p, rng)
+    out = cast(_Mode, rng.choice(_MODES))(data[head:], p, rng)
     if out is None:
         return None
     return data[:head] + out
