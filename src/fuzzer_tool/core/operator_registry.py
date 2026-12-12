@@ -59,6 +59,7 @@ from fuzzer_tool.core.mutations.rpl import sniff_rpl as _sniff_rpl
 from fuzzer_tool.core.mutations.rsa import sniff_pkcs1_pad as _sniff_pkcs1_pad
 from fuzzer_tool.core.mutations.rsa import sniff_rsa_key as _sniff_rsa_key
 from fuzzer_tool.core.mutations.seq_mutate import split_msgs as _split_msgs
+from fuzzer_tool.core.mutations.slhdsa import sniff_slhdsa_sig as _sniff_slhdsa_sig
 from fuzzer_tool.core.mutations.tcpip import sniff_tcpip as _sniff_tcpip
 from fuzzer_tool.core.mutations.tlul import sniff_tlul as _sniff_tlul
 from fuzzer_tool.core.mutations.vobsub_idx import sniff_vobsub_idx as _sniff_vobsub_idx
@@ -313,6 +314,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "ecdsa_field_mutate",
         "mldsa_sig_mutate",
         "mlkem_key_mutate",
+        "slhdsa_sig_mutate",
         "ecdsa_sig_mutate",
         "ec_point_mutate",
         "rsa_key_mutate",
@@ -935,6 +937,8 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "mldsa_sig_mutate": _sniff_mldsa_sig,
     # FIPS 203 key at the input tail: dk by H(ek), ek by coefficients < q.
     "mlkem_key_mutate": _sniff_mlkem_key,
+    # FIPS 205 signature size at the tail (<= 64-byte header), high entropy.
+    "slhdsa_sig_mutate": _sniff_slhdsa_sig,
     # DER ECDSA-Sig-Value anywhere; uncompressed secp256k1 / P-256 point anywhere.
     "ecdsa_sig_mutate": _sniff_der_sig,
     "ec_point_mutate": _sniff_ec_point,
@@ -1100,6 +1104,7 @@ def _format_available(name: str) -> Callable[[object, bytes], bool]:
 _CRYPTO_FORMATS: dict[CryptoAlgo, tuple[str, ...]] = {
     CryptoAlgo.MLDSA: ("mldsa_sig_mutate",),
     CryptoAlgo.MLKEM: ("mlkem_key_mutate",),
+    CryptoAlgo.SLHDSA: ("slhdsa_sig_mutate",),
     CryptoAlgo.SECP256K1: ("ecdsa_sig_mutate", "ec_point_mutate"),
     CryptoAlgo.P256: ("ecdsa_sig_mutate", "ec_point_mutate"),
 }
