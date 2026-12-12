@@ -53,6 +53,17 @@ MLDSA_PLAIN = "const int32_t zp[5] = {1, 4808194, 3765607, 3761513, 5178923};"
 MLDSA_MONT = "const int32_t zm[5] = {0, 25847, 5771523, 7861508, 237124};"
 MLDSA_CENTERED = "const int32_t zc[5] = {0, 25847, -2608894, -518909, 237124};"
 MLDSA_3 = "const int32_t z3[3] = {25847, -2608894, -518909};"
+# ML-KEM zetas[0..8] (FIPS 203 appendix A, q = 3329): plain, Montgomery
+# (x 2^16 mod q, Kyber round 2) and Montgomery centered (pq-crystals int16).
+MLKEM_PLAIN = "const uint16_t kp[9] = {1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062};"
+MLKEM_MONT = "const uint16_t km[9] = {2285, 2571, 2970, 1812, 1493, 1422, 287, 202, 3158};"
+MLKEM_CENTERED = "const int16_t kc[9] = {-1044, -758, -359, -1517, 1493, 1422, 287, 202, -171};"
+# Centered table byte-swapped: a big-endian target's layout.
+MLKEM_CENTERED_BE = (
+    "const uint16_t kbe[9] = {0xecfb, 0x0afd, 0x99fe, 0x13fa,"
+    " 0xd505, 0x8e05, 0x1f01, 0xca00, 0x55ff};"
+)
+MLKEM_4 = "const int16_t k4[4] = {-758, -359, -1517, 1493};"
 # secp256k1 field prime as BE bytes (SEC 2); P-256 order as LE 64-bit limbs
 # (OpenSSL BN layout, FIPS 186-4 D.1.2.3). Half a constant is not a table.
 K1_P_BE = (
@@ -115,6 +126,20 @@ def test_falsify_partial_table_is_not_a_hit(tmp_path):
 @pytest.mark.parametrize("table", [MLDSA_PLAIN, MLDSA_MONT, MLDSA_CENTERED])
 def test_detects_mldsa_zetas(tmp_path, table):
     assert sniff_target(_build(tmp_path, table)) == {A.MLDSA}
+
+
+@pytest.mark.parametrize("table", [MLKEM_PLAIN, MLKEM_MONT, MLKEM_CENTERED])
+def test_detects_mlkem_zetas(tmp_path, table):
+    assert sniff_target(_build(tmp_path, table)) == {A.MLKEM}
+
+
+def test_adversarial_mlkem_zetas_big_endian(tmp_path):
+    assert sniff_target(_build(tmp_path, MLKEM_CENTERED_BE)) == {A.MLKEM}
+
+
+def test_falsify_four_mlkem_zetas_are_not_a_table(tmp_path):
+    """64 bits of int16 zetas: chance level, like two SHA-256 K words."""
+    assert sniff_target(_build(tmp_path, MLKEM_4)) == set()
 
 
 def test_detects_ec_curve_constants(tmp_path):
