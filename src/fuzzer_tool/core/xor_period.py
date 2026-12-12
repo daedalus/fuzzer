@@ -90,7 +90,7 @@ def _lag_ratios(sample: bytes, top: int) -> np.ndarray:
     # Constant input: 0 / 0. Never a period.
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = dist[1:] / med
-    return np.nan_to_num(ratio, nan=np.inf)
+    return np.asarray(np.nan_to_num(ratio, nan=np.inf))
 
 
 def recover_keys(data: bytes, period: int) -> tuple[bytes, ...]:
