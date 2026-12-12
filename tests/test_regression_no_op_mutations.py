@@ -46,6 +46,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import fuzzer_tool.core.mutations as _mutations
+from fuzzer_tool.core.ec import SECP256K1
 from fuzzer_tool.core.format_fsm import parse_fsm
 from fuzzer_tool.core.mutations.ldpc_fix import parse_alist
 from fuzzer_tool.core.mutations.montgomery import SECP256K1_FIELD_P
@@ -368,6 +369,17 @@ def _lz4_frame() -> bytes:
     return b"\x00\x04\x22\x4d\x18" + desc + bytes((header_checksum(desc),)) + block + bytes(4)
 
 
+def _mldsa_sig() -> bytes:
+    """ML-DSA-44 signature (FIPS 204 sigEncode): z = 0, rows (1, 5), (), (7,)."""
+    k, omega, z_bits, gamma1 = 4, 80, 18, 1 << 17
+    z = sum(gamma1 << (i * z_bits) for i in range(4 * 256)).to_bytes(
+        4 * 256 * z_bits // 8, "little"
+    )
+    hints = bytes((1, 5, 7)) + bytes(omega - 3) + bytes((2, 2, 3, 3))
+    assert len(hints) == omega + k
+    return bytes(32) + z + hints
+
+
 def _png_idat() -> bytes:
     """1x1 grey PNG with a real IDAT stream for recompress_png_idat."""
 
@@ -544,6 +556,28 @@ def _battery() -> list[bytes]:
         b"\x03" + bytes(8) + b"\x01\x02" + bytes(4),
         _lz4_frame(),
         _png_idat(),
+        # mldsa_sig_mutate: a canonical hint block and in-bound z at the tail.
+        _mldsa_sig(),
+        # ecdsa_sig_mutate / ec_point_mutate: DER (r=5, s=7) and secp256k1 G.
+        b"\x30\x06\x02\x01\x05\x02\x01\x07",
+        b"\x04" + SECP256K1.gx.to_bytes(32, "big") + SECP256K1.gy.to_bytes(32, "big"),
+        # rsa_key_mutate / rsa_pad_mutate: 1024-bit public key, e=65537;
+        # EMSA-PKCS1-v1_5 block with a SHA-256 DigestInfo.
+        b"\x30\x81\x89\x02\x81\x81\x00\x80" + bytes(126) + b"\xb5\x02\x03\x01\x00\x01",
+        b"\x00\x01"
+        + b"\xff" * 8
+        + b"\x00"
+        + bytes.fromhex("3031300d060960864801650304020105000420")
+        + bytes(32),
+        # vorbis_hdr_mutate: identification packet (type 1, "vorbis", 2 ch,
+        # 44.1 kHz, blocksizes 2^8/2^11, framing). Was reached only by the
+        # format trickle, so any change to the RNG stream dropped it.
+        b"\x01vorbis"
+        + bytes(4)
+        + b"\x02"
+        + (44100).to_bytes(4, "little")
+        + bytes(12)
+        + b"\xb8\x01",
         # MagicYUV (BMH5 at offset 8): reached before only by the 2% trickle.
         bytes(8) + b"BMH5" + bytes(40),
     ]

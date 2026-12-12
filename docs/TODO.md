@@ -528,6 +528,21 @@ Hardware capture (scopes, SimpleSerial, programmers) needs boards: out of scope.
 - [ ] **Fault-injection sweep** (`common/results/glitch.py` `GlitchController`) — `--ptrace` grid over (insn offset, fault model: skip / register bit-flip / flag flip); groups normal/crash/success; per-parameter success rate. Finds single-fault check bypasses (sig verify, CRC gate). Overlaps G4 Fuzztruction. Effort H.
 - Skip: SAD resync/trigger (no per-exec time series), PGE/key rank (AES-specific), AES leakage models (HW table is `int.bit_count`), random glitch sampling (schedulers cover).
 
+## PQC port candidates (2026-12-12, cienvita/pqc @ cc74ae4)
+Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
+- [ ] **ML-DSA target** (`targets/mldsa_read.c`, `tools/vendor_pqc.sh`) — fuzz C `pqc_mldsa_verify`; SIGABRT oracles: own sig verifies, accepted sig re-encodes byte-identical.
+- [x] **`mldsa_sig` mutator** — shipped as `mldsa_sig_mutate` (2026-12-12). Open: sk coeff > 2η (private-key layout); measure on a real target (needs the ML-DSA target).
+- [ ] **ML-DSA seeds** (`tools/corpus_mldsa.py`) — NIST vectors → `~/fuzzing/corpus_mldsa/`.
+- [x] **`ntt_poly` PQ params** — shipped (2026-12-12): ML-DSA and ML-KEM fields.
+- [x] **`crypto_consts` ML-DSA zetas** — shipped (2026-12-12): `CryptoAlgo.MLDSA`, `arm_crypto` arms `mldsa_sig_mutate`. Open: ML-KEM zetas.
+- Skip: Keccak, C-vs-Rust differential, per-exec Python reference.
+
+## ECDSA curve mutators (2026-12-12)
+- [x] **`ecdsa_sig_mutate` / `ec_point_mutate`** — shipped (DEEP_DIVE §In-tree target format mutators). Open: (a) compressed-point sites (02/03 sniff is ~50% false positive); (b) libsecp256k1 52-bit limb detection; (c) measure on `secp256k1_read.c` and `openssl_read.c` against `ecdsa_field_mutate` / `x509_field_mutate`; (d) a point behind ≥ 64 `0x04` bytes is missed (scan cap).
+
+## RSA mutators (2026-12-12)
+- [x] **`rsa_key_mutate` / `rsa_pad_mutate`** — shipped (DEEP_DIVE §In-tree target format mutators). Open: (a) SPKI-wrapped keys with a non-minimal BIT STRING length are found only by the inner PKCS#1 key; (b) RSA-PSS / OAEP encoded messages; (c) no crypto arming (RSA has no strong constants); (d) measure on `openssl_read.c` against `x509_field_mutate`.
+
 ## Sandsifter port candidates (2026-10-25, xoreaxeaxeax/sandsifter `injector.c`)
 Already covered: 64 KiB signal altstack (`afl_shim.c` `__AFL_ALTSTACK_SIZE`), single-step tracing (`ptrace_coverage.py`).
 - [ ] **Guard-page input placement** (2026-10-25) — shipped as `--input-placement guard` (DEEP_DIVE §Guard-page input placement; micro-benchmark only). Open: (a) underreads need a second guard before the input (input start then unaligned); (b) end-to-end exec/s and fuzzgoat calibration on a clang `*_nosan` build (Hard Rule 52; no build root in this container); (c) rebuild targets for `__afl_last_fault_addr` (Hard Rule 56); (d) persistent/forkserver loaders keep exact placement; (e) `minimize` does not take the flag.

@@ -118,6 +118,7 @@ class MutationContext:
         "wfc_enabled",
         "formatfuzzer_enabled",
         "wall_order_enabled",
+        "crypto_algos",
     )
 
     def __init__(
@@ -145,6 +146,7 @@ class MutationContext:
         wfc_enabled: bool = False,
         formatfuzzer_enabled: bool = False,
         wall_order_enabled: bool = False,
+        crypto_algos: frozenset = frozenset(),
     ) -> None:
         #: Length cap for the returned buffer; 0 means uncapped.
         self.max_len = max_len
@@ -221,6 +223,9 @@ class MutationContext:
         #: True when ``--wall-order`` is set: condstmt_solve takes the head
         #: of the minimax comparison-wall order instead of a random branch.
         self.wall_order_enabled = wall_order_enabled
+        #: Crypto algorithms detected in the target (core/crypto_consts.py);
+        #: EC ops restrict their curve edits to these.
+        self.crypto_algos = crypto_algos
 
     @classmethod
     def from_fuzzer(cls, fuzzer) -> MutationContext:
@@ -256,6 +261,7 @@ class MutationContext:
             wfc_enabled=bool(getattr(fuzzer, "_wfc_enabled", False)),
             formatfuzzer_enabled=bool(getattr(fuzzer, "formatfuzzer", False)),
             wall_order_enabled=bool(getattr(fuzzer, "_use_wall_order", False)),
+            crypto_algos=getattr(fuzzer, "crypto_algos", None) or frozenset(),
         )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid

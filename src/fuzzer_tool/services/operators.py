@@ -5453,7 +5453,6 @@ class OperatorEngine:
         out = mutate_wavpack(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
         return self._or_declined("wavpack_blk_mutate", out, buf)
 
-
     def _op_h264_ps_mutate(self, buf, _byte_idx, _data):
         """Rewrite one exp-Golomb-aware H.264 SPS/PPS field (Annex B)."""
         from fuzzer_tool.core.mutations.h264_ps import mutate_h264_ps  # noqa: PLC0415
@@ -5614,6 +5613,37 @@ class OperatorEngine:
 
         out = ecdsa_field_mutate(bytes(buf), self.ctx._rng, self._max_len())
         return self._or_declined("ecdsa_field_mutate", out, buf)
+
+    def _op_mldsa_sig_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.mldsa_sig import mldsa_sig_mutate  # noqa: PLC0415
+
+        out = mldsa_sig_mutate(bytes(buf), self.ctx._rng)
+        return self._or_declined("mldsa_sig_mutate", out, buf)
+
+    def _op_ecdsa_sig_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.ecdsa import curves_for, ecdsa_sig_mutate  # noqa: PLC0415
+
+        curves = curves_for(self.ctx.crypto_algos)
+        out = ecdsa_sig_mutate(bytes(buf), self.ctx._rng, curves, self._max_len())
+        return self._or_declined("ecdsa_sig_mutate", out, buf)
+
+    def _op_ec_point_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.ecdsa import ec_point_mutate  # noqa: PLC0415
+
+        out = ec_point_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("ec_point_mutate", out, buf)
+
+    def _op_rsa_key_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.rsa import rsa_key_mutate  # noqa: PLC0415
+
+        out = rsa_key_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("rsa_key_mutate", out, buf)
+
+    def _op_rsa_pad_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.rsa import rsa_pad_mutate  # noqa: PLC0415
+
+        out = rsa_pad_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("rsa_pad_mutate", out, buf)
 
     def _op_x509_field_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.x509_fields import x509_field_mutate  # noqa: PLC0415

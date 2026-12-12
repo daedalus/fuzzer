@@ -12,6 +12,7 @@ import types
 
 import pytest
 
+from fuzzer_tool.core.ec import SECP256K1
 from fuzzer_tool.core.mutations import DICT_MUTATIONS, FORMAT_MUTATIONS, MUTATIONS
 from fuzzer_tool.core.operator_categories import OPERATOR_CATEGORIES
 from fuzzer_tool.core.operator_registry import (
@@ -1002,6 +1003,12 @@ class TestGoFuzzPorts2:
         assert any(b"B" in buf or b"A" * 64 in buf for _ in [0])
 
 
+def _mldsa_sig() -> bytes:
+    """ML-DSA-44 signature (FIPS 204 sigEncode): z = 0, rows (1, 5), (), (7,)."""
+    z = sum((1 << 17) << (i * 18) for i in range(1024)).to_bytes(1024 * 18 // 8, "little")
+    return bytes(32) + z + bytes((1, 5, 7)) + bytes(77) + bytes((2, 2, 3, 3))
+
+
 class TestTargetFormatOperators:
     """Structural ops for in-tree targets that had none."""
 
@@ -1011,6 +1018,27 @@ class TestTargetFormatOperators:
         "json_mutate": (b' \n{"a": 1}', b"hello {}"),
         "sql_mutate": (b"  select 1", b"selection 1"),
         "ecdsa_field_mutate": (b"\x10\x00\x02" + bytes(40), b"\x40\x00\x02" + bytes(40)),
+        "mldsa_sig_mutate": (_mldsa_sig(), bytes(2420)),
+        "ecdsa_sig_mutate": (
+            b"\x30\x06\x02\x01\x05\x02\x01\x07",
+            b"\x30\x06\x02\x01\x00\x02\x01\x07",
+        ),
+        "ec_point_mutate": (
+            b"\x04" + SECP256K1.gx.to_bytes(32, "big") + SECP256K1.gy.to_bytes(32, "big"),
+            b"\x04" + bytes(64),
+        ),
+        "rsa_key_mutate": (
+            b"\x30\x81\x89\x02\x81\x81\x00\x80" + bytes(126) + b"\xb5\x02\x03\x01\x00\x01",
+            b"\x30\x81\x89\x02\x81\x81\x00\x80" + bytes(126) + b"\xb4\x02\x03\x01\x00\x01",
+        ),
+        "rsa_pad_mutate": (
+            b"\x00\x01"
+            + b"\xff" * 8
+            + b"\x00"
+            + bytes.fromhex("3031300d060960864801650304020105000420")
+            + bytes(32),
+            b"\x00\x01" + b"\xff" * 7 + b"\x00" + bytes(51),
+        ),
         "tlul_mutate": (b"\x03" + bytes(8) + b"\x01\x02" + bytes(4), b"\x01" * 8),
         "recompress_lz4": (b"\x00\x04\x22\x4d\x18\x64\x40\xa7" + bytes(8), b"\x04\x22\x4d\x18"),
         "recompress_png_idat": (b"\x89PNG\r\n\x1a\n" + bytes(8), b"GIF89a" + bytes(8)),

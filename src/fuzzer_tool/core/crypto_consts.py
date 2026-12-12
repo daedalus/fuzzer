@@ -26,6 +26,7 @@ import logging
 from collections.abc import Iterable
 from typing import NamedTuple
 
+from fuzzer_tool.core.ec import P256, SECP256K1
 from fuzzer_tool.core.elf import word_section_spans
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,9 @@ class CryptoAlgo(enum.Enum):
     BLAKE2S = "blake2s"
     CRC32 = "crc32"
     AES = "aes"
+    MLDSA = "mldsa"  # FIPS 204 NTT zetas
+    SECP256K1 = "secp256k1"
+    P256 = "p256"  # secp256r1 / prime256v1
 
 
 class _Mark(enum.Enum):
@@ -62,6 +66,9 @@ class _Mark(enum.Enum):
     BLAKE2_SIGMA = enum.auto()
     CRC32_TABLE = enum.auto()
     AES_SBOX = enum.auto()
+    MLDSA_ZETAS = enum.auto()
+    SECP256K1_CONST = enum.auto()
+    P256_CONST = enum.auto()
 
 
 _U32 = 4
@@ -99,6 +106,11 @@ BLAKE2_SIGMA_HEAD = bytes(range(16)) + bytes(
 )  # RFC 7693 sigma rows 0-1, uint8
 CRC32_TABLE_HEAD = (0x00000000, 0x77073096, 0xEE0E612C, 0x990951BA)  # reflected 0xEDB88320
 AES_SBOX_HEAD = bytes.fromhex("637c777bf26b6fc53001672bfed7ab76")  # FIPS 197 row 0
+# ML-DSA zetas[1..4] = 1753^brv8(i) mod q (FIPS 204 appendix B). zetas[0] is
+# 0 or 1 depending on layout, so it is left out. Three layouts ship:
+MLDSA_ZETAS_PLAIN = (4808194, 3765607, 3761513, 5178923)  # spec values
+MLDSA_ZETAS_MONT = (25847, 5771523, 7861508, 237124)  # x 2^32 mod q
+MLDSA_ZETAS_CENTERED = (25847, -2608894, -518909, 237124)  # pq-crystals ref
 
 
 def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
@@ -106,6 +118,17 @@ def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
     le = b"".join(v.to_bytes(width, "little") for v in values)
     be = b"".join(v.to_bytes(width, "big") for v in values)
     return tuple(dict.fromkeys((le, be)))
+
+
+def _int32s(*tables: tuple[int, ...]) -> tuple[bytes, ...]:
+    """LE/BE layouts of signed int32 tables (two's complement)."""
+    words = (_words(tuple(v & 0xFFFFFFFF for v in t), _U32) for t in tables)
+    return tuple(dict.fromkeys(nd for pair in words for nd in pair))
+
+
+def _u256(*values: int) -> tuple[bytes, ...]:
+    """LE and BE 32-byte layouts of 256-bit constants."""
+    return tuple(v.to_bytes(32, order) for v in values for order in ("little", "big"))
 
 
 def _swap32(raw: bytes) -> bytes:
@@ -129,6 +152,11 @@ _SIGS: dict[_Mark, tuple[bytes, ...]] = {
     _Mark.BLAKE2_SIGMA: (BLAKE2_SIGMA_HEAD,),
     _Mark.CRC32_TABLE: _words(CRC32_TABLE_HEAD, _U32),
     _Mark.AES_SBOX: (AES_SBOX_HEAD,),
+    _Mark.MLDSA_ZETAS: _int32s(MLDSA_ZETAS_PLAIN, MLDSA_ZETAS_MONT, MLDSA_ZETAS_CENTERED),
+    # Field prime and order. LE bytes = LE 32/64-bit limb arrays (OpenSSL BN);
+    # BE = byte strings. 52-bit limbs (libsecp256k1) are not covered.
+    _Mark.SECP256K1_CONST: _u256(SECP256K1.p, SECP256K1.n),
+    _Mark.P256_CONST: _u256(P256.p, P256.n),
 }
 
 # Marks that name one algorithm outright.
@@ -143,6 +171,9 @@ _DIRECT = {
     _Mark.KECCAK_RC: CryptoAlgo.KECCAK,
     _Mark.CRC32_TABLE: CryptoAlgo.CRC32,
     _Mark.AES_SBOX: CryptoAlgo.AES,
+    _Mark.MLDSA_ZETAS: CryptoAlgo.MLDSA,
+    _Mark.SECP256K1_CONST: CryptoAlgo.SECP256K1,
+    _Mark.P256_CONST: CryptoAlgo.P256,
 }
 
 

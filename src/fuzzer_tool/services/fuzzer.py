@@ -10930,7 +10930,8 @@ class Fuzzer:
 
         Runs before the dispatch table is built, so a resolved ``hlx_algo``
         gates ``hash_len_ext`` like an explicit flag. Example: a target with
-        SHA-256's K table turns ``auto`` into ``sha256``.
+        SHA-256's K table turns ``auto`` into ``sha256``. Detected algorithms
+        also arm their format ops (ML-DSA zetas -> ``mldsa_sig_mutate``).
         """
         from fuzzer_tool.core.crypto_consts import (  # noqa: PLC0415
             HLX_AUTO,
@@ -10938,10 +10939,12 @@ class Fuzzer:
             resolve_hlx,
             sniff_target,
         )
+        from fuzzer_tool.core.operator_registry import arm_crypto  # noqa: PLC0415
 
         self.crypto_algos = sniff_target(self.target)
         if self.crypto_algos:
             print(f"[*] Crypto constants: {describe(self.crypto_algos)}")
+        arm_crypto(self, self.crypto_algos)
 
         if self.hlx_algo != HLX_AUTO:
             return

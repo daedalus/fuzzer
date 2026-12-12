@@ -16,8 +16,38 @@ for EC scalar ladders).
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from fuzzer_tool.core.mutations.structured import _region, _splice
 from fuzzer_tool.core.ntt import DEFAULT_MOD, DEFAULT_ROOT, ntt
+
+
+class _Field(NamedTuple):
+    """An NTT field as targets store it.
+
+    ``gen`` generates Z_q* (``ntt()`` derives each n-th root from it);
+    ``root`` is the spec's root of unity, injected as a literal because that
+    is the constant code compares against. ``max_log2``: 2^max_log2 is the
+    largest power of two dividing q - 1, so the longest NTT the field has.
+    """
+
+    mod: int
+    gen: int
+    root: int
+    width: int  # coefficient word, bytes
+    max_log2: int
+
+
+#: Fields, in ``rng.choice`` order. FIPS 204: q = 2^23 - 2^13 + 1, zeta = 1753
+#: (512th root), q - 1 = 2^13 * 1023. FIPS 203: q = 3329, zeta = 17 (256th
+#: root), q - 1 = 2^8 * 13, int16 coefficients.
+_FIELDS = (
+    _Field(DEFAULT_MOD, DEFAULT_ROOT, DEFAULT_ROOT, 4, 23),
+    _Field(8380417, 10, 1753, 4, 13),
+    _Field(3329, 3, 17, 2, 8),
+)
+
+_FIELD_IDXS = tuple(range(len(_FIELDS)))
 
 #: 4-byte big-endian encodings of the default NTT parameters.
 _MOD_BE = DEFAULT_MOD.to_bytes(4, "big")
@@ -25,84 +55,90 @@ _MOD_LE = DEFAULT_MOD.to_bytes(4, "little")
 _ROOT_BE = DEFAULT_ROOT.to_bytes(4, "big")
 _ROOT_LE = DEFAULT_ROOT.to_bytes(4, "little")
 
-#: Coefficient word width written into / read from the buffer.
-_COEFF_BYTES = 4
 #: Smallest useful NTT length (must be a power of two).
 _MIN_NTT_LEN = 4
-#: Widest injected block: modulus + root.
-_SLOT_MAX = len(_MOD_BE) + len(_ROOT_BE)
+
+#: Per field: (modulus BE, modulus LE, root BE, root LE) in its word width.
+_LITERALS = tuple(
+    tuple(v.to_bytes(f.width, order) for v in (f.mod, f.root) for order in ("big", "little"))
+    for f in _FIELDS
+)
+
+
+def _has(data: bytes, idx: int) -> bool:
+    """Buffer embeds field *idx*'s modulus, either endianness."""
+    lit = _LITERALS[idx]
+    return lit[0] in data or lit[1] in data
 
 
 def sniff_ntt_modulus(data: bytes) -> bool:
-    """True when the seed already embeds the default NTT modulus."""
-    return _MOD_BE in data or _MOD_LE in data
+    """True when the seed already embeds a known NTT modulus."""
+    return any(_has(data, i) for i in _FIELD_IDXS)
 
 
-def _inject_constants(data: bytes, rng) -> bytes:
-    """Splice the NTT modulus (and optionally the root) into an aligned slot."""
+def _inject_constants(data: bytes, rng, idx: int) -> bytes:
+    """Splice field *idx*'s modulus (and optionally its root) into an aligned slot."""
+    width = _FIELDS[idx].width
+    mod_be, mod_le, root_be, root_le = _LITERALS[idx]
+
     # _region's max_len rounds down to a multiple, it is not a cap: clamp here.
-    offset, length = _region(len(data), rng, min_len=4, align=4)
-    length = min(length, _SLOT_MAX)
-    if length < 4:
+    offset, length = _region(len(data), rng, min_len=width, align=width)
+    length = min(length, 2 * width)
+    if length < width:
         # Buffer too short for an in-place splice: append the modulus.
-        return data + _MOD_BE
-    block = _MOD_BE if rng.randint(0, 1) == 0 else _MOD_LE
-    if length >= 8 and rng.randint(0, 1) == 0:
-        root = _ROOT_BE if rng.randint(0, 1) == 0 else _ROOT_LE
+        return data + mod_be
+    block = mod_be if rng.randint(0, 1) == 0 else mod_le
+    if length >= 2 * width and rng.randint(0, 1) == 0:
+        root = root_be if rng.randint(0, 1) == 0 else root_le
         block = block + root
     return _splice(data, offset, block)
 
 
-def _coeffs_from_region(buf: bytes, offset: int, n: int) -> list[int]:
-    """Decode *n* little-endian 32-bit words starting at *offset*."""
-    out: list[int] = []
-    for i in range(n):
-        start = offset + i * _COEFF_BYTES
-        chunk = buf[start : start + _COEFF_BYTES]
-        if len(chunk) < _COEFF_BYTES:
-            chunk = chunk + b"\x00" * (_COEFF_BYTES - len(chunk))
-        out.append(int.from_bytes(chunk, "little") % DEFAULT_MOD)
-    return out
-
-
-def _region_from_coeffs(coeffs: list[int]) -> bytes:
-    """Encode coefficients as little-endian 32-bit words."""
-    return b"".join((c % DEFAULT_MOD).to_bytes(_COEFF_BYTES, "little") for c in coeffs)
-
-
-def _transform_region(data: bytes, rng) -> bytes | None:
+def _transform_region(data: bytes, rng, fld: _Field) -> bytes | None:
     """Apply a forward NTT to a power-of-two coefficient window, if space allows."""
-    max_words = len(data) // _COEFF_BYTES
+    width = fld.width
+    max_words = min(len(data) // width, 1 << fld.max_log2)
     if max_words < _MIN_NTT_LEN:
         return None
+
     # Largest power-of-two length that fits.
     n = _MIN_NTT_LEN
-    while (n << 1) <= max_words and (n << 1) * _COEFF_BYTES <= len(data):
+    while (n << 1) <= max_words:
         n <<= 1
     # Optionally use a smaller power of two so we do not always rewrite the
     # whole buffer.
     while n > _MIN_NTT_LEN and rng.randint(0, 1) == 0:
         n >>= 1
-    byte_len = n * _COEFF_BYTES
-    offset, _ = _region(len(data), rng, min_len=byte_len, align=_COEFF_BYTES)
+    byte_len = n * width
+    offset, _ = _region(len(data), rng, min_len=byte_len, align=width)
     if offset + byte_len > len(data):
         offset = 0
-        if byte_len > len(data):
-            return None
-    coeffs = _coeffs_from_region(data, offset, n)
+
+    # Little-endian words, reduced mod q; one int.from_bytes per word.
+    mod = fld.mod
+    coeffs = [
+        int.from_bytes(data[i : i + width], "little") % mod
+        for i in range(offset, offset + byte_len, width)
+    ]
+
     # Structured transform: forward NTT, then optionally scale one bin so
     # the inverse is non-trivial if a target ever round-trips the region.
-    ntt(coeffs, invert=False)
+    ntt(coeffs, invert=False, mod=mod, root=fld.gen)
     if rng.randint(0, 1) == 0:
         idx = rng.randint(0, n - 1)
         scale = 1 + rng.randint(1, 15)
-        coeffs[idx] = coeffs[idx] * scale % DEFAULT_MOD
-    block = _region_from_coeffs(coeffs)
+        coeffs[idx] = coeffs[idx] * scale % mod
+    block = b"".join(c.to_bytes(width, "little") for c in coeffs)
     return _splice(data, offset, block)
 
 
 def ntt_poly_mutate(data: bytes, rng) -> bytes:
     """Inject NTT constants or rewrite a coefficient region via the NTT.
+
+    Fields: the default prime, ML-DSA (q = 8380417) and ML-KEM (q = 3329,
+    16-bit words). One field is drawn per call: transformed when the buffer
+    embeds its modulus, else its constants are injected. Drawing first keeps
+    the scan at one field's two needles (6 needles: ~3.7x slower on 4 KiB).
 
     Args:
         data: Input buffer.
@@ -115,11 +151,12 @@ def ntt_poly_mutate(data: bytes, rng) -> bytes:
     if not data:
         return _MOD_BE
 
-    # Prefer the transform when the buffer is large enough and the modulus
-    # is already present (so subsequent coverage has a recognised field);
-    # otherwise inject the modulus so later selections can transform.
-    if sniff_ntt_modulus(data) and len(data) >= _MIN_NTT_LEN * _COEFF_BYTES:
-        transformed = _transform_region(data, rng)
+    # Prefer the transform when the field is already present (so subsequent
+    # coverage has a recognised field); otherwise inject it so later
+    # selections can transform.
+    idx = rng.choice(_FIELD_IDXS)
+    if _has(data, idx):
+        transformed = _transform_region(data, rng, _FIELDS[idx])
         if transformed is not None:
             return transformed
-    return _inject_constants(data, rng)
+    return _inject_constants(data, rng, idx)

@@ -26,12 +26,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import compress
 
+from fuzzer_tool.core.crypto_consts import CryptoAlgo
 from fuzzer_tool.core.hashing import hash64
 from fuzzer_tool.core.mutations.ac3 import sniff_ac3 as _sniff_ac3
 from fuzzer_tool.core.mutations.ape import sniff_ape as _sniff_ape
 from fuzzer_tool.core.mutations.base64 import parse_base64
 from fuzzer_tool.core.mutations.caf import sniff_caf as _sniff_caf
 from fuzzer_tool.core.mutations.dca import sniff_dca as _sniff_dca
+from fuzzer_tool.core.mutations.ecdsa import sniff_der_sig as _sniff_der_sig
+from fuzzer_tool.core.mutations.ecdsa import sniff_ec_point as _sniff_ec_point
 from fuzzer_tool.core.mutations.ext import sniff_ext2 as _sniff_ext2
 from fuzzer_tool.core.mutations.ext import sniff_ext4 as _sniff_ext4
 from fuzzer_tool.core.mutations.fat import sniff_fat as _sniff_fat
@@ -45,12 +48,15 @@ from fuzzer_tool.core.mutations.id3 import id3v2_len
 from fuzzer_tool.core.mutations.inet_forms import has_quad as _inet_has_quad
 from fuzzer_tool.core.mutations.ivf import sniff_ivf as _sniff_ivf
 from fuzzer_tool.core.mutations.mkv_codec_cfg import sniff_mkv_codec_cfg as _sniff_mkv_codec_cfg
+from fuzzer_tool.core.mutations.mldsa_sig import sniff_mldsa_sig as _sniff_mldsa_sig
 from fuzzer_tool.core.mutations.ntfs import sniff_ntfs as _sniff_ntfs
 from fuzzer_tool.core.mutations.opus import sniff_opus as _sniff_opus
 from fuzzer_tool.core.mutations.per import parse_per
 from fuzzer_tool.core.mutations.riff_fields import sniff_avi as _sniff_avi
 from fuzzer_tool.core.mutations.riff_fields import sniff_wav as _sniff_wav
 from fuzzer_tool.core.mutations.rpl import sniff_rpl as _sniff_rpl
+from fuzzer_tool.core.mutations.rsa import sniff_pkcs1_pad as _sniff_pkcs1_pad
+from fuzzer_tool.core.mutations.rsa import sniff_rsa_key as _sniff_rsa_key
 from fuzzer_tool.core.mutations.seq_mutate import split_msgs as _split_msgs
 from fuzzer_tool.core.mutations.tcpip import sniff_tcpip as _sniff_tcpip
 from fuzzer_tool.core.mutations.tlul import sniff_tlul as _sniff_tlul
@@ -304,6 +310,11 @@ _CATEGORIES: dict[str, set[str]] = {
         "json_mutate",
         "sql_mutate",
         "ecdsa_field_mutate",
+        "mldsa_sig_mutate",
+        "ecdsa_sig_mutate",
+        "ec_point_mutate",
+        "rsa_key_mutate",
+        "rsa_pad_mutate",
         "tlul_mutate",
         "recompress_lz4",
         "recompress_png_idat",
@@ -918,6 +929,14 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "json_mutate": _sniff_json,
     "sql_mutate": _sniff_sql,
     "ecdsa_field_mutate": _sniff_secp_payload,
+    # FIPS 204 signature at the input tail: canonical hint block, z in bound.
+    "mldsa_sig_mutate": _sniff_mldsa_sig,
+    # DER ECDSA-Sig-Value anywhere; uncompressed secp256k1 / P-256 point anywhere.
+    "ecdsa_sig_mutate": _sniff_der_sig,
+    "ec_point_mutate": _sniff_ec_point,
+    # PKCS#1 RSA key DER anywhere; v1.5 block type 1 anywhere, type 2 at offset 0.
+    "rsa_key_mutate": _sniff_rsa_key,
+    "rsa_pad_mutate": _sniff_pkcs1_pad,
     # TL-UL hardware fuzzing instructions: no magic, the frames must decode.
     "tlul_mutate": _sniff_tlul,
     # known 32/64-bit modulus literal (NTT primes, 2^31-1, Goldilocks, ...), either endianness.
@@ -1070,6 +1089,26 @@ def _format_available(name: str) -> Callable[[object, bytes], bool]:
     # Lets OperatorRegistry plan this op as format-gated and batch its draw.
     _check.format_name = name
     return _check
+
+
+# Detected crypto -> format ops live from the first exec: the target carries
+# the algorithm, so its inputs are worth the op before any seed sniffs.
+_CRYPTO_FORMATS: dict[CryptoAlgo, tuple[str, ...]] = {
+    CryptoAlgo.MLDSA: ("mldsa_sig_mutate",),
+    CryptoAlgo.SECP256K1: ("ecdsa_sig_mutate", "ec_point_mutate"),
+    CryptoAlgo.P256: ("ecdsa_sig_mutate", "ec_point_mutate"),
+}
+
+
+def arm_crypto(fuzzer, algos) -> None:
+    """Mark the format ops of every detected algorithm live on *fuzzer*.
+
+    Example: ``arm_crypto(f, {CryptoAlgo.MLDSA})`` offers ``mldsa_sig_mutate``
+    on every input, as if a signature seed had already been seen.
+    """
+    live = _live_formats(fuzzer)
+    for algo in algos:
+        live.update(_CRYPTO_FORMATS.get(algo, ()))
 
 
 def format_gate_matches(name: str, data: bytes) -> bool | None:
