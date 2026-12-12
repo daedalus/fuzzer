@@ -57,9 +57,14 @@ def _adjacency_from_icfg(icfg: InterproceduralCFG) -> dict[int, set[int]]:
 
 
 def _as_adjacency(graph: Graph) -> dict[int, set[int]]:
-    """Accept either a plain adjacency dict or an InterproceduralCFG."""
+    """Accept either a plain adjacency dict or an InterproceduralCFG.
+
+    Self-loops are dropped, as in ``_adjacency_from_icfg``: a loop never
+    crosses a cut, and the greedy would re-add its seed through it
+    ({0: {0}} reported a size-2 set).
+    """
     if isinstance(graph, dict):
-        return graph
+        return {u: nbrs - {u} for u, nbrs in graph.items()}
     return _adjacency_from_icfg(graph)
 
 
