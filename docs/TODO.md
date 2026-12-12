@@ -528,6 +528,15 @@ Hardware capture (scopes, SimpleSerial, programmers) needs boards: out of scope.
 - [ ] **Fault-injection sweep** (`common/results/glitch.py` `GlitchController`) — `--ptrace` grid over (insn offset, fault model: skip / register bit-flip / flag flip); groups normal/crash/success; per-parameter success rate. Finds single-fault check bypasses (sig verify, CRC gate). Overlaps G4 Fuzztruction. Effort H.
 - Skip: SAD resync/trigger (no per-exec time series), PGE/key rank (AES-specific), AES leakage models (HW table is `int.bit_count`), random glitch sampling (schedulers cover).
 
+## PQC port candidates (2026-12-12, cienvita/pqc @ cc74ae4)
+Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
+- [ ] **ML-DSA target** (`targets/mldsa_read.c`, `tools/vendor_pqc.sh`) — fuzz C `pqc_mldsa_verify`; SIGABRT oracles: own sig verifies, accepted sig re-encodes byte-identical.
+- [ ] **`mldsa_sig` mutator** — hint order/padding/row-end, z at ±(γ1−β), sk coeff > 2η.
+- [ ] **ML-DSA seeds** (`tools/corpus_mldsa.py`) — NIST vectors → `~/fuzzing/corpus_mldsa/`.
+- [ ] **`ntt_poly` PQ params** — (8380417, 1753), (3329, 17).
+- [ ] **`crypto_consts` ML-DSA zetas** → `CryptoAlgo.MLDSA`, arms `mldsa_sig`.
+- Skip: Keccak, C-vs-Rust differential, per-exec Python reference.
+
 ## Sandsifter port candidates (2026-10-25, xoreaxeaxeax/sandsifter `injector.c`)
 Already covered: 64 KiB signal altstack (`afl_shim.c` `__AFL_ALTSTACK_SIZE`), single-step tracing (`ptrace_coverage.py`).
 - [ ] **Guard-page input placement** (2026-10-25) — shipped as `--input-placement guard` (DEEP_DIVE §Guard-page input placement; micro-benchmark only). Open: (a) underreads need a second guard before the input (input start then unaligned); (b) end-to-end exec/s and fuzzgoat calibration on a clang `*_nosan` build (Hard Rule 52; no build root in this container); (c) rebuild targets for `__afl_last_fault_addr` (Hard Rule 56); (d) persistent/forkserver loaders keep exact placement; (e) `minimize` does not take the flag.
