@@ -43,6 +43,7 @@ class CryptoAlgo(enum.Enum):
     BLAKE2S = "blake2s"
     CRC32 = "crc32"
     AES = "aes"
+    MLDSA = "mldsa"  # FIPS 204 NTT zetas
 
 
 class _Mark(enum.Enum):
@@ -62,6 +63,7 @@ class _Mark(enum.Enum):
     BLAKE2_SIGMA = enum.auto()
     CRC32_TABLE = enum.auto()
     AES_SBOX = enum.auto()
+    MLDSA_ZETAS = enum.auto()
 
 
 _U32 = 4
@@ -99,6 +101,11 @@ BLAKE2_SIGMA_HEAD = bytes(range(16)) + bytes(
 )  # RFC 7693 sigma rows 0-1, uint8
 CRC32_TABLE_HEAD = (0x00000000, 0x77073096, 0xEE0E612C, 0x990951BA)  # reflected 0xEDB88320
 AES_SBOX_HEAD = bytes.fromhex("637c777bf26b6fc53001672bfed7ab76")  # FIPS 197 row 0
+# ML-DSA zetas[1..4] = 1753^brv8(i) mod q (FIPS 204 appendix B). zetas[0] is
+# 0 or 1 depending on layout, so it is left out. Three layouts ship:
+MLDSA_ZETAS_PLAIN = (4808194, 3765607, 3761513, 5178923)  # spec values
+MLDSA_ZETAS_MONT = (25847, 5771523, 7861508, 237124)  # x 2^32 mod q
+MLDSA_ZETAS_CENTERED = (25847, -2608894, -518909, 237124)  # pq-crystals ref
 
 
 def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
@@ -106,6 +113,12 @@ def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
     le = b"".join(v.to_bytes(width, "little") for v in values)
     be = b"".join(v.to_bytes(width, "big") for v in values)
     return tuple(dict.fromkeys((le, be)))
+
+
+def _int32s(*tables: tuple[int, ...]) -> tuple[bytes, ...]:
+    """LE/BE layouts of signed int32 tables (two's complement)."""
+    words = (_words(tuple(v & 0xFFFFFFFF for v in t), _U32) for t in tables)
+    return tuple(dict.fromkeys(nd for pair in words for nd in pair))
 
 
 def _swap32(raw: bytes) -> bytes:
@@ -129,6 +142,7 @@ _SIGS: dict[_Mark, tuple[bytes, ...]] = {
     _Mark.BLAKE2_SIGMA: (BLAKE2_SIGMA_HEAD,),
     _Mark.CRC32_TABLE: _words(CRC32_TABLE_HEAD, _U32),
     _Mark.AES_SBOX: (AES_SBOX_HEAD,),
+    _Mark.MLDSA_ZETAS: _int32s(MLDSA_ZETAS_PLAIN, MLDSA_ZETAS_MONT, MLDSA_ZETAS_CENTERED),
 }
 
 # Marks that name one algorithm outright.
@@ -143,6 +157,7 @@ _DIRECT = {
     _Mark.KECCAK_RC: CryptoAlgo.KECCAK,
     _Mark.CRC32_TABLE: CryptoAlgo.CRC32,
     _Mark.AES_SBOX: CryptoAlgo.AES,
+    _Mark.MLDSA_ZETAS: CryptoAlgo.MLDSA,
 }
 
 

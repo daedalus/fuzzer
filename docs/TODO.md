@@ -531,10 +531,10 @@ Hardware capture (scopes, SimpleSerial, programmers) needs boards: out of scope.
 ## PQC port candidates (2026-12-12, cienvita/pqc @ cc74ae4)
 Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
 - [ ] **ML-DSA target** (`targets/mldsa_read.c`, `tools/vendor_pqc.sh`) — fuzz C `pqc_mldsa_verify`; SIGABRT oracles: own sig verifies, accepted sig re-encodes byte-identical.
-- [ ] **`mldsa_sig` mutator** — hint order/padding/row-end, z at ±(γ1−β), sk coeff > 2η.
+- [x] **`mldsa_sig` mutator** — shipped as `mldsa_sig_mutate` (2026-12-12). Open: sk coeff > 2η (private-key layout); measure on a real target (needs the ML-DSA target).
 - [ ] **ML-DSA seeds** (`tools/corpus_mldsa.py`) — NIST vectors → `~/fuzzing/corpus_mldsa/`.
-- [ ] **`ntt_poly` PQ params** — (8380417, 1753), (3329, 17).
-- [ ] **`crypto_consts` ML-DSA zetas** → `CryptoAlgo.MLDSA`, arms `mldsa_sig`.
+- [x] **`ntt_poly` PQ params** — shipped (2026-12-12): ML-DSA and ML-KEM fields.
+- [x] **`crypto_consts` ML-DSA zetas** — shipped (2026-12-12): `CryptoAlgo.MLDSA`, `arm_crypto` arms `mldsa_sig_mutate`. Open: ML-KEM zetas.
 - Skip: Keccak, C-vs-Rust differential, per-exec Python reference.
 
 ## Sandsifter port candidates (2026-10-25, xoreaxeaxeax/sandsifter `injector.c`)

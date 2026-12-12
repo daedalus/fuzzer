@@ -51,6 +51,8 @@ Already present: Keccak RC detection (`core/crypto_consts.py`), generic `ntt_pol
 
 Recommended: 1 + 2 + 5 as one feature (each weak alone); 3 and 4 as follow-ups.
 
+**Status (2026-12-12): 2, 3, 4 shipped** (`mldsa_sig_mutate`, `ntt_poly` PQ fields, `CryptoAlgo.MLDSA` + `arm_crypto`; DEEP_DIVE). Not in 2: the sk coefficient edit. Open: 1 and 5.
+
 Skip: Keccak (have hashing, `rand_pool`), C-vs-Rust differential (same design), Python reference per exec (too slow; offline seed generation only), wipe helpers, line protocol.
 
 Licence: vendor-script fetch avoids copying; code copied into `src/` needs the MIT notice.

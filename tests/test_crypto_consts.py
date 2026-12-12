@@ -46,6 +46,13 @@ SHA1_IV = "const uint32_t sha1iv[5] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x103
 SHA1_IV_BE = (
     "const uint32_t sha1be[5] = {0x01234567, 0x89abcdef, 0xfedcba98, 0x76543210, 0xf0e1d2c3};"
 )
+# ML-DSA zetas[0..4] (FIPS 204 appendix B, q = 8380417) in the three layouts
+# implementations ship: plain, Montgomery (x 2^32 mod q) in [0, q), and
+# Montgomery centered (pq-crystals reference).
+MLDSA_PLAIN = "const int32_t zp[5] = {1, 4808194, 3765607, 3761513, 5178923};"
+MLDSA_MONT = "const int32_t zm[5] = {0, 25847, 5771523, 7861508, 237124};"
+MLDSA_CENTERED = "const int32_t zc[5] = {0, 25847, -2608894, -518909, 237124};"
+MLDSA_3 = "const int32_t z3[3] = {25847, -2608894, -518909};"
 
 
 def _build(tmp_path, *decls, name="t"):
@@ -91,6 +98,15 @@ def test_big_endian_table(tmp_path):
 def test_falsify_partial_table_is_not_a_hit(tmp_path):
     """Two of SHA-256's K words is a chance-level match, not a table."""
     assert sniff_target(_build(tmp_path, SHA256_K_2)) == set()
+
+
+@pytest.mark.parametrize("table", [MLDSA_PLAIN, MLDSA_MONT, MLDSA_CENTERED])
+def test_detects_mldsa_zetas(tmp_path, table):
+    assert sniff_target(_build(tmp_path, table)) == {A.MLDSA}
+
+
+def test_falsify_three_mldsa_zetas_are_not_a_table(tmp_path):
+    assert sniff_target(_build(tmp_path, MLDSA_3)) == set()
 
 
 def test_falsify_plain_binary_is_empty(tmp_path):
@@ -172,3 +188,23 @@ def test_fuzzer_auto_without_hash_stays_off(tmp_path):
             cmplog=False,  # no FIFO left in ~/.cache
         )
     assert f.hlx_algo is None
+
+
+def test_fuzzer_arms_mldsa_sig_mutate_from_target(tmp_path):
+    from fuzzer_tool.services.fuzzer import Fuzzer
+
+    targets = {"mldsa": _build(tmp_path, MLDSA_CENTERED), "crc": _build(tmp_path, CRC32, name="u")}
+    live = {}
+    for key, target in targets.items():
+        with patch("os.access", return_value=True):
+            f = Fuzzer(
+                target=target,
+                corpus_dir=str(tmp_path / key / "corpus"),
+                crashes_dir=str(tmp_path / key / "crashes"),
+                max_len=8192,
+                timeout=1,
+                cmplog=False,  # no FIFO left in ~/.cache
+            )
+        live[key] = getattr(f, "_live_formats", set())
+    assert "mldsa_sig_mutate" in live["mldsa"]
+    assert "mldsa_sig_mutate" not in live["crc"]
