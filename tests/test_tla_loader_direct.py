@@ -91,6 +91,20 @@ def test_loader_direct_mutants_are_caught(tmp_path, monkeypatch, name, old, new,
     assert invariant in found
 
 
+@needs_tlc
+def test_regression_loader_fast_syscall_jump(tmp_path, monkeypatch):
+    """The old blocked_in_syscall: a pc on any syscall insn read as a parked wait.
+
+    A tick just before ASAN's mmap under its region mutex then jumped.
+    """
+    old = "        if self._rt and not self._blocked and self._deferred < 1:  # LIBC_DEFER_TICKS"
+    new = "        if self._rt and not (self._blocked or self._fast) and self._deferred < 1:"
+    assert _SRC.count(old) == 1
+    path = tmp_path / "loader_mutant_fast_syscall.py"
+    path.write_text(_SRC.replace(old, new))
+    assert "NoLeakedLock" in _violations(_load(path, monkeypatch), tmp_path / "fast")
+
+
 # ── C drift check (tools/c_frontend.py, tree-sitter-c) ──────────────
 def _drift(c_text: str, monkeypatch) -> list[str]:
     pytest.importorskip("tree_sitter_c")

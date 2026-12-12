@@ -68,6 +68,7 @@ Timeout enforcement:
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <sys/auxv.h>
+#include <sys/syscall.h>
 #include <link.h>
 #include <ucontext.h>
 #include <pthread.h>
@@ -286,19 +287,40 @@ static uintptr_t pc_of(void *uc) {
 #endif
 }
 
+/* Syscalls that park the thread: a restarted one holds no allocator lock.
+ * Fast ones (mmap, madvise, munmap) are absent: ASAN issues them under its
+ * region mutex, and a tick landing just before one also sees the pc on the
+ * syscall instruction. Unlisted: defer, capped by LIBC_DEFER_TICKS. */
+static const long parking_nrs[] = {
+    SYS_read, SYS_readv, SYS_pread64, SYS_futex, SYS_nanosleep, SYS_clock_nanosleep,
+    SYS_restart_syscall, SYS_ppoll, SYS_pselect6, SYS_epoll_pwait, SYS_wait4, SYS_waitid,
+    SYS_accept, SYS_accept4, SYS_recvfrom, SYS_recvmsg, SYS_connect, SYS_rt_sigsuspend,
+    SYS_rt_sigtimedwait, SYS_msgrcv, SYS_semtimedop, SYS_flock,
+#ifdef SYS_poll
+    SYS_poll, SYS_select, SYS_epoll_wait, SYS_pause,
+#endif
+};
+
+static int parks(long nr) {
+    for (size_t i = 0; i < sizeof parking_nrs / sizeof *parking_nrs; i++)
+        if (parking_nrs[i] == nr) return 1;
+    return 0;
+}
+
 /* The signal interrupted a blocking syscall: pc is on the syscall
- * instruction (restart pending), or just past it returning -EINTR. Text
- * bytes, always readable; pc - 2/4 checked against the span start lo. */
+ * instruction with a parking syscall pending restart (x86_64: RAX, aarch64:
+ * x8), or just past it returning -EINTR. Text bytes, always readable;
+ * pc - 2/4 checked against the span start lo. */
 static int blocked_in_syscall(void *uc, uintptr_t pc, uintptr_t lo) {
 #if defined(__x86_64__)
     const uint8_t *p = (const uint8_t *)pc;   /* syscall = 0f 05 */
     long ret = (long)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RAX];
-    if (p[0] == 0x0f && p[1] == 0x05) return 1;
+    if (p[0] == 0x0f && p[1] == 0x05) return parks(ret);
     return pc - 2 >= lo && p[-2] == 0x0f && p[-1] == 0x05 && ret == -EINTR;
 #elif defined(__aarch64__)
     const uint32_t *p = (const uint32_t *)pc; /* svc #0 = d4000001 */
     long ret = (long)((ucontext_t *)uc)->uc_mcontext.regs[0];
-    if (p[0] == 0xd4000001u) return 1;
+    if (p[0] == 0xd4000001u) return parks((long)((ucontext_t *)uc)->uc_mcontext.regs[8]);
     return pc - 4 >= lo && p[-1] == 0xd4000001u && ret == -EINTR;
 #else
     (void)uc;
