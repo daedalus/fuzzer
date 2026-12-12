@@ -1019,6 +1019,7 @@ class TestTargetFormatOperators:
         "sql_mutate": (b"  select 1", b"selection 1"),
         "ecdsa_field_mutate": (b"\x10\x00\x02" + bytes(40), b"\x40\x00\x02" + bytes(40)),
         "mldsa_sig_mutate": (_mldsa_sig(), bytes(2420)),
+        "mlkem_key_mutate": (b"\x01\x10\x00" * 256 + bytes(range(32)), b"\xff" * 800),
         "ecdsa_sig_mutate": (
             b"\x30\x06\x02\x01\x05\x02\x01\x07",
             b"\x30\x06\x02\x01\x00\x02\x01\x07",

@@ -5620,6 +5620,12 @@ class OperatorEngine:
         out = mldsa_sig_mutate(bytes(buf), self.ctx._rng)
         return self._or_declined("mldsa_sig_mutate", out, buf)
 
+    def _op_mlkem_key_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.mlkem import mlkem_key_mutate  # noqa: PLC0415
+
+        out = mlkem_key_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("mlkem_key_mutate", out, buf)
+
     def _op_ecdsa_sig_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.ecdsa import curves_for, ecdsa_sig_mutate  # noqa: PLC0415
 

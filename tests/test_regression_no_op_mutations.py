@@ -558,6 +558,8 @@ def _battery() -> list[bytes]:
         _png_idat(),
         # mldsa_sig_mutate: a canonical hint block and in-bound z at the tail.
         _mldsa_sig(),
+        # mlkem_key_mutate: ML-KEM-512 ek, coefficients 1, rho 00..1f.
+        b"\x01\x10\x00" * 256 + bytes(range(32)),
         # ecdsa_sig_mutate / ec_point_mutate: DER (r=5, s=7) and secp256k1 G.
         b"\x30\x06\x02\x01\x05\x02\x01\x07",
         b"\x04" + SECP256K1.gx.to_bytes(32, "big") + SECP256K1.gy.to_bytes(32, "big"),
