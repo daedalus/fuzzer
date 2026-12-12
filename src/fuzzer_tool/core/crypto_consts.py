@@ -45,6 +45,7 @@ class CryptoAlgo(enum.Enum):
     CRC32 = "crc32"
     AES = "aes"
     MLDSA = "mldsa"  # FIPS 204 NTT zetas
+    MLKEM = "mlkem"  # FIPS 203 NTT zetas
     SECP256K1 = "secp256k1"
     P256 = "p256"  # secp256r1 / prime256v1
 
@@ -67,10 +68,12 @@ class _Mark(enum.Enum):
     CRC32_TABLE = enum.auto()
     AES_SBOX = enum.auto()
     MLDSA_ZETAS = enum.auto()
+    MLKEM_ZETAS = enum.auto()
     SECP256K1_CONST = enum.auto()
     P256_CONST = enum.auto()
 
 
+_U16 = 2
 _U32 = 4
 _U64 = 8
 
@@ -111,6 +114,11 @@ AES_SBOX_HEAD = bytes.fromhex("637c777bf26b6fc53001672bfed7ab76")  # FIPS 197 ro
 MLDSA_ZETAS_PLAIN = (4808194, 3765607, 3761513, 5178923)  # spec values
 MLDSA_ZETAS_MONT = (25847, 5771523, 7861508, 237124)  # x 2^32 mod q
 MLDSA_ZETAS_CENTERED = (25847, -2608894, -518909, 237124)  # pq-crystals ref
+# ML-KEM zetas[1..8] = 17^brv7(i) mod 3329 (FIPS 203 appendix A). 16-bit
+# words: eight give the 128 bits four int32 ML-DSA zetas give.
+MLKEM_ZETAS_PLAIN = (1729, 2580, 3289, 2642, 630, 1897, 848, 1062)  # spec values
+MLKEM_ZETAS_MONT = (2571, 2970, 1812, 1493, 1422, 287, 202, 3158)  # x 2^16 mod q
+MLKEM_ZETAS_CENTERED = (-758, -359, -1517, 1493, 1422, 287, 202, -171)  # pq-crystals ref
 
 
 def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
@@ -123,6 +131,12 @@ def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
 def _int32s(*tables: tuple[int, ...]) -> tuple[bytes, ...]:
     """LE/BE layouts of signed int32 tables (two's complement)."""
     words = (_words(tuple(v & 0xFFFFFFFF for v in t), _U32) for t in tables)
+    return tuple(dict.fromkeys(nd for pair in words for nd in pair))
+
+
+def _int16s(*tables: tuple[int, ...]) -> tuple[bytes, ...]:
+    """LE/BE layouts of signed int16 tables (two's complement)."""
+    words = (_words(tuple(v & 0xFFFF for v in t), _U16) for t in tables)
     return tuple(dict.fromkeys(nd for pair in words for nd in pair))
 
 
@@ -153,6 +167,7 @@ _SIGS: dict[_Mark, tuple[bytes, ...]] = {
     _Mark.CRC32_TABLE: _words(CRC32_TABLE_HEAD, _U32),
     _Mark.AES_SBOX: (AES_SBOX_HEAD,),
     _Mark.MLDSA_ZETAS: _int32s(MLDSA_ZETAS_PLAIN, MLDSA_ZETAS_MONT, MLDSA_ZETAS_CENTERED),
+    _Mark.MLKEM_ZETAS: _int16s(MLKEM_ZETAS_PLAIN, MLKEM_ZETAS_MONT, MLKEM_ZETAS_CENTERED),
     # Field prime and order. LE bytes = LE 32/64-bit limb arrays (OpenSSL BN);
     # BE = byte strings. 52-bit limbs (libsecp256k1) are not covered.
     _Mark.SECP256K1_CONST: _u256(SECP256K1.p, SECP256K1.n),
@@ -172,6 +187,7 @@ _DIRECT = {
     _Mark.CRC32_TABLE: CryptoAlgo.CRC32,
     _Mark.AES_SBOX: CryptoAlgo.AES,
     _Mark.MLDSA_ZETAS: CryptoAlgo.MLDSA,
+    _Mark.MLKEM_ZETAS: CryptoAlgo.MLKEM,
     _Mark.SECP256K1_CONST: CryptoAlgo.SECP256K1,
     _Mark.P256_CONST: CryptoAlgo.P256,
 }

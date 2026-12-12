@@ -6165,9 +6165,12 @@ class OperatorEngine:
         return self._regularity(montgomery_word_mutate, buf)
 
     def _op_ntt_poly_mutate(self, buf, _byte_idx, _data):
-        from fuzzer_tool.core.mutations.ntt_poly import ntt_poly_mutate
+        from fuzzer_tool.core.mutations.ntt_poly import fields_for, ntt_poly_mutate
 
-        return self._regularity(ntt_poly_mutate, buf)
+        # Detected ML-DSA / ML-KEM zetas narrow the draw to that field.
+        fields = fields_for(self.ctx.crypto_algos)
+        out = ntt_poly_mutate(bytes(buf), rng=self.ctx._rng, fields=fields)
+        return bytearray(out[: self.ctx.max_len or None])
 
     def _op_prime_inject(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.prime_inject import prime_inject

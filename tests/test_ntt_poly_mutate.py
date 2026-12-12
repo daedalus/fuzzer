@@ -197,3 +197,45 @@ class TestPqFields:
 
         assert out[:4] == data[:4]
         assert out[32:34] == MLKEM_Q.to_bytes(2, "big")
+
+
+class TestDetectedFields:
+    """``fields_for``: a target's detected scheme narrows the field draw."""
+
+    def test_detected_schemes_pick_their_fields(self):
+        from fuzzer_tool.core.crypto_consts import CryptoAlgo as A
+        from fuzzer_tool.core.mutations.ntt_poly import fields_for
+
+        assert fields_for({A.MLKEM}) == (_MLKEM,)
+        assert fields_for({A.MLDSA}) == (_MLDSA,)
+        assert fields_for({A.MLDSA, A.MLKEM, A.SHA256}) == (_MLDSA, _MLKEM)
+
+    def test_falsification_no_pq_scheme_keeps_all_fields(self):
+        from fuzzer_tool.core.crypto_consts import CryptoAlgo as A
+        from fuzzer_tool.core.mutations.ntt_poly import _FIELD_IDXS, fields_for
+
+        assert fields_for(frozenset()) == _FIELD_IDXS
+        assert fields_for({A.SHA256, A.KECCAK}) == _FIELD_IDXS
+
+    def test_restricted_draw_indexes_the_subset(self):
+        """choice index 0 over (ML-KEM,) is ML-KEM, not the default field."""
+        rng = ScriptedRng(randints=[200, 64, 0, 0, 0], choice_idxs=[0])
+        out = ntt_poly_mutate(bytes(512), rng, fields=(_MLKEM,))
+
+        assert out[64:68] == MLKEM_Q.to_bytes(2, "big") + MLKEM_ZETA.to_bytes(2, "big")
+
+    def test_adversarial_handler_uses_detected_scheme(self):
+        """ML-KEM target: the handler's first draw lands on q = 3329."""
+        from fuzzer_tool.core.crypto_consts import CryptoAlgo as A
+        from fuzzer_tool.services.operators import OperatorEngine
+        from tests.test_regression_operator_registry import _MockFuzzer
+
+        f = _MockFuzzer()
+        f.max_len = 4096
+        f.crypto_algos = frozenset({A.MLKEM})
+        f._rng = ScriptedRng(randints=[200, 64, 0, 0, 0], choice_idxs=[0])
+        data = bytes(512)
+
+        out = REGISTRY.dispatch(OperatorEngine(f))["ntt_poly_mutate"](bytearray(data), 0, data)
+
+        assert bytes(out[64:68]) == MLKEM_Q.to_bytes(2, "big") + MLKEM_ZETA.to_bytes(2, "big")

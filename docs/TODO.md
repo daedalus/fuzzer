@@ -534,7 +534,7 @@ Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
 - [x] **`mldsa_sig` mutator** — shipped as `mldsa_sig_mutate` (2026-12-12). Open: sk coeff > 2η (private-key layout); measure on a real target (needs the ML-DSA target).
 - [ ] **ML-DSA seeds** (`tools/corpus_mldsa.py`) — NIST vectors → `~/fuzzing/corpus_mldsa/`.
 - [x] **`ntt_poly` PQ params** — shipped (2026-12-12): ML-DSA and ML-KEM fields.
-- [x] **`crypto_consts` ML-DSA zetas** — shipped (2026-12-12): `CryptoAlgo.MLDSA`, `arm_crypto` arms `mldsa_sig_mutate`. Open: ML-KEM zetas.
+- [x] **`crypto_consts` ML-DSA zetas** — shipped (2026-12-12): `CryptoAlgo.MLDSA`, `arm_crypto` arms `mldsa_sig_mutate`. ML-KEM zetas shipped too (`CryptoAlgo.MLKEM`; narrows `ntt_poly_mutate`). Open: an ML-KEM structure-aware mutator (ciphertext / ek, `ByteDecode12` coefficients ≥ q) for `arm_crypto` to arm.
 - Skip: Keccak, C-vs-Rust differential, per-exec Python reference.
 
 ## ECDSA curve mutators (2026-12-12)

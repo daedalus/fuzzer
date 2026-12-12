@@ -16,8 +16,10 @@ for EC scalar ladders).
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import NamedTuple
 
+from fuzzer_tool.core.crypto_consts import CryptoAlgo
 from fuzzer_tool.core.mutations.structured import _region, _splice
 from fuzzer_tool.core.ntt import DEFAULT_MOD, DEFAULT_ROOT, ntt
 
@@ -48,6 +50,9 @@ _FIELDS = (
 )
 
 _FIELD_IDXS = tuple(range(len(_FIELDS)))
+
+#: Scheme detected in the target (``crypto_consts``) -> its field index.
+_ALGO_FIELDS = {CryptoAlgo.MLDSA: 1, CryptoAlgo.MLKEM: 2}
 
 #: 4-byte big-endian encodings of the default NTT parameters.
 _MOD_BE = DEFAULT_MOD.to_bytes(4, "big")
@@ -132,7 +137,16 @@ def _transform_region(data: bytes, rng, fld: _Field) -> bytes | None:
     return _splice(data, offset, block)
 
 
-def ntt_poly_mutate(data: bytes, rng) -> bytes:
+def fields_for(algos: Collection[CryptoAlgo]) -> tuple[int, ...]:
+    """Field indices of the target's PQ schemes; all fields when none.
+
+    Example: ``fields_for({CryptoAlgo.MLKEM}) == (2,)``.
+    """
+    found = tuple(i for a, i in _ALGO_FIELDS.items() if a in algos)
+    return found or _FIELD_IDXS
+
+
+def ntt_poly_mutate(data: bytes, rng, fields: tuple[int, ...] = _FIELD_IDXS) -> bytes:
     """Inject NTT constants or rewrite a coefficient region via the NTT.
 
     Fields: the default prime, ML-DSA (q = 8380417) and ML-KEM (q = 3329,
@@ -143,6 +157,7 @@ def ntt_poly_mutate(data: bytes, rng) -> bytes:
     Args:
         data: Input buffer.
         rng: ``RandPool`` (or ScriptedRng in tests).
+        fields: ``_FIELDS`` indices to draw from (``fields_for``).
 
     Returns:
         Mutated buffer.  Length is preserved when the transform path is
@@ -154,7 +169,7 @@ def ntt_poly_mutate(data: bytes, rng) -> bytes:
     # Prefer the transform when the field is already present (so subsequent
     # coverage has a recognised field); otherwise inject it so later
     # selections can transform.
-    idx = rng.choice(_FIELD_IDXS)
+    idx = rng.choice(fields)
     if _has(data, idx):
         transformed = _transform_region(data, rng, _FIELDS[idx])
         if transformed is not None:
