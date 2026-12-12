@@ -324,11 +324,16 @@ _COBS_FULL = 0xFF
 
 def _cobs_enc(span: bytes) -> bytes:
     out = bytearray()
+    step = _COBS_FULL - 1
     for chunk in span.split(b"\x00"):
-        while len(chunk) >= _COBS_FULL - 1:
-            out += bytes((_COBS_FULL,)) + chunk[: _COBS_FULL - 1]
-            chunk = chunk[_COBS_FULL - 1 :]
-        out += bytes((len(chunk) + 1,)) + chunk
+        # Full 254-byte blocks by offset: re-slicing the tail was O(n^2).
+        tail = len(chunk) - len(chunk) % step
+        for off in range(0, tail, step):
+            out.append(_COBS_FULL)
+            out += chunk[off : off + step]
+
+        out.append(len(chunk) - tail + 1)
+        out += chunk[tail:]
     return bytes(out)
 
 

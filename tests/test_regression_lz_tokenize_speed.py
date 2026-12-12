@@ -14,13 +14,13 @@ from fuzzer_tool.core.mutations.structured import _lz_tokenize
 _MIN_MATCH = 3
 
 
-def _naive(block: bytearray, min_match: int, max_match: int) -> list[tuple]:
-    """The pre-fix parser, verbatim: the oracle."""
+def _naive(block: bytearray, min_match: int, max_match: int, window: int = 32768) -> list[tuple]:
+    """The pre-fix parser, verbatim but for the window parameter: the oracle."""
     tokens: list[tuple] = []
     i = 0
     while i < len(block):
         best_dist, best_len = 0, 0
-        search_start = max(0, i - 32768)
+        search_start = max(0, i - window)
         for j in range(search_start, i):
             match_len = 0
             while (
@@ -98,3 +98,23 @@ def test_4k_block_is_fast():
     """Adversarial: the profiled size; naive took ~100 ms here (~4 ms now)."""
     block = _lcg_bytes(4096, 3, 16)
     assert _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 64)) < 0.05
+
+
+_SMALL_WINDOW = 16  # lets a short block cross the window edge many times
+
+
+@pytest.mark.parametrize("name", ["low_entropy", "all_zero", "overlapping_run", "text"])
+def test_regression_lz_tokenize_window_edge_matches_naive(monkeypatch, name):
+    """Chain entries leaving the window are skipped, not matched."""
+    import fuzzer_tool.core.mutations.structured as structured
+
+    monkeypatch.setattr(structured, "_LZ_WINDOW", _SMALL_WINDOW)
+    block = _CASES[name]
+    want = _naive(bytearray(block), _MIN_MATCH, 8, window=_SMALL_WINDOW)
+    assert _lz_tokenize(bytearray(block), _MIN_MATCH, 8) == want
+
+
+def test_regression_lz_tokenize_past_window_is_fast():
+    """Adversarial: 128 KB of zeros walked every stale chain entry (~0.4 s)."""
+    block = bytearray(128 << 10)
+    assert _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 258)) < 0.1
