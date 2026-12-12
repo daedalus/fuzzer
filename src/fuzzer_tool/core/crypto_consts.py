@@ -46,6 +46,7 @@ class CryptoAlgo(enum.Enum):
     AES = "aes"
     MLDSA = "mldsa"  # FIPS 204 NTT zetas
     MLKEM = "mlkem"  # FIPS 203 NTT zetas
+    SLHDSA = "slhdsa"  # FIPS 205 parameter-set names
     SECP256K1 = "secp256k1"
     P256 = "p256"  # secp256r1 / prime256v1
 
@@ -69,6 +70,7 @@ class _Mark(enum.Enum):
     AES_SBOX = enum.auto()
     MLDSA_ZETAS = enum.auto()
     MLKEM_ZETAS = enum.auto()
+    SLHDSA_NAME = enum.auto()
     SECP256K1_CONST = enum.auto()
     P256_CONST = enum.auto()
 
@@ -119,6 +121,10 @@ MLDSA_ZETAS_CENTERED = (25847, -2608894, -518909, 237124)  # pq-crystals ref
 MLKEM_ZETAS_PLAIN = (1729, 2580, 3289, 2642, 630, 1897, 848, 1062)  # spec values
 MLKEM_ZETAS_MONT = (2571, 2970, 1812, 1493, 1422, 287, 202, 3158)  # x 2^16 mod q
 MLKEM_ZETAS_CENTERED = (-758, -359, -1517, 1493, 1422, 287, 202, -171)  # pq-crystals ref
+# SLH-DSA has no tables (hash-only): parameter-set name prefixes in rodata
+# ("SLH-DSA-SHA2-128s" OpenSSL, "SPHINCS+-SHAKE-256f-simple" liboqs).
+# pq-crystals ref carries none.
+SLHDSA_NAMES = (b"SLH-DSA-", b"SPHINCS+")
 
 
 def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
@@ -168,6 +174,7 @@ _SIGS: dict[_Mark, tuple[bytes, ...]] = {
     _Mark.AES_SBOX: (AES_SBOX_HEAD,),
     _Mark.MLDSA_ZETAS: _int32s(MLDSA_ZETAS_PLAIN, MLDSA_ZETAS_MONT, MLDSA_ZETAS_CENTERED),
     _Mark.MLKEM_ZETAS: _int16s(MLKEM_ZETAS_PLAIN, MLKEM_ZETAS_MONT, MLKEM_ZETAS_CENTERED),
+    _Mark.SLHDSA_NAME: SLHDSA_NAMES,
     # Field prime and order. LE bytes = LE 32/64-bit limb arrays (OpenSSL BN);
     # BE = byte strings. 52-bit limbs (libsecp256k1) are not covered.
     _Mark.SECP256K1_CONST: _u256(SECP256K1.p, SECP256K1.n),
@@ -188,6 +195,7 @@ _DIRECT = {
     _Mark.AES_SBOX: CryptoAlgo.AES,
     _Mark.MLDSA_ZETAS: CryptoAlgo.MLDSA,
     _Mark.MLKEM_ZETAS: CryptoAlgo.MLKEM,
+    _Mark.SLHDSA_NAME: CryptoAlgo.SLHDSA,
     _Mark.SECP256K1_CONST: CryptoAlgo.SECP256K1,
     _Mark.P256_CONST: CryptoAlgo.P256,
 }

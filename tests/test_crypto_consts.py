@@ -64,6 +64,10 @@ MLKEM_CENTERED_BE = (
     " 0xd505, 0x8e05, 0x1f01, 0xca00, 0x55ff};"
 )
 MLKEM_4 = "const int16_t k4[4] = {-758, -359, -1517, 1493};"
+# SLH-DSA has no tables: parameter-set names in rodata (OpenSSL, liboqs).
+SLHDSA_NAME = 'const char slh_s[18] = "SLH-DSA-SHA2-128s";'
+SPHINCS_NAME = 'const char sph_s[26] = "SPHINCS+-SHAKE-256f-simple";'
+SLHDSA_STEM = 'const char slh_x[7] = "SLH-DS";'
 # secp256k1 field prime as BE bytes (SEC 2); P-256 order as LE 64-bit limbs
 # (OpenSSL BN layout, FIPS 186-4 D.1.2.3). Half a constant is not a table.
 K1_P_BE = (
@@ -140,6 +144,15 @@ def test_adversarial_mlkem_zetas_big_endian(tmp_path):
 def test_falsify_four_mlkem_zetas_are_not_a_table(tmp_path):
     """64 bits of int16 zetas: chance level, like two SHA-256 K words."""
     assert sniff_target(_build(tmp_path, MLKEM_4)) == set()
+
+
+@pytest.mark.parametrize("name", [SLHDSA_NAME, SPHINCS_NAME])
+def test_detects_slhdsa_names(tmp_path, name):
+    assert sniff_target(_build(tmp_path, name)) == {A.SLHDSA}
+
+
+def test_falsify_slhdsa_stem_is_not_a_name(tmp_path):
+    assert sniff_target(_build(tmp_path, SLHDSA_STEM)) == set()
 
 
 def test_detects_ec_curve_constants(tmp_path):

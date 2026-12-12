@@ -1020,6 +1020,10 @@ class TestTargetFormatOperators:
         "ecdsa_field_mutate": (b"\x10\x00\x02" + bytes(40), b"\x40\x00\x02" + bytes(40)),
         "mldsa_sig_mutate": (_mldsa_sig(), bytes(2420)),
         "mlkem_key_mutate": (b"\x01\x10\x00" * 256 + bytes(range(32)), b"\xff" * 800),
+        "slhdsa_sig_mutate": (
+            bytes((i * 167 + (i >> 8) * 13) % 256 for i in range(7856)),
+            bytes(7856),
+        ),
         "ecdsa_sig_mutate": (
             b"\x30\x06\x02\x01\x05\x02\x01\x07",
             b"\x30\x06\x02\x01\x00\x02\x01\x07",
@@ -1074,7 +1078,9 @@ class TestTargetFormatOperators:
             buf = bytearray(hit)
             out = dispatch[op](buf, 0, bytes(hit))
             result = buf if out is None else out
-            assert len(result) <= fuzzer.max_len, op
+            # A declined op leaves the input as is: SLH-DSA's smallest
+            # signature (7856) is over this cap, so the bound is the larger.
+            assert len(result) <= max(fuzzer.max_len, len(hit)), op
 
     def test_regression_sql_sniffer_rejects_database_image(self):
         """sqlite_read.c routes a DB image to the file reader, not the SQL parser."""
