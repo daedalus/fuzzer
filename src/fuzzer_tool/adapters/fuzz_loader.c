@@ -290,9 +290,12 @@ static uintptr_t pc_of(void *uc) {
 /* Syscalls that park the thread: a restarted one holds no allocator lock.
  * Fast ones (mmap, madvise, munmap) are absent: ASAN issues them under its
  * region mutex, and a tick landing just before one also sees the pc on the
- * syscall instruction. Unlisted: defer, capped by LIBC_DEFER_TICKS. */
+ * syscall instruction. Unlisted: defer, capped by LIBC_DEFER_TICKS.
+ * futex is op-aware: only the waiting ops park (FUTEX_WAIT / WAIT_BITSET /
+ * LOCK_PI); a fast FUTEX_WAKE / CMP_REQUEUE returning under a runtime lock
+ * must defer like any other fast call (PR #568 review). */
 static const long parking_nrs[] = {
-    SYS_read, SYS_readv, SYS_pread64, SYS_futex, SYS_nanosleep, SYS_clock_nanosleep,
+    SYS_read, SYS_readv, SYS_pread64, SYS_nanosleep, SYS_clock_nanosleep,
     SYS_restart_syscall, SYS_ppoll, SYS_pselect6, SYS_epoll_pwait, SYS_wait4, SYS_waitid,
     SYS_accept, SYS_accept4, SYS_recvfrom, SYS_recvmsg, SYS_connect, SYS_rt_sigsuspend,
     SYS_rt_sigtimedwait, SYS_msgrcv, SYS_semtimedop, SYS_flock,
@@ -301,27 +304,67 @@ static const long parking_nrs[] = {
 #endif
 };
 
-static int parks(long nr) {
+#if defined(__x86_64__) || defined(__aarch64__)
+#ifdef SYS_futex
+static const long parking_futex_ops[] = {0 /* FUTEX_WAIT */, 6 /* LOCK_PI */, 9 /* WAIT_BITSET */};
+
+static int parks_futex(void *uc) {
+#    ifdef __x86_64__
+    long op = (long)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RSI];
+#    else
+    long op = (long)((ucontext_t *)uc)->uc_mcontext.regs[1];
+#    endif
+    op &= 0x7f;  /* FUTEX_PRIVATE_FLAG, FUTEX_CLOCK_REALTIME are OR-ed in */
+    for (size_t i = 0; i < sizeof parking_futex_ops / sizeof *parking_futex_ops; i++)
+        if (parking_futex_ops[i] == op) return 1;
+    return 0;
+}
+#    define PARKS_FUTEX_BODY \
+        if (nr == SYS_futex) return parks_futex(uc);
+#else
+#    define PARKS_FUTEX_BODY
+#endif
+
+static int parks(void *uc, long nr) {
+    PARKS_FUTEX_BODY
+    (void)uc;
     for (size_t i = 0; i < sizeof parking_nrs / sizeof *parking_nrs; i++)
         if (parking_nrs[i] == nr) return 1;
     return 0;
 }
+#else
+static int parks(void *uc, long nr) {
+    (void)uc;
+    for (size_t i = 0; i < sizeof parking_nrs / sizeof *parking_nrs; i++)
+        if (parking_nrs[i] == nr) return 1;
+    return 0;
+}
+#endif
 
 /* The signal interrupted a blocking syscall: pc is on the syscall
  * instruction with a parking syscall pending restart (x86_64: RAX, aarch64:
- * x8), or just past it returning -EINTR. Text bytes, always readable;
- * pc - 2/4 checked against the span start lo. */
+ * x8). Past the instruction returning -EINTR the number is gone on x86_64
+ * (RAX holds the return), so nothing there can be certified parked and it
+ * defers; on aarch64 x8 survives, and the allowlist applies. Text bytes,
+ * always readable; pc - 4 checked against the span start lo. */
 static int blocked_in_syscall(void *uc, uintptr_t pc, uintptr_t lo) {
 #if defined(__x86_64__)
     const uint8_t *p = (const uint8_t *)pc;   /* syscall = 0f 05 */
     long ret = (long)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RAX];
-    if (p[0] == 0x0f && p[1] == 0x05) return parks(ret);
-    return pc - 2 >= lo && p[-2] == 0x0f && p[-1] == 0x05 && ret == -EINTR;
+    if (p[0] == 0x0f && p[1] == 0x05) return parks(uc, ret);
+    /* Just past a syscall returning -EINTR: the number is gone (RAX holds
+     * the return value), so a parking wait cannot be told from a fast
+     * runtime call (FUTEX_WAKE interrupted) that still holds a lock. Jumping
+     * there recreated the wedge the allowlist exists to prevent (PR #568
+     * review); defer instead, capped by LIBC_DEFER_TICKS. */
+    return 0;
 #elif defined(__aarch64__)
     const uint32_t *p = (const uint32_t *)pc; /* svc #0 = d4000001 */
     long ret = (long)((ucontext_t *)uc)->uc_mcontext.regs[0];
-    if (p[0] == 0xd4000001u) return parks((long)((ucontext_t *)uc)->uc_mcontext.regs[8]);
-    return pc - 4 >= lo && p[-1] == 0xd4000001u && ret == -EINTR;
+    if (p[0] == 0xd4000001u) return parks(uc, (long)((ucontext_t *)uc)->uc_mcontext.regs[8]);
+    /* x8 keeps the syscall number after return: the allowlist applies. */
+    return pc - 4 >= lo && p[-1] == 0xd4000001u && ret == -EINTR
+           && parks((long)((ucontext_t *)uc)->uc_mcontext.regs[8]);
 #else
     (void)uc;
     (void)pc;

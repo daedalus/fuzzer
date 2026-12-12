@@ -409,24 +409,31 @@ def test_unbound_guard_is_caught(tmp_path):
 # Prints one line per number: "<nr> <tick_us>" (0 = jump now).
 _PROBE = r"""
 #include <sys/syscall.h>
-static long probe(long nr) {
+static long probe(long nr, long arg2) {
     const uint8_t *p = (const uint8_t *)&syscall;
     while (!(p[0] == 0x0f && p[1] == 0x05)) p++;   /* first syscall insn */
     ucontext_t uc = {0};
     uc.uc_mcontext.gregs[REG_RIP] = (greg_t)p;
     uc.uc_mcontext.gregs[REG_RAX] = nr;
+    uc.uc_mcontext.gregs[REG_RSI] = arg2;   /* futex op / second argument */
     libc_deferred = 0;
     return defer_tick(&uc);
 }
 int main(void) {
     map_runtime_spans();
     long nrs[] = {SYS_mmap, SYS_munmap, SYS_madvise, SYS_futex, SYS_read, SYS_restart_syscall};
-    for (unsigned i = 0; i < sizeof nrs / sizeof *nrs; i++) printf("%ld %ld\n", nrs[i], probe(nrs[i]));
+    /* SYS_futex twice: op 0 (FUTEX_WAIT, parks) and op 1 (FUTEX_WAKE, fast). */
+    long ops[] = {0, 0, 0, 0, 1, 0, 0};
+    for (unsigned i = 0; i < sizeof nrs / sizeof *nrs; i++)
+        printf("%ld %ld\n", nrs[i], probe(nrs[i], ops[i]));
+    printf("%ld %ld\n", SYS_futex, probe(SYS_futex, 1));
     return 0;
 }
 """
 _ALLOCATOR_NRS = ("SYS_mmap", "SYS_munmap", "SYS_madvise")  # issued under ASAN's region mutex
-_BLOCKING_NRS = ("SYS_futex", "SYS_read", "SYS_restart_syscall")  # a parked wait: no lock
+_BLOCKING_NRS = ("SYS_read", "SYS_restart_syscall")  # a parked wait: no lock
+# futex is op-aware (PR #568 review): WAIT parks, WAKE is a fast call.
+_FUTEX_WAIT_NR, _FUTEX_WAKE_NR = "SYS_futex_wait", "SYS_futex_wake"
 
 
 def _probe_ticks(tmp: Path) -> dict[str, int]:
@@ -439,7 +446,9 @@ def _probe_ticks(tmp: Path) -> dict[str, int]:
         [str(exe)], capture_output=True, text=True, check=True, timeout=_REPLY_TIMEOUT
     )
     ticks = [int(ln.split()[1]) for ln in out.stdout.splitlines()]
-    return dict(zip(_ALLOCATOR_NRS + _BLOCKING_NRS, ticks, strict=True))
+    return dict(
+        zip(_ALLOCATOR_NRS + (_FUTEX_WAIT_NR, _FUTEX_WAKE_NR) + _BLOCKING_NRS, ticks, strict=True)
+    )
 
 
 @pytest.mark.skipif(os.uname().machine != "x86_64", reason="forges an x86_64 ucontext")
@@ -456,3 +465,7 @@ def test_regression_jump_before_mmap(tmp_path):
     # Control (Hard Rule 46): a restarted blocking wait still jumps at once.
     assert {nr: ticks[nr] for nr in _BLOCKING_NRS} == dict.fromkeys(_BLOCKING_NRS, 0)
     assert all(ticks[nr] > 0 for nr in _ALLOCATOR_NRS), ticks
+    # Futex is op-aware: a parked FUTEX_WAIT jumps, a fast FUTEX_WAKE (the
+    # probe's RSI distinguishes them) defers like the allocator calls.
+    assert ticks[_FUTEX_WAIT_NR] == 0, ticks
+    assert ticks[_FUTEX_WAKE_NR] > 0, ticks
