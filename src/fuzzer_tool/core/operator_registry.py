@@ -55,6 +55,8 @@ from fuzzer_tool.core.mutations.per import parse_per
 from fuzzer_tool.core.mutations.riff_fields import sniff_avi as _sniff_avi
 from fuzzer_tool.core.mutations.riff_fields import sniff_wav as _sniff_wav
 from fuzzer_tool.core.mutations.rpl import sniff_rpl as _sniff_rpl
+from fuzzer_tool.core.mutations.rsa import sniff_pkcs1_pad as _sniff_pkcs1_pad
+from fuzzer_tool.core.mutations.rsa import sniff_rsa_key as _sniff_rsa_key
 from fuzzer_tool.core.mutations.seq_mutate import split_msgs as _split_msgs
 from fuzzer_tool.core.mutations.tcpip import sniff_tcpip as _sniff_tcpip
 from fuzzer_tool.core.mutations.tlul import sniff_tlul as _sniff_tlul
@@ -311,6 +313,8 @@ _CATEGORIES: dict[str, set[str]] = {
         "mldsa_sig_mutate",
         "ecdsa_sig_mutate",
         "ec_point_mutate",
+        "rsa_key_mutate",
+        "rsa_pad_mutate",
         "tlul_mutate",
         "recompress_lz4",
         "recompress_png_idat",
@@ -930,6 +934,9 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     # DER ECDSA-Sig-Value anywhere; uncompressed secp256k1 / P-256 point anywhere.
     "ecdsa_sig_mutate": _sniff_der_sig,
     "ec_point_mutate": _sniff_ec_point,
+    # PKCS#1 RSA key DER anywhere; v1.5 block type 1 anywhere, type 2 at offset 0.
+    "rsa_key_mutate": _sniff_rsa_key,
+    "rsa_pad_mutate": _sniff_pkcs1_pad,
     # TL-UL hardware fuzzing instructions: no magic, the frames must decode.
     "tlul_mutate": _sniff_tlul,
     # known 32/64-bit modulus literal (NTT primes, 2^31-1, Goldilocks, ...), either endianness.

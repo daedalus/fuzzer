@@ -5633,6 +5633,18 @@ class OperatorEngine:
         out = ec_point_mutate(bytes(buf), self.ctx._rng, self._max_len())
         return self._or_declined("ec_point_mutate", out, buf)
 
+    def _op_rsa_key_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.rsa import rsa_key_mutate  # noqa: PLC0415
+
+        out = rsa_key_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("rsa_key_mutate", out, buf)
+
+    def _op_rsa_pad_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.rsa import rsa_pad_mutate  # noqa: PLC0415
+
+        out = rsa_pad_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("rsa_pad_mutate", out, buf)
+
     def _op_x509_field_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.x509_fields import x509_field_mutate  # noqa: PLC0415
 

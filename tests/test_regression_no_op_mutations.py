@@ -561,6 +561,14 @@ def _battery() -> list[bytes]:
         # ecdsa_sig_mutate / ec_point_mutate: DER (r=5, s=7) and secp256k1 G.
         b"\x30\x06\x02\x01\x05\x02\x01\x07",
         b"\x04" + SECP256K1.gx.to_bytes(32, "big") + SECP256K1.gy.to_bytes(32, "big"),
+        # rsa_key_mutate / rsa_pad_mutate: 1024-bit public key, e=65537;
+        # EMSA-PKCS1-v1_5 block with a SHA-256 DigestInfo.
+        b"\x30\x81\x89\x02\x81\x81\x00\x80" + bytes(126) + b"\xb5\x02\x03\x01\x00\x01",
+        b"\x00\x01"
+        + b"\xff" * 8
+        + b"\x00"
+        + bytes.fromhex("3031300d060960864801650304020105000420")
+        + bytes(32),
         # vorbis_hdr_mutate: identification packet (type 1, "vorbis", 2 ch,
         # 44.1 kHz, blocksizes 2^8/2^11, framing). Was reached only by the
         # format trickle, so any change to the RNG stream dropped it.
