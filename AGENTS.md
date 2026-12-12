@@ -38,7 +38,7 @@ fuzzer, not just the target.
 13. Only run the full pytest suite if a file in the codebase was modified.
 14. Always after developing a new function and verify its correctness try to vectorize it after the fact, keep the fastest version.
 15. Always use the existing pickle machinery, avoid json.
-16. For random always use the prng in `src/fuzzer_tool/core/rand_pool.py`.
+16. For random always use the prng in `src/fuzzer_tool/core/rand_pool.py`. When no `rng` is passed, fall back to `get_default_rand_pool()` (`rng or get_default_rand_pool()`), never `RandPool()`: every unseeded `RandPool()` replays the same `_NO_SEED_FALLBACK` stream, so two fallbacks draw identical numbers. Enforced by `tests/test_regression_shared_fallback_stream.py`.
 17. Do not create artifacts in the source codebase dir.
 18. Always create corpus on ~/.
 19. Always make sure a new functionality is wired up where needed.
