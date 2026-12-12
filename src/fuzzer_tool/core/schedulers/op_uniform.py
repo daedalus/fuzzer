@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from fuzzer_tool.core.rand_pool import RandPool
+from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
 
 class UniformScheduler:
@@ -25,7 +25,7 @@ class UniformScheduler:
     supports_priors = False
 
     def __init__(self, rng: RandPool | None = None) -> None:
-        self._rng = rng or RandPool()
+        self._rng = rng or get_default_rand_pool()
         self._operator_counts: dict[str, list[float]] = {}
 
     def init_arm(self, name: str, prior_alpha: float = 1.0, prior_beta: float = 1.0) -> None:

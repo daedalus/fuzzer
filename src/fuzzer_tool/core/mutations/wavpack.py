@@ -22,7 +22,7 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import cast
 
-from fuzzer_tool.core.rand_pool import RandPool
+from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
 MAGIC = b"wvpk"
 SCAN_LIMIT = 4096
@@ -114,6 +114,6 @@ def mutate_wavpack(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes
 
 
 def mutate(data: bytes, max_len: int = 65536, rng: RandPool | None = None) -> bytes:
-    rng = rng or RandPool()
+    rng = rng or get_default_rand_pool()
     out = mutate_wavpack(data, max_len=max_len, rng=rng)
     return out if out is not None else data

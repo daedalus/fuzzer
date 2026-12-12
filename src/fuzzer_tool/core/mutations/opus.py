@@ -20,7 +20,7 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import cast
 
-from fuzzer_tool.core.rand_pool import RandPool
+from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
 _TOC_CODE_MASK = 0x03
 _MAX_FRAMES = 48  # RFC 6716 §3.2.5
@@ -96,6 +96,6 @@ def mutate_opus(data: bytes, max_len: int = 65536, *, rng: RandPool) -> bytes | 
 
 # Compatibility alias used by operator_registry / OperatorEngine
 def mutate(data: bytes, max_len: int = 65536, rng: RandPool | None = None) -> bytes:
-    rng = rng or RandPool()
+    rng = rng or get_default_rand_pool()
     out = mutate_opus(data, max_len=max_len, rng=rng)
     return out if out is not None else data
