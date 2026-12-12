@@ -12,7 +12,9 @@ thread's use of that FILE, waits forever.
 
 ``_rt`` is the environment's pc (inside a runtime or not); ``_lock`` a runtime
 lock the target holds there; ``_blocked`` a blocking syscall there (no lock,
-jumps at once); ``_stdio`` a FILE lock, wherever the pc is. Both caps are 1,
+jumps at once); ``_fast`` the pc on a fast syscall's instruction (mmap, madvise)
+under that lock, which looks like a restarted wait but defers (``parks``);
+``_stdio`` a FILE lock, wherever the pc is. Both caps are 1,
 standing in for 4096 and 1000, so the 4-call bound reaches them. Residual by
 design: past a cap (CPU-bound in libc, a FILE lock never released) it jumps.
 """
@@ -37,6 +39,7 @@ _B = tla.Kind.BOOL
         "_rt": _B,  # interrupted pc inside a runtime span
         "_lock": _B,  # a runtime lock is held by the target
         "_blocked": _B,  # pc parked in a blocking syscall inside the runtime
+        "_fast": _B,  # pc on a fast syscall insn under the lock (not parks(nr))
         "_stdio": _B,  # the thread owns a stdio FILE lock (holds_stdio_lock)
         "_deferred": tla.Kind.INT,  # libc_deferred
         "_sdeferred": tla.Kind.INT,  # stdio_deferred
@@ -53,6 +56,8 @@ _B = tla.Kind.BOOL
         "StdioDeferBounded": "self._sdeferred <= 1",
         # A runtime lock is only held in runtime code, never parked in a wait.
         "LockInRuntime": "(self._rt and not self._blocked) or not self._lock",
+        # A fast syscall's pc only shows up under the runtime lock (ASAN's region mutex).
+        "FastUnderLock": "self._lock or not self._fast",
     },
     init=tla.Init.ASSUMED,
 )
@@ -90,6 +95,8 @@ class LoaderDirect:
         self._rt = True
         if self._choose():
             self._lock = True
+            if self._choose():
+                self._fast = True  # about to issue mmap / madvise under the lock
         elif self._choose():
             self._blocked = True
 
@@ -98,6 +105,7 @@ class LoaderDirect:
         """The runtime call returns; its lock is released."""
         self._lock = False
         self._blocked = False
+        self._fast = False
         self._rt = False
 
     @tla.entry(tla.Phase.CALL, requires="self._in_call and not self._stdio")
@@ -144,6 +152,7 @@ class LoaderDirect:
             self._leaked = True
         self._lock = False
         self._blocked = False
+        self._fast = False
         self._stdio = False
         self._rt = False
         self._armed = False  # the one-shot timer fired and was not re-armed

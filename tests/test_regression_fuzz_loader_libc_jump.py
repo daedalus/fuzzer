@@ -402,3 +402,57 @@ def test_unbound_guard_is_caught(tmp_path):
         "",
     )
     assert _runs(loader, _target(tmp_path, "crash", shim=True), "5", 1) == []
+
+
+# Drives defer_tick with a forged context: pc on a real `syscall` instruction
+# inside libc (glibc's syscall() wrapper), RAX = the pending syscall number.
+# Prints one line per number: "<nr> <tick_us>" (0 = jump now).
+_PROBE = r"""
+#include <sys/syscall.h>
+static long probe(long nr) {
+    const uint8_t *p = (const uint8_t *)&syscall;
+    while (!(p[0] == 0x0f && p[1] == 0x05)) p++;   /* first syscall insn */
+    ucontext_t uc = {0};
+    uc.uc_mcontext.gregs[REG_RIP] = (greg_t)p;
+    uc.uc_mcontext.gregs[REG_RAX] = nr;
+    libc_deferred = 0;
+    return defer_tick(&uc);
+}
+int main(void) {
+    map_runtime_spans();
+    long nrs[] = {SYS_mmap, SYS_munmap, SYS_madvise, SYS_futex, SYS_read, SYS_restart_syscall};
+    for (unsigned i = 0; i < sizeof nrs / sizeof *nrs; i++) printf("%ld %ld\n", nrs[i], probe(nrs[i]));
+    return 0;
+}
+"""
+_ALLOCATOR_NRS = ("SYS_mmap", "SYS_munmap", "SYS_madvise")  # issued under ASAN's region mutex
+_BLOCKING_NRS = ("SYS_futex", "SYS_read", "SYS_restart_syscall")  # a parked wait: no lock
+
+
+def _probe_ticks(tmp: Path) -> dict[str, int]:
+    """defer_tick's answer, per syscall name, with the pc on libc's syscall insn."""
+    src = tmp / "probe.c"
+    src.write_text(f'#define main loader_main\n#include "{_LOADER}"\n#undef main\n{_PROBE}')
+    exe = tmp / "probe"
+    subprocess.run(["clang", "-O0", "-o", str(exe), str(src), "-ldl"], check=True)
+    out = subprocess.run(
+        [str(exe)], capture_output=True, text=True, check=True, timeout=_REPLY_TIMEOUT
+    )
+    ticks = [int(ln.split()[1]) for ln in out.stdout.splitlines()]
+    return dict(zip(_ALLOCATOR_NRS + _BLOCKING_NRS, ticks, strict=True))
+
+
+@pytest.mark.skipif(os.uname().machine != "x86_64", reason="forges an x86_64 ucontext")
+def test_regression_jump_before_mmap(tmp_path):
+    """A tick landing just before ASAN's mmap/madvise must defer, not jump.
+
+    The pc sits on the syscall instruction both when the kernel rewinds a
+    blocked wait for restart and when the tick lands just before a fast
+    syscall. Jumping there leaked ASAN's region mutex (2/40 wedged sessions
+    of test_asan_allocator_timeouts_never_wedge, each after a jump on mmap).
+    """
+    ticks = _probe_ticks(tmp_path)
+
+    # Control (Hard Rule 46): a restarted blocking wait still jumps at once.
+    assert {nr: ticks[nr] for nr in _BLOCKING_NRS} == dict.fromkeys(_BLOCKING_NRS, 0)
+    assert all(ticks[nr] > 0 for nr in _ALLOCATOR_NRS), ticks
