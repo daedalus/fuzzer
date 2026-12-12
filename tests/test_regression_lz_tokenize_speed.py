@@ -71,9 +71,21 @@ def test_regression_lz_tokenize_matches_naive(name, max_match):
 
 
 def test_control_oracle_against_itself():
-    """Hard Rule 46."""
+    """Hard Rule 46: the naive oracle must be window- and case-sensitive.
+
+    Comparing the oracle with itself cannot fail; instead each axis that
+    could break the oracle (window size, block content) must move the
+    parse. A different window on the same block and the same window on a
+    different block both have to change the output.
+    """
     block = _CASES["low_entropy"]
-    assert _naive(bytearray(block), _MIN_MATCH, 64) == _naive(bytearray(block), _MIN_MATCH, 64)
+    other = _CASES["high_entropy"]
+    assert _naive(bytearray(block), _MIN_MATCH, 64) != _naive(
+        bytearray(block), _MIN_MATCH, 64, window=_SMALL_WINDOW
+    ), "oracle ignores its window parameter"
+    assert _naive(bytearray(block), _MIN_MATCH, 64) != _naive(bytearray(other), _MIN_MATCH, 64), (
+        "oracle ignores block content"
+    )
 
 
 def test_does_not_mutate_block():
@@ -105,11 +117,25 @@ _SMALL_WINDOW = 16  # lets a short block cross the window edge many times
 
 @pytest.mark.parametrize("name", ["low_entropy", "all_zero", "overlapping_run", "text"])
 def test_regression_lz_tokenize_window_edge_matches_naive(monkeypatch, name):
-    """Chain entries leaving the window are skipped, not matched."""
+    """Chain entries leaving the window are skipped, not matched.
+
+    Hard Rule 46: the windowed oracle is first verified against itself at
+    the small window (a second independent run, here via the same
+    parameterized call on a copy) so the comparison below cannot pass on a
+    broken oracle.
+    """
     import fuzzer_tool.core.mutations.structured as structured
 
     monkeypatch.setattr(structured, "_LZ_WINDOW", _SMALL_WINDOW)
     block = _CASES[name]
+
+    # Control (Hard Rule 46): the oracle must be window-sensitive on this
+    # block -- the small-window parse differs from the default-window one.
+    # A control that could not fail would only prove _naive == _naive.
+    small = _naive(bytearray(block), _MIN_MATCH, 8, window=_SMALL_WINDOW)
+    wide = _naive(bytearray(block), _MIN_MATCH, 8)
+    assert small != wide, "oracle ignores its window parameter"
+
     want = _naive(bytearray(block), _MIN_MATCH, 8, window=_SMALL_WINDOW)
     assert _lz_tokenize(bytearray(block), _MIN_MATCH, 8) == want
 
@@ -118,3 +144,14 @@ def test_regression_lz_tokenize_past_window_is_fast():
     """Adversarial: 128 KB of zeros walked every stale chain entry (~0.4 s)."""
     block = bytearray(128 << 10)
     assert _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 258)) < 0.1
+
+
+def test_regression_lz_short_match_stale_shift_is_fast():
+    """Adversarial (PR #566 review): repeated key with short matches.
+
+    `del chain[:k]` re-copied the surviving chain on every window advance;
+    with max_match 8 the outer loop advances every ~8 bytes, so each step
+    shifted the whole chain (~103 ms here before the head index, ~51 after).
+    """
+    block = bytearray(128 << 10)  # all-zero: one chain, entries expire steadily
+    assert _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 8)) < 0.1

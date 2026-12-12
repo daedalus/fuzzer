@@ -2794,6 +2794,13 @@ def _lz_tokenize(block: bytearray, min_match: int, max_match: int) -> list[tuple
     """
     tokens: list[tuple] = []
     chains: dict[bytes, list[int]] = {}
+    # Per-chain head: first entry not left of the window yet. i only grows,
+    # so an entry past the head never returns; advancing an index replaces
+    # `del chain[:k]`, which shifted every retained entry on each window
+    # step (repeated-motif inputs with short matches re-copied the whole
+    # surviving chain every few positions: 128 KB zeros max_match 8 went
+    # 103 -> 51 ms). The bisect advance is C-speed; entries die once each.
+    heads: dict[bytes, int] = {}
     n = len(block)
     data = bytes(block)
     i = 0
@@ -2809,20 +2816,32 @@ def _lz_tokenize(block: bytearray, min_match: int, max_match: int) -> list[tuple
         limit = min(max_match, n - i)
         key = data[i : i + min_match]
         chain = chains.get(key, ()) if len(key) == min_match else ()
-
-        # i only grows, so entries left of the window never return: drop them
-        # once instead of skipping them at every position (all-zero 128 KB:
-        # 0.4 s -> 0.02 s). Chains are ascending.
+        head = 0
         if chain and chain[0] < i - _LZ_WINDOW:
-            del chain[: bisect_left(chain, i - _LZ_WINDOW)]
-        for j in chain:
-            match_len = min_match
-            while match_len < limit and data[j + match_len] == data[i + match_len]:
-                match_len += 1
-            if match_len > best_len:
-                best_dist, best_len = i - j, match_len
-                if best_len == limit:
-                    break
+            head = heads.get(key, 0)
+            if chain[head] < i - _LZ_WINDOW:
+                head = bisect_left(chain, i - _LZ_WINDOW, head)
+            heads[key] = head
+
+        if head:
+            for t in range(head, len(chain)):
+                j = chain[t]
+                match_len = min_match
+                while match_len < limit and data[j + match_len] == data[i + match_len]:
+                    match_len += 1
+                if match_len > best_len:
+                    best_dist, best_len = i - j, match_len
+                    if best_len == limit:
+                        break
+        elif chain:
+            for j in chain:
+                match_len = min_match
+                while match_len < limit and data[j + match_len] == data[i + match_len]:
+                    match_len += 1
+                if match_len > best_len:
+                    best_dist, best_len = i - j, match_len
+                    if best_len == limit:
+                        break
 
         if best_len >= min_match:
             tokens.append(("ref", best_dist, best_len))

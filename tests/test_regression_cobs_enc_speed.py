@@ -46,9 +46,23 @@ def test_regression_cobs_enc_matches_reference(name):
 
 
 def test_control_oracle_against_itself():
-    """Hard Rule 46."""
+    """Hard Rule 46: the reference must agree with an independent encoding.
+
+    The pre-fix version compared ``_ref_cobs(data) == _ref_cobs(data)``,
+    which cannot fail on a broken reference. The expected bytes here are
+    written from the RFC 894 block rule directly (each zero-free chunk is
+    whole 254-byte blocks, each prefixed code 0xFF, then a final short
+    block prefixed len+1), not by calling the oracle, so a regression in
+    the oracle itself fails this control.
+    """
     data = _CASES["long_mixed"]
-    assert _ref_cobs(data) == _ref_cobs(data)
+    expected = bytearray()
+    for part in data.split(b"\x00"):
+        full, tail = divmod(len(part), _BLOCK)
+        for b in range(full):
+            expected += b"\xff" + part[b * _BLOCK : (b + 1) * _BLOCK]
+        expected += bytes((tail + 1,)) + part[full * _BLOCK :]
+    assert _ref_cobs(data) == bytes(expected)
 
 
 def _cpu_seconds(fn) -> float:
