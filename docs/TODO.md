@@ -537,6 +537,9 @@ Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
 - [x] **`crypto_consts` ML-DSA zetas** — shipped (2026-12-12): `CryptoAlgo.MLDSA`, `arm_crypto` arms `mldsa_sig_mutate`. Open: ML-KEM zetas.
 - Skip: Keccak, C-vs-Rust differential, per-exec Python reference.
 
+## ECDSA curve mutators (2026-12-12)
+- [x] **`ecdsa_sig_mutate` / `ec_point_mutate`** — shipped (DEEP_DIVE §In-tree target format mutators). Open: (a) compressed-point sites (02/03 sniff is ~50% false positive); (b) libsecp256k1 52-bit limb detection; (c) measure on `secp256k1_read.c` and `openssl_read.c` against `ecdsa_field_mutate` / `x509_field_mutate`; (d) a point behind ≥ 64 `0x04` bytes is missed (scan cap).
+
 ## Sandsifter port candidates (2026-10-25, xoreaxeaxeax/sandsifter `injector.c`)
 Already covered: 64 KiB signal altstack (`afl_shim.c` `__AFL_ALTSTACK_SIZE`), single-step tracing (`ptrace_coverage.py`).
 - [ ] **Guard-page input placement** (2026-10-25) — shipped as `--input-placement guard` (DEEP_DIVE §Guard-page input placement; micro-benchmark only). Open: (a) underreads need a second guard before the input (input start then unaligned); (b) end-to-end exec/s and fuzzgoat calibration on a clang `*_nosan` build (Hard Rule 52; no build root in this container); (c) rebuild targets for `__afl_last_fault_addr` (Hard Rule 56); (d) persistent/forkserver loaders keep exact placement; (e) `minimize` does not take the flag.

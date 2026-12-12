@@ -5620,6 +5620,19 @@ class OperatorEngine:
         out = mldsa_sig_mutate(bytes(buf), self.ctx._rng)
         return self._or_declined("mldsa_sig_mutate", out, buf)
 
+    def _op_ecdsa_sig_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.ecdsa import curves_for, ecdsa_sig_mutate  # noqa: PLC0415
+
+        curves = curves_for(self.ctx.crypto_algos)
+        out = ecdsa_sig_mutate(bytes(buf), self.ctx._rng, curves, self._max_len())
+        return self._or_declined("ecdsa_sig_mutate", out, buf)
+
+    def _op_ec_point_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.ecdsa import ec_point_mutate  # noqa: PLC0415
+
+        out = ec_point_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("ec_point_mutate", out, buf)
+
     def _op_x509_field_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.x509_fields import x509_field_mutate  # noqa: PLC0415
 

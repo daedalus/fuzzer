@@ -26,6 +26,7 @@ import logging
 from collections.abc import Iterable
 from typing import NamedTuple
 
+from fuzzer_tool.core.ec import P256, SECP256K1
 from fuzzer_tool.core.elf import word_section_spans
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ class CryptoAlgo(enum.Enum):
     CRC32 = "crc32"
     AES = "aes"
     MLDSA = "mldsa"  # FIPS 204 NTT zetas
+    SECP256K1 = "secp256k1"
+    P256 = "p256"  # secp256r1 / prime256v1
 
 
 class _Mark(enum.Enum):
@@ -64,6 +67,8 @@ class _Mark(enum.Enum):
     CRC32_TABLE = enum.auto()
     AES_SBOX = enum.auto()
     MLDSA_ZETAS = enum.auto()
+    SECP256K1_CONST = enum.auto()
+    P256_CONST = enum.auto()
 
 
 _U32 = 4
@@ -121,6 +126,11 @@ def _int32s(*tables: tuple[int, ...]) -> tuple[bytes, ...]:
     return tuple(dict.fromkeys(nd for pair in words for nd in pair))
 
 
+def _u256(*values: int) -> tuple[bytes, ...]:
+    """LE and BE 32-byte layouts of 256-bit constants."""
+    return tuple(v.to_bytes(32, order) for v in values for order in ("little", "big"))
+
+
 def _swap32(raw: bytes) -> bytes:
     """A byte string read as BE u32 words (ChaCha sigma on a BE host)."""
     return b"".join(raw[i : i + _U32][::-1] for i in range(0, len(raw), _U32))
@@ -143,6 +153,10 @@ _SIGS: dict[_Mark, tuple[bytes, ...]] = {
     _Mark.CRC32_TABLE: _words(CRC32_TABLE_HEAD, _U32),
     _Mark.AES_SBOX: (AES_SBOX_HEAD,),
     _Mark.MLDSA_ZETAS: _int32s(MLDSA_ZETAS_PLAIN, MLDSA_ZETAS_MONT, MLDSA_ZETAS_CENTERED),
+    # Field prime and order. LE bytes = LE 32/64-bit limb arrays (OpenSSL BN);
+    # BE = byte strings. 52-bit limbs (libsecp256k1) are not covered.
+    _Mark.SECP256K1_CONST: _u256(SECP256K1.p, SECP256K1.n),
+    _Mark.P256_CONST: _u256(P256.p, P256.n),
 }
 
 # Marks that name one algorithm outright.
@@ -158,6 +172,8 @@ _DIRECT = {
     _Mark.CRC32_TABLE: CryptoAlgo.CRC32,
     _Mark.AES_SBOX: CryptoAlgo.AES,
     _Mark.MLDSA_ZETAS: CryptoAlgo.MLDSA,
+    _Mark.SECP256K1_CONST: CryptoAlgo.SECP256K1,
+    _Mark.P256_CONST: CryptoAlgo.P256,
 }
 
 

@@ -33,6 +33,8 @@ from fuzzer_tool.core.mutations.ape import sniff_ape as _sniff_ape
 from fuzzer_tool.core.mutations.base64 import parse_base64
 from fuzzer_tool.core.mutations.caf import sniff_caf as _sniff_caf
 from fuzzer_tool.core.mutations.dca import sniff_dca as _sniff_dca
+from fuzzer_tool.core.mutations.ecdsa import sniff_der_sig as _sniff_der_sig
+from fuzzer_tool.core.mutations.ecdsa import sniff_ec_point as _sniff_ec_point
 from fuzzer_tool.core.mutations.ext import sniff_ext2 as _sniff_ext2
 from fuzzer_tool.core.mutations.ext import sniff_ext4 as _sniff_ext4
 from fuzzer_tool.core.mutations.fat import sniff_fat as _sniff_fat
@@ -307,6 +309,8 @@ _CATEGORIES: dict[str, set[str]] = {
         "sql_mutate",
         "ecdsa_field_mutate",
         "mldsa_sig_mutate",
+        "ecdsa_sig_mutate",
+        "ec_point_mutate",
         "tlul_mutate",
         "recompress_lz4",
         "recompress_png_idat",
@@ -923,6 +927,9 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "ecdsa_field_mutate": _sniff_secp_payload,
     # FIPS 204 signature at the input tail: canonical hint block, z in bound.
     "mldsa_sig_mutate": _sniff_mldsa_sig,
+    # DER ECDSA-Sig-Value anywhere; uncompressed secp256k1 / P-256 point anywhere.
+    "ecdsa_sig_mutate": _sniff_der_sig,
+    "ec_point_mutate": _sniff_ec_point,
     # TL-UL hardware fuzzing instructions: no magic, the frames must decode.
     "tlul_mutate": _sniff_tlul,
     # known 32/64-bit modulus literal (NTT primes, 2^31-1, Goldilocks, ...), either endianness.
@@ -1081,6 +1088,8 @@ def _format_available(name: str) -> Callable[[object, bytes], bool]:
 # the algorithm, so its inputs are worth the op before any seed sniffs.
 _CRYPTO_FORMATS: dict[CryptoAlgo, tuple[str, ...]] = {
     CryptoAlgo.MLDSA: ("mldsa_sig_mutate",),
+    CryptoAlgo.SECP256K1: ("ecdsa_sig_mutate", "ec_point_mutate"),
+    CryptoAlgo.P256: ("ecdsa_sig_mutate", "ec_point_mutate"),
 }
 
 

@@ -453,6 +453,7 @@ class TestMutationContext:
             "wfc_enabled",
             "formatfuzzer_enabled",
             "wall_order_enabled",
+            "crypto_algos",
         }
         assert not hasattr(ctx, "__dict__")
         with pytest.raises(AttributeError):

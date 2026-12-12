@@ -12,6 +12,7 @@ import types
 
 import pytest
 
+from fuzzer_tool.core.ec import SECP256K1
 from fuzzer_tool.core.mutations import DICT_MUTATIONS, FORMAT_MUTATIONS, MUTATIONS
 from fuzzer_tool.core.operator_categories import OPERATOR_CATEGORIES
 from fuzzer_tool.core.operator_registry import (
@@ -1018,6 +1019,14 @@ class TestTargetFormatOperators:
         "sql_mutate": (b"  select 1", b"selection 1"),
         "ecdsa_field_mutate": (b"\x10\x00\x02" + bytes(40), b"\x40\x00\x02" + bytes(40)),
         "mldsa_sig_mutate": (_mldsa_sig(), bytes(2420)),
+        "ecdsa_sig_mutate": (
+            b"\x30\x06\x02\x01\x05\x02\x01\x07",
+            b"\x30\x06\x02\x01\x00\x02\x01\x07",
+        ),
+        "ec_point_mutate": (
+            b"\x04" + SECP256K1.gx.to_bytes(32, "big") + SECP256K1.gy.to_bytes(32, "big"),
+            b"\x04" + bytes(64),
+        ),
         "tlul_mutate": (b"\x03" + bytes(8) + b"\x01\x02" + bytes(4), b"\x01" * 8),
         "recompress_lz4": (b"\x00\x04\x22\x4d\x18\x64\x40\xa7" + bytes(8), b"\x04\x22\x4d\x18"),
         "recompress_png_idat": (b"\x89PNG\r\n\x1a\n" + bytes(8), b"GIF89a" + bytes(8)),

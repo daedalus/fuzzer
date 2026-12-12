@@ -53,6 +53,18 @@ MLDSA_PLAIN = "const int32_t zp[5] = {1, 4808194, 3765607, 3761513, 5178923};"
 MLDSA_MONT = "const int32_t zm[5] = {0, 25847, 5771523, 7861508, 237124};"
 MLDSA_CENTERED = "const int32_t zc[5] = {0, 25847, -2608894, -518909, 237124};"
 MLDSA_3 = "const int32_t z3[3] = {25847, -2608894, -518909};"
+# secp256k1 field prime as BE bytes (SEC 2); P-256 order as LE 64-bit limbs
+# (OpenSSL BN layout, FIPS 186-4 D.1.2.3). Half a constant is not a table.
+K1_P_BE = (
+    "const uint8_t k1p[32] = {"
+    + ",".join(["0xff"] * 27 + ["0xfe", "0xff", "0xff", "0xfc", "0x2f"])
+    + "};"
+)
+R1_N_LE = (
+    "const uint64_t r1n[4] = {0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL,"
+    " 0xffffffffffffffffULL, 0xffffffff00000000ULL};"
+)
+R1_N_HALF = "const uint64_t r1h[2] = {0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL};"
 
 
 def _build(tmp_path, *decls, name="t"):
@@ -103,6 +115,15 @@ def test_falsify_partial_table_is_not_a_hit(tmp_path):
 @pytest.mark.parametrize("table", [MLDSA_PLAIN, MLDSA_MONT, MLDSA_CENTERED])
 def test_detects_mldsa_zetas(tmp_path, table):
     assert sniff_target(_build(tmp_path, table)) == {A.MLDSA}
+
+
+def test_detects_ec_curve_constants(tmp_path):
+    assert sniff_target(_build(tmp_path, K1_P_BE)) == {A.SECP256K1}
+    assert sniff_target(_build(tmp_path, R1_N_LE, name="u")) == {A.P256}
+
+
+def test_falsify_half_curve_order_is_not_a_hit(tmp_path):
+    assert sniff_target(_build(tmp_path, R1_N_HALF)) == set()
 
 
 def test_falsify_three_mldsa_zetas_are_not_a_table(tmp_path):

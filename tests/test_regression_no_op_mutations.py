@@ -46,6 +46,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import fuzzer_tool.core.mutations as _mutations
+from fuzzer_tool.core.ec import SECP256K1
 from fuzzer_tool.core.format_fsm import parse_fsm
 from fuzzer_tool.core.mutations.ldpc_fix import parse_alist
 from fuzzer_tool.core.mutations.montgomery import SECP256K1_FIELD_P
@@ -557,6 +558,9 @@ def _battery() -> list[bytes]:
         _png_idat(),
         # mldsa_sig_mutate: a canonical hint block and in-bound z at the tail.
         _mldsa_sig(),
+        # ecdsa_sig_mutate / ec_point_mutate: DER (r=5, s=7) and secp256k1 G.
+        b"\x30\x06\x02\x01\x05\x02\x01\x07",
+        b"\x04" + SECP256K1.gx.to_bytes(32, "big") + SECP256K1.gy.to_bytes(32, "big"),
         # vorbis_hdr_mutate: identification packet (type 1, "vorbis", 2 ch,
         # 44.1 kHz, blocksizes 2^8/2^11, framing). Was reached only by the
         # format trickle, so any change to the RNG stream dropped it.
