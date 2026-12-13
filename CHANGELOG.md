@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`reversible_op`** (`core/mutations/reversible_op.py`): generic region mutator over a table of `(fwd, inv, draw)` byte bijections (delta, xor_prefix, reverse, rotate, affine, nibble_swap, bitrev_bytes, mtf, transpose), either direction; `register()` extends the table. Operators 398 -> 399.
 - **`reversible_chain` permute steps**: `bswap` and `bitrev` (the table's `permute(x)` row; both involutions) join the chain, 13 -> 15 steps. Appended last, so existing scripted draws keep their meaning.
 - **`--max-rss-mb`** (`core/rss_guard.py`): cap on the fuzzer's own RSS, against OOM kills. Past 85% of the cap: gc + `malloc_trim`, then a corpus prune (once per 50 checks). Still over the cap: clean stop with state persisted (`--resume` works). Checked every 100 execs. Off by default.
 

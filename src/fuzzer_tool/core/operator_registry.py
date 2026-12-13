@@ -185,6 +185,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "bcd_pack",
         "negabinary",
         "reversible_chain",
+        "reversible_op",
         "bit_compress",
         "bit_matrix_transpose",
         "timestamp_specials",

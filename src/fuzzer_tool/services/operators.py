@@ -95,6 +95,7 @@ from fuzzer_tool.core.mutations.int_encodings import (
 )
 from fuzzer_tool.core.mutations.murmur3 import murmur3_chain
 from fuzzer_tool.core.mutations.reversible_int import reversible_chain
+from fuzzer_tool.core.mutations.reversible_op import reversible_op
 from fuzzer_tool.core.mutations.structured import _region
 from fuzzer_tool.core.mutations.text_edges import line_ending_swap, nul_inject
 from fuzzer_tool.core.mutator_interface import MutationContext
@@ -3285,6 +3286,10 @@ class OperatorEngine:
     def _op_reversible_chain(self, buf, _byte_idx, _data):
         """Run a field through a random chain of reversible integer steps, or its inverse."""
         return self._solo_child(reversible_chain, buf)
+
+    def _op_reversible_op(self, buf, _byte_idx, _data):
+        """Run a region through a registered reversible byte op (delta, mtf, transpose ...) or its inverse."""
+        return self._solo_child(reversible_op, buf)
 
     def _op_bit_compress(self, buf, _byte_idx, _data):
         """Gather (pext) or scatter (pdep) a field's bits through a mask."""
