@@ -2243,6 +2243,7 @@ def cmd_minimize(args):
         count_items=count_mode,
         hall=hall,
         max_seed_bytes=args.max_seed_bytes,
+        exact_nodes=getattr(args, "exact_cover_nodes", 0),
     )
 
     if removed == 0:
@@ -9597,6 +9598,13 @@ def _build_parser() -> _Parsers:
         default=0,
         help="With -c: keep seeds larger than N bytes without replaying them (0=off). "
         "Bounds replay time on corpora with a few huge inputs",
+    )
+    min_parser.add_argument(
+        "--exact-cover-nodes",
+        type=int,
+        default=0,
+        help="Branch-and-bound node budget after greedy set cover (0=off, 20000 is the "
+        "core/set_cover default). Never keeps more seeds than greedy",
     )
     min_parser.set_defaults(func=cmd_minimize)
 

@@ -200,7 +200,13 @@ def _as_sets(edges: dict[str, np.ndarray]) -> dict[str, set[int]]:
     return {k: set(e.tolist()) for k, e in edges.items()}
 
 
-def _prune(book: _EdgeBook, prune: PruneMode, target_frac: float, map_entries: int) -> list[str]:
+def _prune(
+    book: _EdgeBook,
+    prune: PruneMode,
+    target_frac: float,
+    map_entries: int,
+    exact_nodes: int = 0,
+) -> list[str]:
     """Keys of the seeds *prune* keeps from *book*."""
     n = len(book.edges)
     if prune is PruneMode.MINIMAX_ROBUST:
@@ -224,7 +230,7 @@ def _prune(book: _EdgeBook, prune: PruneMode, target_frac: float, map_entries: i
     # (core/set_cover.py). The previous version scored candidates with
     # numpy popcounts over uint8 bitmap views, the right shape for AFL's
     # byte bitmap and the wrong one for this shim's entry table.
-    return min_cover(book.edges, book.sizes)
+    return min_cover(book.edges, book.sizes, exact_nodes)
 
 
 def _read_shm_edges(shm_id: str, size: int = 65536) -> bytearray:
@@ -417,6 +423,7 @@ def minimize_corpus(
     count_items: CountItems = CountItems.OFF,
     hall: Switch = Switch.OFF,
     max_seed_bytes: int = 0,
+    exact_nodes: int = 0,
 ) -> tuple[int, int]:
     """Minimize a corpus by removing redundant inputs.
 
@@ -457,6 +464,8 @@ def minimize_corpus(
             matching, core/sdr.py) and prints the report; coverage mode only.
         max_seed_bytes: Seeds larger than this are kept unreplayed (0=off);
             coverage mode only.
+        exact_nodes: Node budget of the exact set-cover pass after greedy (0=off);
+            set-cover prune only.
 
     Returns:
         Tuple of (files_kept, files_removed).
@@ -515,6 +524,7 @@ def minimize_corpus(
             count_items=count_items,
             hall=hall,
             max_seed_bytes=max_seed_bytes,
+            exact_nodes=exact_nodes,
         )
     else:
         kept, removed = _minimize_by_hash(corpus_files, output_dir, corpus_path, fuzzy_dedup)
@@ -592,6 +602,7 @@ def _minimize_with_coverage(
     count_items: CountItems = CountItems.OFF,
     hall: Switch = Switch.OFF,
     max_seed_bytes: int = 0,
+    exact_nodes: int = 0,
 ) -> tuple[int, int]:
     """Greedy set-cover, rate-distortion or minimax-robust pruning over SHM edge bitmaps."""
     tmp_dir = Path(tempfile.mkdtemp(prefix="cmin_"))
@@ -704,7 +715,7 @@ def _minimize_with_coverage(
     print(f"[*] Total unique edges: {len(unique_edges)}")
     print(f"[*] Coverage twins collapsed: {len(to_replay) - len(book.edges)}")
 
-    covered_files = _prune(book, prune, target_frac, map_entries)
+    covered_files = _prune(book, prune, target_frac, map_entries, exact_nodes)
     if hall is Switch.ON:
         covered_files = _add_reps(book, covered_files)
 

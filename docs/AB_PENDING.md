@@ -180,6 +180,7 @@ Off arm needs a tree without the op.
 
 | Feature (switch) | What | St | A/B owed |
 |---|---|---|---|
+| Exact set cover (`minimize --exact-cover-nodes`) | Branch-and-bound after greedy in the set-cover prune; never more seeds than greedy | S | synthetic zipf (60x300, 150x1000, 400x3000; 30 each): fewer seeds 1/90, all proven, +0.3 ms. Owed: seeds kept and bytes on saved real corpora (fuzzgoat, png_read, FFmpeg) vs greedy; `full-cover` is not wired (pool is per-batch greedy picks) |
 | Value profile (`--value-profile on/stall`) | `popcount(a^b)`, `bitlen|a-b|` per cmp site as synthetic edges | U | fuzzgoat `--cmplog` build, `on` and `stall` vs off, 20 seeds + A/A; metric real edges on a non-marking replay (marks inflate campaign edges) |
 | Cmplog record cap + campaign dedup (`--cmplog-site-cap 32 --cmplog-dedup-scope campaign`, arm `cmp-cap-dedup`) | Per-site record cap per drain; dedup table kept across drains | N | NULL on both: fuzzgoat_tcg ledger #138, FFmpeg 9.0.2 #139 (9/11, p=0.93; CPU −9% median, p=0.14). Owed only if CPU matters: a cpu_user rerun at ≥ 40 seeds on FFmpeg. |
 | Stack-depth novelty (`--stack-depth-max`, arm `stack-depth-max`) | Admit a clean run deeper than the campaign max (honggfuzz) | N | FFmpeg 9.0.2 NULL (ledger #148: 11/9, p=0.70; A/A clean); 7 admissions per 3k execs. Owed: a recursive-parser target (expression grammar, nested containers), fuzzgoat (Hard Rule 52) |
