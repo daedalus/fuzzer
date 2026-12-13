@@ -5,7 +5,7 @@ lists the single steps that map a w-bit word onto itself one-to-one:
 
     x = -x             x ^= k            x += k            x *= k  (k odd)
     x += x << s        x -= x << s       x ^= x >> s       x ^= x << s
-    x = rotl(x, s)     x = clmul(x, k)  (k odd)
+    x = rotl(x, s)     x = clmul(x, k)  (k odd)    x = permute(x)  (byteswap, bit-reverse)
 
 plus the mixed-field "xorsquare" family (``x ^= ((x + a)^2) & -2``).  Each
 step here carries an exact inverse, so a chain of them is a bijection on the
@@ -119,6 +119,16 @@ def _rotl(x, s, w):
 
 def _rotr(x, s, w):
     return _rotl(x, w - s % w, w)
+
+
+def _bswap(x, _k, w):
+    """Reverse the byte order of the word (an involution; identity at w = 8)."""
+    return int.from_bytes(x.to_bytes(w // 8, "little"), "big")
+
+
+def _bitrev(x, _k, w):
+    """Reverse the bit order of the word (the exchange matrix J; an involution)."""
+    return int(format(x, f"0{w}b")[::-1], 2)
 
 
 def clmul(a: int, b: int, w: int) -> int:
@@ -238,6 +248,8 @@ def _steps() -> tuple[Step, ...]:
         Step("xsq_a", *xa, CONST),
         Step("xsq_b", *xb, CONST),
         Step("xsq_1", *x1, NONE),
+        Step("bswap", _bswap, _bswap, NONE),
+        Step("bitrev", _bitrev, _bitrev, NONE),
     )
 
 

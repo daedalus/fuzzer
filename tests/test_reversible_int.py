@@ -256,3 +256,15 @@ def test_engine_op_returns_bytearray_within_max_len_and_declines_on_empty():
     assert any(o is not None for o in outs)
     assert all(o is None or (isinstance(o, bytearray) and len(o) <= 48) for o in outs)
     assert eng._op_reversible_chain(bytearray(), 0, data) is None
+
+
+def test_permute_steps_are_involutions_with_known_values():
+    bswap, bitrev = BY_NAME["bswap"], BY_NAME["bitrev"]
+    assert bswap.fwd(0x11223344, 0, 32) == 0x44332211
+    assert bswap.fwd(0xAB, 0, 8) == 0xAB
+    assert bitrev.fwd(0x01, 0, 8) == 0x80
+    assert bitrev.fwd(0x0001, 0, 16) == 0x8000
+    for w in (8, 16, 32, 64):
+        for x in (0, 1, (1 << w) - 1, 0x0123456789ABCDEF & ((1 << w) - 1)):
+            for st in (bswap, bitrev):
+                assert st.fwd(st.fwd(x, 0, w), 0, w) == x

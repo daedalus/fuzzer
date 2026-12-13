@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`reversible_chain` permute steps**: `bswap` and `bitrev` (the table's `permute(x)` row; both involutions) join the chain, 13 -> 15 steps. Appended last, so existing scripted draws keep their meaning.
 - **`--max-rss-mb`** (`core/rss_guard.py`): cap on the fuzzer's own RSS, against OOM kills. Past 85% of the cap: gc + `malloc_trim`, then a corpus prune (once per 50 checks). Still over the cap: clean stop with state persisted (`--resume` works). Checked every 100 execs. Off by default.
 
 - **Minimax regret, sequential test, exact cover flag**: `core/minimax_regret.py` (`ratio_regret`, `mixed_minimax`: row side of the arm x target zero-sum game by regret matching+, never worse than the best pure pick; Savage's investor table gives 4.28 vs 5 pure). `bench_paired analyse --risk-matrix --regret savage` scores `1 - edges / best arm's edges` per cell (scale-free across targets) and prints the mixture; `--regret h2h` (default) is unchanged. `--sprt-p1 P` adds a Wald SPRT on W/L (`exact_tests.sprt_wl`) that can stop for futility, which the e-value cannot. `minimize --exact-cover-nodes N` runs the branch-and-bound after greedy (off by default; `min_cover` had no caller passing it). `full-cover` is not wired: its pool is per-batch greedy picks. Synthetic: exact beat greedy on 1 of 90 instances. Tests: `tests/test_{minimax_regret,bench_paired_savage,sprt_wl,exact_cover_flag}.py`.
