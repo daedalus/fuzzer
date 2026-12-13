@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`reversible_chain` operator** (`core/mutations/reversible_int.py`, structural band): runs a 1/2/4/8-byte field through a random chain (2-4) of the reversible integer steps from Reynolds' table (negate, xor, add, odd multiply, `x += x<<s`, `x -= x<<s`, right/left xorshift, rotate, carryless multiply by an odd constant, three xorsquare forms) or through its exact inverse. Adds the missing inverses: left xorshift (doubling chain), carryless multiply (`M^(w-1)` by repeated squaring), xorsquare (bit-by-bit triangular solve, no search). Chains are bijections on the field. Unmeasured on real targets. Tests: `tests/test_reversible_int.py`.
+
 - **Guessed-key XOR Redqueen stage** (`--rq-xor-guess`, `core/xor_period.py`, cryptopals 1.6 port): guesses a 2-40 byte repeating XOR key from the input (lag Hamming distance, Walsh-aligned column histograms), decrypts, and solves compares in the plaintext; reaches 4-byte compares under keys the lag stage (`--rq-xor-key`) cannot. Off by default; in `--hail-mary`. Tests: `tests/test_xor_period.py`, `tests/test_rq_xor_guess.py`.
 
 ### Fixed
