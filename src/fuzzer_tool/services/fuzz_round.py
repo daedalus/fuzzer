@@ -793,6 +793,7 @@ class FuzzRound:
         rss = libc_mem.peak_rss_kb()
         if rss > f._peak_rss:
             f._peak_rss = rss
+        f._rss_check()
         f._retain_katz()
         if f._branch_counts is not None:
             f._branch_counts.tick(f.exec_count)

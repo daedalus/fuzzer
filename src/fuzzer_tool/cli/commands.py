@@ -1537,6 +1537,7 @@ def cmd_fuzz(args):
         glibc_heap_severity=getattr(args, "glibc_heap_severity", False),
         abort_is_crash=getattr(args, "abort_is_crash", False),
         rss_limit_mb=getattr(args, "rss_limit_mb", 0),
+        max_rss_mb=getattr(args, "max_rss_mb", 0),
         calibrate=getattr(args, "calibrate", 0),
         stall_threshold=getattr(args, "stall", 1000),
         stall_release_edges=getattr(args, "stall_release_edges", 1),
@@ -4728,6 +4729,16 @@ def _build_parser() -> _Parsers:
         "so an allocation past it fails. Sanitizer targets: hard_rss_limit_mb / "
         "malloc_limit_mb (report types rss-limit-exhausted / out-of-memory). "
         "In-process modes share the fuzzer's process and are not limited.",
+    )
+    fuzz_parser.add_argument(
+        "--max-rss-mb",
+        type=int,
+        default=0,
+        metavar="MB",
+        help="Cap on the fuzzer's own RSS (0 = off), to avoid OOM kills. Past 85%% of "
+        "MB: gc + malloc_trim, then a corpus prune. Still over MB: stop cleanly with "
+        "state saved (--resume works). Covers in-process targets, which "
+        "--rss-limit-mb cannot; spawned targets are not counted.",
     )
     fuzz_parser.add_argument(
         "--abort-is-crash",

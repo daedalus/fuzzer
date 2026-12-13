@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from fuzzer_tool.core.colorization import ColorMode
 from fuzzer_tool.core.edge_clusters import CLUSTER_JACCARD
 from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool, reseed_default_rand_pool
+from fuzzer_tool.core.rss_guard import RssAction, RssGuard
 from fuzzer_tool.core.tuple_walk import TupleWalk
 
 if TYPE_CHECKING:
@@ -1905,6 +1906,7 @@ class Fuzzer:
         glibc_heap_severity=False,
         abort_is_crash=False,
         rss_limit_mb=0,
+        max_rss_mb=0,
         multi_targets=None,
         debug=False,
         enable_regex_bomb=False,
@@ -2559,6 +2561,9 @@ class Fuzzer:
         self._rss_limit_mb = rss_limit_mb
         if rss_limit_mb > 0:
             _export_rss_limit(rss_limit_mb, _shadow_of(target))
+        # --max-rss-mb: cap on this process (in-process targets, caches).
+        self._rss_guard = RssGuard(max_rss_mb) if max_rss_mb > 0 else None
+        self._rss_stop = False
         _export_sym_mode(SymMode.SYMBOLIZE if crash_symbolize else SymMode.RAW)
         from fuzzer_tool.core.crash_symbols import CrashSymbolSink
 
@@ -7807,6 +7812,33 @@ class Fuzzer:
                     f"(RSS {rss_kb // 1024}MB / {total_kb // 1024}MB, {used_pct:.1f}%)"
                 )
 
+    def _rss_check(self):
+        """Hold this process under --max-rss-mb; flag a clean stop if it can't.
+
+        gc + malloc_trim first, a corpus prune only if that is not enough
+        (rate limited by the guard). Over the cap after both: ``_rss_stop``
+        ends the run loop so state persists instead of an OOM kill.
+        """
+        if self._rss_guard is None:
+            return
+        action = self._rss_guard.step(
+            libc_mem.current_rss, self._rss_cheap, self._auto_minimize_corpus
+        )
+        if action is not RssAction.STOP:
+            return
+        self._rss_stop = True
+        print(
+            f"\n[!] RSS {libc_mem.current_rss() >> 20} MB is over --max-rss-mb after "
+            "gc, malloc_trim and a corpus prune: stopping with state saved."
+        )
+
+    @staticmethod
+    def _rss_cheap():
+        import gc
+
+        gc.collect()
+        libc_mem.trim_heap()
+
     def _check_corpus_size_and_prune(self):
         """Auto-minimize corpus when it far exceeds the edge-derived target size.
 
@@ -11574,6 +11606,8 @@ class Fuzzer:
                 if max_execs and self.exec_count - self._resume_baseline_exec >= max_execs:
                     break
                 if self.continue_until_crash and self.crash_count > 0:
+                    break
+                if self._rss_stop:
                     break
                 # Cycle through targets in multi-target mode
                 if self.multi_targets:
