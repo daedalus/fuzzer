@@ -122,7 +122,10 @@ def _bitrev_bytes(r, _p):
     return r.translate(_BITREV)
 
 
-def _mtf(r, _p):
+def _mtf(r, _p):  # quadfix false positive: alphabet is a fixed 256, list ops are fastest
+    # The list walks are O(256), a constant: whole-op cost is linear in the
+    # input. Measured on 4 KiB: index/pop/insert 3.6 ms vs 12.7 ms for a
+    # position-map + slice-shift version (the Python rank-fix loop dominates).
     alpha = list(range(256))
     out = bytearray()
     for b in r:
@@ -132,7 +135,7 @@ def _mtf(r, _p):
     return bytes(out)
 
 
-def _unmtf(r, _p):
+def _unmtf(r, _p):  # quadfix false positive: alphabet is a fixed 256, list ops are fastest
     alpha = list(range(256))
     out = bytearray()
     for i in r:
