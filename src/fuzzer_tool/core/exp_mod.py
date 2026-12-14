@@ -145,6 +145,8 @@ def fit(observe: Observe, x0: int, width_bits: int, bits: int) -> ExpMod | None:
         return None
 
     u, g = found
+    if math.gcd(g, n) != 1:
+        return None
     model = ExpMod(xs + u, vs[u], g, n)
     for x in _spots(xs, top):
         if observe(x) != model(x):

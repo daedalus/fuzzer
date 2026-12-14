@@ -236,3 +236,15 @@ def test_solution_below_reference_point():
 
     assert outcome is Outcome.SOLVED
     assert 10 in sols
+
+
+def test_regression_noninvertible_base_not_returned():
+    """gcd(g, n) != 1 must make fit return None, not crash on negative exponents.
+
+    Regression: ``pow(g, x - x_ref, n)`` with ``x < x_ref`` and ``gcd(g, n) != 1``
+    raised ``ValueError: base is not invertible for the given modulus`` during the
+    confirmation step. Fit now fails closed instead.
+    """
+    fn = lambda x: 5 * pow(3, x, 12) % 12  # noqa: E731  gcd(3, 12) = 3
+    model, _ = _fit(fn, 4, 4, x0=0)
+    assert model is None
