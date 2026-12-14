@@ -710,3 +710,19 @@ reproduces the EBADF by exiting a subprocess child without calling `stop()`.
 - [x] **AntColony locks onto a sub-best arm** (done 2026-12-11: optimistic tempered eta, AB_LEDGER #211; FPL #210 and TsallisINF #212 fixed with it) — `test_converges_on_random_seed[AntColony]` fails on ~1% of seeds (3/300 locally; CI seed `0x2687723ba55a1e0e`: 0.006 tail share of `block_duplicate`, all on `bit_clear`). Premature pheromone convergence; a fix changes the scheduler, so it needs an A/B. 2026-12-11: 15/1,003 seeds (TsallisINF 15, FPL 13, ConsolidatedV2 6, Hierarchical 4, Consolidated 2, IDS 1); the random-seed test no longer asserts best-arm share, so this stays open as a scheduler defect only.
 - [ ] **z3 segfault in `Z3_solver_assert`** — once, 3.11 serial, `test_two_sat.py::test_fast_path_agrees_with_z3`; not reproduced locally (5 runs). A leaked `Fuzzer._start_stack_heartbeat` thread was alive (not z3-related; separate hygiene leak).
 - [ ] **`test_stack_sampler.py::TestTimer::test_regression_target_syscall_not_interrupted`** — failed once under xdist on 3.11; not yet triaged.
+
+## Full-code review (2026-12-14)
+
+See `docs/handover/handover_code_review_2026-12-14.md` for details.
+
+- [ ] P0: depth cap in webm/isobmff/avif/webp container parsers + regression seeds (#1-4)
+- [ ] P0: mkv_codec_cfg sniff OOB at payload end (#5)
+- [ ] P1: operator_categories.refresh self-alias wipe (#6)
+- [ ] P1: chi_squared upper tail cancels to 0 (#7)
+- [ ] P1: mi joint/marginal normalization (#8)
+- [ ] P1: bo_gp_ucb / las_vegas / exp3 prior and probability bugs (#9-11)
+- [ ] P1: ptrace_coverage vaddr-as-offset (#12)
+- [ ] P1: runner confirm_hang double post-process (#13)
+- [ ] P1: kalman RobustKF adaptive R unused (#14)
+- [ ] P1: state_store numpy-int size guard (#15)
+- [ ] P2: _f0_history unbounded, _crash_sanitizer_replays unpruned, shm/fd leaks, save-state gating (#16-25)
