@@ -4,13 +4,21 @@ Targets are Python models of ``if ((a*x + b) % m == t)`` over a field of the
 input; the probe reports the compare as cmplog would, ``(v, t)`` little-endian.
 """
 
+import random
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from fuzzer_tool.services.affine_mod import MAX_SEARCH_EXECS, QUEUE_MAX, AffineMod
+from fuzzer_tool.services.affine_mod import (
+    MAX_SEARCH_EXECS,
+    QUEUE_MAX,
+    AffineMod,
+    Side,
+    _raw_index,
+    _read_raw,
+)
 from fuzzer_tool.services.fuzz_round import FuzzRound
 from fuzzer_tool.services.fuzzer import Fuzzer
 from tests import test_commands_extended
@@ -134,6 +142,49 @@ def test_queue_is_bounded():
     for i in range(QUEUE_MAX + 5):
         svc.search(SEED[:3] + bytes([i % 200 + 1, 7]) + SEED[5:])
     assert svc.queued <= QUEUE_MAX
+
+
+# ── screen index ─────────────────────────────────────────────────────
+
+
+def test_regression_raw_index_matches_linear_scan():
+    """_screen's one-pass index must answer every lookup like _read_raw.
+
+    The screen asks ~128 (constant, side) keys per probe; scanning the pair
+    list per key was 8% of a fresh-corpus run self. The index is one pass,
+    so it has to keep the scan's exact semantics: first width-matched pair
+    wins, per side.
+    """
+    rng = random.Random(20261214)
+    for _ in range(50):
+        pairs = [
+            (rng.randbytes(rng.randrange(0, 5)), rng.randbytes(rng.randrange(0, 5)))
+            for _ in range(rng.randrange(0, 20))
+        ]
+        index = _raw_index(pairs)
+        consts = {op for pair in pairs for op in pair} | {b"", b"zz"}
+        for const in consts:
+            for side in Side:
+                assert index.get((const, side)) == _read_raw(pairs, const, side)
+
+
+def test_raw_index_encounter_order_and_width():
+    """Adversarial: width-mismatched and duplicate pairs keep scan semantics."""
+    pairs = [
+        (b"AAA", b"CONST"),  # width mismatch: invisible to both sides
+        (b"XX", b"CC"),  # first 2-byte pair: (CC, FIRST) and (XX, SECOND)
+        (b"YY", b"CC"),  # duplicate constant must not displace XX
+        (b"XX", b"DD"),
+        (b"ZZ", b"XX"),  # (XX, FIRST), distinct from (XX, SECOND)
+    ]
+
+    index = _raw_index(pairs)
+
+    assert index[(b"CC", Side.FIRST)] == b"XX"
+    assert index[(b"XX", Side.SECOND)] == b"CC"
+    assert index[(b"XX", Side.FIRST)] == b"ZZ"
+    assert index[(b"DD", Side.FIRST)] == b"XX"
+    assert (b"CONST", Side.SECOND) not in index
 
 
 # ── Fuzzer ───────────────────────────────────────────────────────────

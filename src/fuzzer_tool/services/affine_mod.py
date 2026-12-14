@@ -144,6 +144,26 @@ def _read(pairs: list[Pair] | None, const: bytes, side: Side) -> int | None:
     return None if raw is None else int.from_bytes(raw, "little")
 
 
+def _raw_index(pairs: list[Pair] | None) -> dict[tuple[bytes, Side], bytes]:
+    """(constant, side) -> moving operand, first width-matched pair wins.
+
+    Same answer as scanning with ``_read_raw``, in one pass: ``_screen``
+    asks ~128 keys per probe, so a scan per key was O(keys * pairs) per
+    exec (measured: 8% of a fresh-corpus run self).
+    """
+    index: dict[tuple[bytes, Side], bytes] = {}
+    if pairs is None:
+        return index
+
+    for a, b in pairs:
+        if len(a) != len(b):
+            continue
+        index.setdefault((b, Side.FIRST), a)
+        index.setdefault((a, Side.SECOND), b)
+
+    return index
+
+
 def _int_width(n: int) -> bool:
     return n in FIELD_WIDTHS
 
@@ -234,7 +254,9 @@ class AffineMod:
         keys = [(pair, side) for pair in cands for side in Side]
         moved: Moved = {key: {} for key in keys}
         # Read back, not pair[side]: two pairs may share the constant.
-        base_raw = {key: _read_raw(base, key[0][1 - key[1].value], key[1]) for key in keys}
+        # Indexed once per probe, not scanned per key (see _raw_index).
+        base_index = _raw_index(base)
+        base_raw = {key: base_index.get((key[0][1 - key[1].value], key[1])) for key in keys}
 
         for i in range(min(len(data), self._screen_bytes)):
             mutant = data[:i] + bytes([(data[i] + 1) & 0xFF]) + data[i + 1 :]
@@ -242,9 +264,10 @@ class AffineMod:
             if pairs is None:
                 break
 
+            index = _raw_index(pairs)
             for key in keys:
                 pair, side = key
-                raw = _read_raw(pairs, pair[1 - side.value], side)
+                raw = index.get((pair[1 - side.value], side))
                 if raw is not None and raw != base_raw[key]:
                     moved[key][i] = raw
 
