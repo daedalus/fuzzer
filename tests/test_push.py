@@ -147,6 +147,38 @@ class TestMessage:
         assert len(msg.body) <= push.BODY_MAX
         assert len(msg.title) <= push.TITLE_MAX
 
+    def test_started_message(self):
+        from fuzzer_tool.services.push import started_message
+
+        msg = started_message(target="/bin/png_read", corpus="/tmp/corpus")
+        assert msg.title == "[fuzzer-tool] started (png_read)"
+        assert "target: png_read" in msg.body
+        assert "corpus: /tmp/corpus" in msg.body
+        assert "host:" in msg.body
+
+    def test_starting_message(self):
+        from fuzzer_tool.services.push import starting_message
+
+        msg = starting_message(target="/bin/png_read", corpus="/tmp/corpus", seeds=42)
+        assert msg.title == "[fuzzer-tool] starting fuzzing (png_read)"
+        assert "target: png_read" in msg.body
+        assert "corpus: /tmp/corpus" in msg.body
+        assert "seeds: 42" in msg.body
+        assert "host:" in msg.body
+
+    def test_adversarial_started_control_chars_stripped(self):
+        from fuzzer_tool.services.push import started_message, starting_message
+
+        evil = "/x/a\r\nX-Evil: 1\x1b[2J"
+        msgs = (
+            started_message(target=evil, corpus="/tmp/c"),
+            starting_message(target=evil, corpus="/tmp/c", seeds=1),
+        )
+        assert not any(ch in msgs[0].title for ch in "\r\n\x1b")
+        assert not any(ch in msgs[1].title for ch in "\r\n\x1b")
+        assert "\r" not in msgs[0].body and "\x1b" not in msgs[0].body
+        assert "\r" not in msgs[1].body and "\x1b" not in msgs[1].body
+
 
 class TestRequest:
     MSG = PushMessage("T", "B")
@@ -377,3 +409,25 @@ class TestFuzzerLifecycle:
         ):
             f.run(max_execs=3)
         close.assert_called_once()
+
+    def test_run_sends_started_and_starting_notifications(self, tmp_path):
+        from tests.test_regression_end_of_run_persistence import _make_fuzzer
+
+        f = _make_fuzzer(tmp_path, push_on_crash=(parse_push_url("https://ntfy.sh/t"),))
+        notify_msgs = []
+        f._push.notify = lambda msg: notify_msgs.append(msg)
+        with patch.object(f, "_run_target", return_value=(0, "")):
+            f.run(max_execs=1)
+
+        titles = [m.title for m in notify_msgs]
+        assert any("started" in t for t in titles)
+        assert any("starting fuzzing" in t for t in titles)
+
+    def test_adversarial_no_push_no_notifications(self, tmp_path):
+        # Without --push-on-crash, run() must not touch the notifier path.
+        from tests.test_regression_end_of_run_persistence import _make_fuzzer
+
+        f = _make_fuzzer(tmp_path)
+        assert f._push is None
+        with patch.object(f, "_run_target", return_value=(0, "")):
+            f.run(max_execs=1)  # must not raise

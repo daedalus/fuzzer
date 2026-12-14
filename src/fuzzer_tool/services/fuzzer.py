@@ -11320,6 +11320,15 @@ class Fuzzer:
 
     def run(self, iterations=0, max_execs=0):
         self._start_stack_heartbeat()
+        if self._push is not None:
+            from fuzzer_tool.services.push import started_message
+
+            try:
+                self._push.notify(
+                    started_message(target=str(self.target), corpus=str(self.corpus_dir))
+                )
+            except OSError as exc:
+                print(f"[!] start push failed: {exc}")
         if self.multi_targets:
             print(
                 f"[*] Multi-target: {len(self.multi_targets)} targets, shared corpus, "
@@ -11626,6 +11635,19 @@ class Fuzzer:
 
             self._print_enabled_features()
             print("[*] Starting fuzzing...\n")
+            if self._push is not None:
+                from fuzzer_tool.services.push import starting_message
+
+                try:
+                    self._push.notify(
+                        starting_message(
+                            target=str(self.target),
+                            corpus=str(self.corpus_dir),
+                            seeds=len(self.corpus),
+                        )
+                    )
+                except OSError as exc:
+                    print(f"[!] starting push failed: {exc}")
             print("=" * 60)
 
             # Ifs up: bound once; getattr for __new__-built test fuzzers.

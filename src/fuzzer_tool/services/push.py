@@ -2,7 +2,9 @@
 
 Used by ``--push-on-crash URL``: each *novel* crash sends a short alert
 (target, crash name, signal, sanitizer SUMMARY line). No crash bytes leave
-the machine.
+the machine. The fuzzer also pushes a "started" alert when ``run()`` begins
+and a "starting fuzzing" alert after startup (seed replay, calibration)
+ends and before the first mutation exec in the main loop.
 
 URL forms (the scheme picks the service)::
 
@@ -247,6 +249,35 @@ def edge_dump_message(
     )
 
 
+def started_message(*, target: str, corpus: str) -> PushMessage:
+    """Fuzzer process started: target, corpus, host."""
+    target_base = os.path.basename(target) if target else "target"
+    lines = [
+        f"target: {target_base}",
+        f"corpus: {corpus}",
+        f"host: {socket.gethostname()}",
+    ]
+    return PushMessage(
+        title=_clean(f"[fuzzer-tool] started ({target_base})", TITLE_MAX, oneline=True),
+        body=_clean("\n".join(lines), BODY_MAX, oneline=False),
+    )
+
+
+def starting_message(*, target: str, corpus: str, seeds: int) -> PushMessage:
+    """Startup finished, fuzzing about to begin: target, corpus, seeds, host."""
+    target_base = os.path.basename(target) if target else "target"
+    lines = [
+        f"target: {target_base}",
+        f"corpus: {corpus}",
+        f"seeds: {seeds}",
+        f"host: {socket.gethostname()}",
+    ]
+    return PushMessage(
+        title=_clean(f"[fuzzer-tool] starting fuzzing ({target_base})", TITLE_MAX, oneline=True),
+        body=_clean("\n".join(lines), BODY_MAX, oneline=False),
+    )
+
+
 def _basic(userinfo: str) -> str:
     return "Basic " + base64.b64encode(userinfo.encode()).decode("ascii")
 
@@ -455,6 +486,8 @@ __all__ = [
     "push_targets",
     "send_push",
     "send_test_push",
+    "started_message",
+    "starting_message",
 ]
 
 
