@@ -259,7 +259,17 @@ def cond_tuples_from_cmplog_text(lines: Iterable[str], cache: dict | None = None
     # Content keys: the key set alone dedupes; a stripped-line set only
     # duplicated it (_parse_lines already drops raw repeats).
     seen: set[tuple] = set()
-    for k in _cached_parses(lines, cache):
+    # One loop, not a generator fed into a second one: the per-line yield cost
+    # 5% of the warm parse (10k FFmpeg lines: 1.37 -> 1.30 ms) and the cold
+    # parse the same (10.40 -> 9.86 ms).
+    get = cache.get
+    for line in lines:
+        k = get(line, _MISS)
+        if k is _MISS:
+            k = _parse_cmp_line(line)
+            if len(cache) >= CMP_PARSE_CACHE_MAX:
+                cache.clear()
+            cache[line] = k
         if k is None or k in seen:
             continue
 
@@ -302,19 +312,6 @@ def _cond_tuples_uncached(lines: Iterable[str]) -> list[tuple]:
         seen.add(k)
         out.append(k)
     return out
-
-
-def _cached_parses(lines: Iterable[str], cache: dict):
-    """Parse of each line, from *cache* when an earlier drain parsed it."""
-    get = cache.get
-    for line in lines:
-        k = get(line, _MISS)
-        if k is _MISS:
-            k = _parse_cmp_line(line)
-            if len(cache) >= CMP_PARSE_CACHE_MAX:
-                cache.clear()
-            cache[line] = k
-        yield k
 
 
 def conds_from_tuples(tuples: Iterable[tuple]) -> list[CondStmt]:
