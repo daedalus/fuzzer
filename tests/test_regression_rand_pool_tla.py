@@ -167,6 +167,7 @@ _MUTANTS = {
     "MirrorSync": lambda: _bad(desync=True),
     "OwnerRefills": lambda: _bad(foreign=True),
     "NoUncaught": lambda: _bad(crash=True),
+    "NoClone": lambda: _bad(clone=True),
 }
 
 

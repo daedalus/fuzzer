@@ -8,6 +8,11 @@ emits every reached abstract state for TLC (``tla_extract.py rand_pool``)::
     refill   owner check -> generate -> gate (<= _GATE_RETRIES retries, then raise)
              -> mirrors -> idx = 0
     reseed / inject_entropy: new seed lineage, idx = N, _pool_l = []
+    clone    deepcopy -> the clone must own an independent lock and continue
+             the same stream (one draw from each must agree)
+
+The modeled pool is ``thread_safe=True`` like the process-wide default pool,
+so every step and every clone copies a pool that holds a lock.
 
 A generator shim tags every word: token = serial << 8 | low byte, the low byte
 ``code * N + pos`` (unique per batch in one transition) or ``_BAD_BYTE`` for a
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import copy
 import math
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -58,6 +64,10 @@ _STARVED = _Word(-2, -2, -2, False)  # a starved low byte: gate verdict known, b
 
 class HarnessError(Exception):
     """The shim was driven outside the model's bounds: a harness bug, not a finding."""
+
+
+class _CloneViolation(Exception):
+    """A clone shared state with its original: the NoClone finding."""
 
 
 # ── generator shim ──────────────────────────────────────────────────
@@ -171,6 +181,8 @@ class _NpShim:
 class _ThreadShim:
     """``threading`` with ``get_ident`` scripted per transition."""
 
+    Lock = threading.Lock  # the modeled pool is thread-safe: a real lock
+
     @staticmethod
     def get_ident() -> int:
         return _H.tid
@@ -220,6 +232,29 @@ def _sized(name: str, sizes, run, served) -> list[Op]:
     return [Op(f"{name}({n})", lambda p, n=n: run(p, n), served) for n in sizes]
 
 
+def _clone(p: _rp.RandPool):
+    """Deep-copy *p*; the clone must be independent and continue the stream.
+
+    A clone that shares the pool mirrors or the cursor serves the next word to
+    the original (or vice versa), so one draw from each must agree. The
+    shared lock is thread state: the clone owns its own, or none when the
+    original has none. An empty pool is not drawn from -- a refill would draw
+    fresh tagged words on each side and read as a false divergence.
+    """
+    q = copy.deepcopy(p)
+    if p._shared_lock is not None:
+        if q._shared_lock is p._shared_lock:
+            raise _CloneViolation("clone shares the original's lock")
+        if q._shared_lock is None:
+            raise _CloneViolation("clone of a locked pool is unlocked")
+    if p._idx >= _rp._POOL_ENTRIES:
+        return None
+    served = p._draw()
+    if q._draw() != served:
+        raise _CloneViolation("clone diverged from the original's stream")
+    return served
+
+
 OPS: tuple[Op, ...] = (
     Op("random", lambda p: p.random(), lambda v: _words([v])),
     Op("randint256", lambda p: p.randint(0, _LOW), lambda v: _lows([v])),
@@ -234,6 +269,7 @@ OPS: tuple[Op, ...] = (
     *_sized("random_sequential", (2, N + 1), lambda p, n: p.random_sequential(n), _words),
     Op("reseed", lambda p: p.reseed(_SEED + 1), lambda v: []),
     Op("inject", lambda p: p.inject_entropy(b"x"), lambda v: []),
+    Op("clone", _clone, lambda v: [] if v is None else _lows([v])),
 )
 FIXED_OPS = tuple(op for op in OPS if op.fixed)
 _INVALIDATE = frozenset({"reseed", "inject"})
@@ -241,7 +277,7 @@ _INVALIDATE = frozenset({"reseed", "inject"})
 
 # ── abstract state ──────────────────────────────────────────────────
 
-_FLAGS = ("stale", "reused", "bypass", "lie", "desync", "foreign", "crash")
+_FLAGS = ("stale", "reused", "bypass", "lie", "desync", "foreign", "crash", "clone")
 
 
 def _batch_of(pool: _rp.RandPool) -> int | None:
@@ -292,7 +328,10 @@ def initial() -> dict:
 
 
 def _fresh_pool() -> dict:
-    pool = _rp.RandPool(seed=_SEED, min_hinf=_HINF_GATE)
+    # The process-wide default pool is thread-safe, and cloning it (rng
+    # health checks, entropy readers) is what the Clone action models: the
+    # lock is part of every state, so a copy that cannot carry it is caught.
+    pool = _rp.RandPool(seed=_SEED, min_hinf=_HINF_GATE, thread_safe=True)
     return _abstract(pool, (), False, None, dict.fromkeys(_FLAGS, False))
 
 
@@ -323,6 +362,7 @@ def _begin(pool: _rp.RandPool, bad: int, tid: int) -> None:
 class _Status(Enum):
     OK = "ok"
     RAISED = "raised"  # starvation / foreign-thread RuntimeError: the caller's to catch
+    CLONE = "clone"  # the clone check found shared state
     CRASH = "crash"
 
 
@@ -335,6 +375,8 @@ def _run(pool: _rp.RandPool, op: Op) -> tuple[list[_Word], _Status]:
         out = op.run(pool)
     except HarnessError:
         raise
+    except _CloneViolation:
+        return [], _Status.CLONE
     except RuntimeError as e:
         kind = next((k for m, k in _RAISES.items() if m in str(e)), None)
         if kind is None:
@@ -422,6 +464,7 @@ def _step(s: dict, op: Op, bad: int, tid: int) -> dict:
         "desync": _desync(pool),
         "foreign": any(t != pool._owner_tid for t, _, _ in _H.gens),
         "crash": status is _Status.CRASH,
+        "clone": status is _Status.CLONE,
     }
     flags = {f: s[f] or v for f, v in flags.items()}
     return _abstract(pool, used, ref, ref_batch, flags)
@@ -503,6 +546,7 @@ _INV: dict[str, tuple[str, Callable[[dict], bool]]] = {
     "MirrorSync": ("~w.desync", lambda s: not s["desync"]),
     "OwnerRefills": ("~w.foreign", lambda s: not s["foreign"]),
     "NoUncaught": ("~w.crash", lambda s: not s["crash"]),
+    "NoClone": ("~w.clone", lambda s: not s["clone"]),
 }
 INVARIANTS = tuple(_INV)
 
@@ -518,6 +562,7 @@ _DOC = {
     "MirrorSync": "_pool_l / _m256_l mirror _pool / _m256",
     "OwnerRefills": "with the thread check on, only the owner thread refills",
     "NoUncaught": "no exception other than starvation / foreign-thread RuntimeError",
+    "NoClone": "a clone owns an independent lock and continues the same stream",
 }
 
 
