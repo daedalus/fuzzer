@@ -79,6 +79,7 @@ caller should fall back to -- see its docstring.
 from __future__ import annotations
 
 import bisect
+import copy
 import itertools
 import math
 import os
@@ -294,6 +295,26 @@ class RandPool:
         # stay lock-free per the single-threaded contract; the attribute is
         # None for them and every guard is a single None check.
         self._shared_lock: threading.Lock | None = threading.Lock() if thread_safe else None
+
+    def __deepcopy__(self, memo) -> RandPool:
+        """Copy the stream state; the shared lock is not stream state.
+
+        Consumers clone a pool to inspect its stream without advancing the
+        live one (``rng_health.structure_check``, ``_poisson_pvalue``). A
+        ``threading.Lock`` cannot be pickled or copied, so a thread-safe
+        pool (the shared default) used to make every such clone raise. The
+        clone gets its own lock instead.
+        """
+        clone = self.__class__.__new__(self.__class__)
+        memo[id(self)] = clone
+        for slot in self.__slots__:
+            value = getattr(self, slot)
+            if slot == "_shared_lock":
+                value = threading.Lock() if value is not None else None
+            else:
+                value = copy.deepcopy(value, memo)
+            setattr(clone, slot, value)
+        return clone
 
     def _generate_pool(self) -> None:
         """Fill ``_pool`` and ``_m256`` from the current generator."""

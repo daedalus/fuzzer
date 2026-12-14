@@ -1,5 +1,7 @@
 """Tests for RandPool — numpy-accelerated batched random number pool."""
 
+import copy
+
 import numpy as np
 import pytest
 
@@ -43,6 +45,41 @@ class TestPoolInternals:
         """Fresh pool has idx at POOL_ENTRIES (triggers refill on first use)."""
         p = RandPool()
         assert p._idx == _POOL_ENTRIES
+
+
+# ── Deep copy ──────────────────────────────────────────────────────────
+
+
+class TestDeepcopy:
+    """rng_health clones pools to inspect their stream; the shared lock of a
+    thread-safe pool made ``copy.deepcopy`` raise, so the exact-stream checks
+    never ran on the default pool."""
+
+    def test_regression_deepcopy_thread_safe_pool_keeps_stream(self):
+        """Falsification: a lock is thread state, not stream state."""
+        p = RandPool(seed=1234, thread_safe=True)
+
+        clone = copy.deepcopy(p)
+
+        assert clone._shared_lock is not None
+        assert clone._shared_lock is not p._shared_lock
+        for _ in range(64):
+            assert clone.randint(0, 255) == p.randint(0, 255)
+
+    def test_deepcopy_lock_free_pool_stays_lock_free(self):
+        """Adversarial: the clone must not invent a lock the original lacks."""
+        assert copy.deepcopy(RandPool(seed=1234))._shared_lock is None
+
+    def test_regression_structure_check_runs_on_default_pool(self):
+        """Adversarial: the startup structure check must not error out."""
+        from fuzzer_tool.core.rand_pool import get_default_rand_pool
+        from fuzzer_tool.core.rng_health import structure_check
+
+        warnings = structure_check(
+            RandPool(seed=1234), seed=1234, default_pool=get_default_rand_pool()
+        )
+
+        assert warnings == []
 
 
 # ── Randbytes edge cases ───────────────────────────────────────────────
