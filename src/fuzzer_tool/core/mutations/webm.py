@@ -28,7 +28,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
-from fuzzer_tool.core.mutations.generic import _swap_pair
+from fuzzer_tool.core.mutations.generic import MAX_NEST_DEPTH, _swap_pair
 from fuzzer_tool.core.rand_pool import RandPool
 
 # Matroska/WebM container element IDs (recurse into children)
@@ -142,7 +142,7 @@ def _encode_size_vint(value: int) -> bytes:
     return b"\xff" * 8
 
 
-def _parse_element(data: bytes, pos: int) -> tuple[Element | None, int]:
+def _parse_element(data: bytes, pos: int, depth: int = 0) -> tuple[Element | None, int]:
     """Parse one element starting at *pos*. Returns (element, new_pos)."""
     v = _read_vint(data, pos, max_len=4)
     if v is None:
@@ -176,14 +176,14 @@ def _parse_element(data: bytes, pos: int) -> tuple[Element | None, int]:
         body_end = pos + size_val
 
     children: list[Element] = []
-    if elem_id in CONTAINER_IDS:
+    if elem_id in CONTAINER_IDS and depth < MAX_NEST_DEPTH:
         # Try to parse children; if the body does not fully parse, keep it
         # as a leaf so no bytes are lost on round-trip.
         cpos = 0
         parsed: list[Element] = []
         ok = True
         while cpos < len(body):
-            c, new_pos = _parse_element(body, cpos)
+            c, new_pos = _parse_element(body, cpos, depth + 1)
             if c is None:
                 ok = False
                 break

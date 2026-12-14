@@ -8,6 +8,10 @@ import numpy as np
 
 from fuzzer_tool.core.reducer import ChunkPass, Oracle, Phase, Reducer, Verdict
 
+# Container depth cap for recursive format parsers; deeper boxes stay opaque
+# leaves, so hostile nesting cannot raise RecursionError and no bytes are lost.
+MAX_NEST_DEPTH = 64
+
 
 def _swap_pair(domain, rng, *, start=0):
     """Pick two distinct indices/elements to swap — the C(n,2) primitive

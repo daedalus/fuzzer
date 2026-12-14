@@ -20,6 +20,13 @@ noted: `[run]`). Nothing was fixed in this pass.
 
 ## P0 - crashes a campaign on hostile input
 
+Fixed: 1-5 (`tests/test_regression_deep_nesting.py`). P1-P3 open.
+
+Why TLA+ missed them (Rule 66): no spec in `formal/tla/` covers these parsers, and
+Rule 64 exempts pure functions. The faults are Python stack depth and byte bounds on
+one input, with no state or interleaving. Gap to close: a hostile-input property test
+over every sniffer and parser.
+
 | # | Where | Finding |
 |---|-------|---------|
 | 1 | `core/mutations/webm.py:186` (also `:227`, `:251`, `:259`) | `_parse_element` recurses per nested container with no depth cap. `1a45dfa380` + `18538067ff` + `aeff`x1500 (3 KB) -> `RecursionError` out of `parse_webm`, no guard in the fuzz loop. `[run]` |

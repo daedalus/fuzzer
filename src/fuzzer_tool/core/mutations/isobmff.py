@@ -22,7 +22,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any
 
-from fuzzer_tool.core.mutations.generic import _swap_pair
+from fuzzer_tool.core.mutations.generic import MAX_NEST_DEPTH, _swap_pair
 from fuzzer_tool.core.rand_pool import RandPool
 
 BOX_HDR = 8  # size u32 + fourcc
@@ -286,7 +286,7 @@ def parse_boxes(data: bytes, offset: int = 0, parent_end: int = 0) -> list[Box] 
     return boxes if boxes else None
 
 
-def _parse_children(data: bytes, start: int, end: int) -> list[Box] | None:
+def _parse_children(data: bytes, start: int, end: int, depth: int = 1) -> list[Box] | None:
     """Parse sub-boxes within a container payload range."""
     result: list[Box] = []
     pos = start
@@ -302,8 +302,8 @@ def _parse_children(data: bytes, start: int, end: int) -> list[Box] | None:
         payload_end = pos + size
 
         children: list[Box] = []
-        if box_type in CONTAINER_TYPES:
-            child_boxes = _parse_children(data, payload_start, payload_end)
+        if box_type in CONTAINER_TYPES and depth < MAX_NEST_DEPTH:
+            child_boxes = _parse_children(data, payload_start, payload_end, depth + 1)
             if child_boxes is not None:
                 children = child_boxes
 

@@ -21,7 +21,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
-from fuzzer_tool.core.mutations.generic import _swap_pair
+from fuzzer_tool.core.mutations.generic import MAX_NEST_DEPTH, _swap_pair
 from fuzzer_tool.core.rand_pool import RandPool
 
 # Chunk fourcc values that can be swapped in
@@ -48,7 +48,7 @@ class Chunk:
     children: list[Chunk] = field(default_factory=list)
 
 
-def _parse_children(data: bytes, start: int) -> tuple[list[Chunk], bool]:
+def _parse_children(data: bytes, start: int, depth: int = 0) -> tuple[list[Chunk], bool]:
     """Parse chunk children starting at *start*.
 
     Returns (chunks, ok). ok is False if any chunk is truncated.
@@ -62,8 +62,8 @@ def _parse_children(data: bytes, start: int) -> tuple[list[Chunk], bool]:
             return chunks, False
         payload = data[pos + 8 : pos + 8 + csize]
         children: list[Chunk] = []
-        if fourcc == b"ANMF" and len(payload) >= 16:
-            sub, ok = _parse_children(payload, 16)
+        if fourcc == b"ANMF" and len(payload) >= 16 and depth < MAX_NEST_DEPTH:
+            sub, ok = _parse_children(payload, 16, depth + 1)
             if ok:
                 children = sub
         chunks.append(Chunk(fourcc, csize, payload, children))

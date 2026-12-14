@@ -37,7 +37,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any
 
-from fuzzer_tool.core.mutations.generic import _swap_pair
+from fuzzer_tool.core.mutations.generic import MAX_NEST_DEPTH, _swap_pair
 from fuzzer_tool.core.mutations.isobmff import Box, serialize_boxes
 from fuzzer_tool.core.rand_pool import RandPool
 
@@ -57,7 +57,7 @@ INT_VALUES = [0, 1, 2, 0x7FFF, 0xFFFF, 0xFFFFFFFF]
 CONTAINER_TYPES = {b"iprp", b"ipco"}
 
 
-def _parse_boxes(data: bytes, start: int, end: int) -> list[Box] | None:
+def _parse_boxes(data: bytes, start: int, end: int, depth: int = 0) -> list[Box] | None:
     """Parse a flat run of plain (non-FullBox) boxes in ``data[start:end]``.
 
     Recurses into ``CONTAINER_TYPES`` (``iprp``, ``ipco``) only -- every
@@ -75,8 +75,8 @@ def _parse_boxes(data: bytes, start: int, end: int) -> list[Box] | None:
         payload_start = pos + 8
         payload_end = pos + size
         children: list[Box] = []
-        if box_type in CONTAINER_TYPES:
-            sub = _parse_boxes(data, payload_start, payload_end)
+        if box_type in CONTAINER_TYPES and depth < MAX_NEST_DEPTH:
+            sub = _parse_boxes(data, payload_start, payload_end, depth + 1)
             if sub:
                 children = sub
         payload = data[payload_start:payload_end] if not children else b""

@@ -57,10 +57,13 @@ def _leaf(track: Element, elem_id: int) -> Element | None:
 
 
 def _comp_algo_positions(encodings: Element) -> list[int]:
-    """Byte offsets of ContentCompAlgo id vints inside a ContentEncodings leaf."""
+    """Byte offsets of ContentCompAlgo id vints inside a ContentEncodings leaf.
+
+    Only offsets with id, size and value (4 bytes) inside the leaf.
+    """
     return [
         pos
-        for pos in range(len(encodings.data) - 1)
+        for pos in range(len(encodings.data) - 3)
         if encodings.data[pos : pos + 2] == b"\x42\x54"
     ]
 
