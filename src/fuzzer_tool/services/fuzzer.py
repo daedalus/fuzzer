@@ -3012,6 +3012,37 @@ class Fuzzer:
         else:
             print("[*] Cmplog: disabled (--no-cmplog); trace-cmp hooks in the target log nothing")
 
+        # --hail-mary force-enables every cmplog-fed feature, but without a
+        # collector none of them can ever receive data. Disable them once
+        # here instead of building Z3 solvers, probes and secant logs that
+        # are then discarded -- and of spending colorize executions whose
+        # taints only redqueen/weizz (both cmplog-only) would ever read.
+        if self._cmplog is None:
+            fed = [
+                name
+                for name, on in (
+                    ("colorize", self.colorize),
+                    ("weizz-tags", self.weizz_tags),
+                    ("path-negation", path_negation),
+                    ("enable-smt-z3", enable_smt_z3),
+                    ("affine-mod", affine_mod),
+                    ("i2s-fixpoint", i2s_fixpoint),
+                    ("fox-newton", fox_newton),
+                )
+                if on
+            ]
+            if fed:
+                print(f"[!] --no-cmplog: disabling cmplog-fed features ({', '.join(fed)})")
+            self.colorize = False
+            self.weizz_tags = False
+            self.validity_energy = False  # needs the weizz map
+            path_negation = False
+            enable_smt_z3 = False
+            affine_mod = False
+            derived_cmp = False
+            i2s_fixpoint = False
+            fox_newton = False
+
         # self.checksum_learner: constructed by analyzer_registry.wire_all()
         # below (swallow_errors=True there reproduces this analyzer's
         # original try/except-on-construction fail-open behaviour).

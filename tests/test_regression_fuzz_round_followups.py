@@ -5,6 +5,10 @@
    call never ran and the swallowed AttributeError hid it.
 2. ``_smt_sample`` reset ``_smt_found`` per sampled pair: a later unsolved
    pair erased an earlier hit, so ``smt_solver`` lost credit.
+3. ``_find_matches`` ran the SMT/concolic/path-negation miners every round:
+   on ffmpeg ``--hail-mary`` that is ~30% of samples (per-byte Z3 model
+   build + ``_locate`` rescans) for a cmplog pool that only changes on
+   collect rounds. Miners are gated on ``_collect_now`` like the learners.
 """
 
 from types import SimpleNamespace
@@ -145,3 +149,69 @@ def test_smt_scans_op_b_after_an_earlier_hit():
     rnd._smt_sample(matches, set())
 
     assert (mutated.index(b"CD"), b"CD", b"ZZ") in matches
+
+
+# ── 3. Miners only on collect rounds ─────────────────────────────────
+
+
+def _mining_round(collect_now: bool):
+    solver = MagicMock(queries_attempted=0, queries_solved=0)
+    solver.mod_solving_mode = "concolic"
+    solver.concolic_trace.has_entries.return_value = True
+    solver.solve_cmplog_pair.return_value = {"solved_bytes": b"ZZ"}
+    solver.solve_concolic.return_value = b"SOLVED!"
+    path_solver = MagicMock()
+    path_solver.solve_first.return_value = b"NEGATED"
+    cmplog = SimpleNamespace(
+        pairs=[(b"AB", b"QQ")],
+        pair_pc=lambda a, b: None,
+        branch_records=lambda: [(b"AB", b"QQ", 1, 2, None)],
+    )
+    f = SimpleNamespace(
+        _smt_solver=solver,
+        _path_solver=path_solver,
+        _cmplog=cmplog,
+        _rng=_NoShuffle(),
+        _cached_taints=lambda data: None,
+    )
+    rnd = FuzzRound(f, b"seed")
+    rnd._mutated = b"xxABxx"
+    rnd._collect_now = collect_now
+    return rnd, solver, path_solver
+
+
+def test_miners_run_on_collect_round():
+    """Control: on a collect round the gate must let every miner run."""
+    rnd, solver, path_solver = _mining_round(collect_now=True)
+
+    rnd._find_matches()
+
+    solver.solve_cmplog_pair.assert_called()
+    solver.solve_concolic.assert_called_once_with(b"xxABxx")
+    path_solver.solve_first.assert_called_once()
+
+
+def test_regression_miners_skip_non_collect_round():
+    """Falsification: no new records arrive off collect rounds, so no Z3."""
+    rnd, solver, path_solver = _mining_round(collect_now=False)
+
+    rnd._find_matches()
+
+    solver.solve_cmplog_pair.assert_not_called()
+    solver.solve_concolic.assert_not_called()
+    path_solver.solve_first.assert_not_called()
+
+
+def test_miners_run_once_per_collect_cadence():
+    """Adversarial: 20 skipped rounds then one collect runs miners once."""
+    rnd, solver, path_solver = _mining_round(collect_now=False)
+
+    for _ in range(20):
+        rnd._find_matches()
+    assert solver.solve_concolic.call_count == 0
+
+    rnd._collect_now = True
+    rnd._find_matches()
+
+    assert solver.solve_concolic.call_count == 1
+    assert path_solver.solve_first.call_count == 1

@@ -302,7 +302,9 @@ class FuzzRound:
         # rounds as colorization costs, so it takes at most half the seed's
         # runs: colorizing on admission spent 97% of a 2k-exec budget.
         f = self._f
-        if not f.colorize or self._meta is None:
+        # Taints are only read by redqueen/weizz, both cmplog-fed: without a
+        # collector the probes buy nothing.
+        if not f.colorize or f._cmplog is None or self._meta is None:
             return
         if self._meta["fuzz_count"] < f._colorize_budget(self._data):
             return
@@ -624,9 +626,16 @@ class FuzzRound:
         matches = list(meta.get("redqueen_matches", [])) if meta is not None else []
         seen = {(m[1], m[2]) for m in matches}  # dedup by (A, B)
         self._redqueen_scan(matches, seen)
-        self._smt_sample(matches, seen)
-        self._concolic(matches)
-        self._path_negate(matches)
+        # SMT/concolic/path miners only on collect rounds: the pair pool and
+        # branch records they consume only change when _collect_tokens()
+        # drains (_gate_records emits records on collect rounds only), so
+        # re-solving the same pool every exec was ~30% of an ffmpeg
+        # --hail-mary run for no new input. _redqueen_scan stays ungated: it
+        # early-exits when no new pairs are pending.
+        if self._collect_now:
+            self._smt_sample(matches, seen)
+            self._concolic(matches)
+            self._path_negate(matches)
         if meta is not None:
             meta["redqueen_matches"] = matches[:MATCH_CAP]
             # Keep legacy field for state compat
@@ -707,8 +716,9 @@ class FuzzRound:
         return 5
 
     def _smt_sample(self, matches: list, seen: set) -> None:
-        # SMT sampling pass: runs every iteration regardless of redqueen gate.
-        # Adaptive sample size based on historical solve rate.
+        # SMT sampling pass: collect rounds only (gated in _find_matches);
+        # feeds the concolic trace _concolic() then solves. Adaptive sample
+        # size based on historical solve rate.
         f = self._f
         solver = f._smt_solver
         if solver is None or not f._cmplog.pairs:
