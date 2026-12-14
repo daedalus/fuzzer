@@ -4,8 +4,8 @@ import pytest
 
 from fuzzer_tool.core.mutations import reversible_op as ro
 from fuzzer_tool.core.operator_registry import REGISTRY
-from fuzzer_tool.services.operators import OperatorEngine
 from fuzzer_tool.core.rand_pool import RandPool
+from fuzzer_tool.services.operators import OperatorEngine
 
 BY = {o.name: o for o in ro.OPS}
 
@@ -54,8 +54,13 @@ def test_bijective_on_small_exhaustive_space(op):
     n = 4 if op.min_len <= 4 else op.min_len
     rng = Rng(9)
     p = op.draw(rng, n)
-    seen = {op.fwd(bytes((a, b, c, d)), p) for a in range(0, 256, 17) for b in range(0, 256, 17)
-            for c in (0, 1, 255) for d in (0, 128)}
+    seen = {
+        op.fwd(bytes((a, b, c, d)), p)
+        for a in range(0, 256, 17)
+        for b in range(0, 256, 17)
+        for c in (0, 1, 255)
+        for d in (0, 128)
+    }
     assert len(seen) == 16 * 16 * 3 * 2
 
 
@@ -81,7 +86,13 @@ def test_transpose_prime_length_is_identity_and_declines():
 def test_register_rejects_duplicates_and_extends_table():
     with pytest.raises(ValueError):
         ro.register(BY["delta"])
-    extra = ro.ReversibleOp("t_not", lambda r, p: bytes(b ^ 255 for b in r), lambda r, p: bytes(b ^ 255 for b in r), ro._d_none, 1)
+    extra = ro.ReversibleOp(
+        "t_not",
+        lambda r, p: bytes(b ^ 255 for b in r),
+        lambda r, p: bytes(b ^ 255 for b in r),
+        ro._d_none,
+        1,
+    )
     ro.register(extra)
     try:
         assert ro.reversible_op(b"\x00\x01", Script(0, 0, len(ro.OPS) - 1, 0)) == b"\xff\x01"
