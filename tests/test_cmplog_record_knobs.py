@@ -130,7 +130,7 @@ def _probe(lib, log: list) -> None:
     f = Fuzzer.__new__(Fuzzer)
     f._inprocess_runner = SimpleNamespace(direct_lite=True, _lib=lib)
     f._cmplog_records_mode = CmplogRecords.ON
-    f._cmplog = SimpleNamespace(collect_tokens=lambda: [], last_pairs=[])
+    f._cmplog = SimpleNamespace(collect_tokens=lambda *a, **k: [], last_pairs=[])
     f._runner = SimpleNamespace(run_target=lambda data: log.append("run"))
     f.exec_count = 0
     f._add_dict_tokens = lambda tokens: None

@@ -260,7 +260,7 @@ class TestFuzzerRecordsSwitch:
         lib = _Lib()
         f = _bare_fuzzer(lib)
         f._cmplog_records(CmplogRecords.OFF)
-        f._cmplog = SimpleNamespace(collect_tokens=lambda: [], last_pairs=[])
+        f._cmplog = SimpleNamespace(collect_tokens=lambda *a, **k: [], last_pairs=[])
         f._runner = SimpleNamespace(run_target=lambda data: None)
         f.exec_count = 0
         f._add_dict_tokens = lambda tokens: None

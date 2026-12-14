@@ -9279,15 +9279,18 @@ class Fuzzer:
         if cmplog is None:
             return None
 
-        # Drained tokens are marked known by cmplog; the dictionary must get them.
-        self._add_dict_tokens(cmplog.collect_tokens())
+        # Drained tokens are marked known by cmplog; the dictionary must get
+        # them. probe=True: report the pairs but leave the pool to the
+        # regular collect rounds -- a search runs this up to hundreds of
+        # times and its one-byte mutants are not fuzzer mutations.
+        self._add_dict_tokens(cmplog.collect_tokens(probe=True))
         self._rewind_cmplog_shim()
         self._rescope_cmplog_shim()
         self._cmplog_records(CmplogRecords.ON)
         self._runner.run_target(data)
         self.exec_count += 1
         self._reset_cmplog()
-        self._add_dict_tokens(cmplog.collect_tokens())
+        self._add_dict_tokens(cmplog.collect_tokens(probe=True))
         self._rewind_cmplog_shim()
         return list(cmplog.last_pairs)
 

@@ -1479,7 +1479,9 @@ class CmplogCollector:
             CMPLOG_FILE_MAX_BYTES,
         )
 
-    def collect_tokens(self, counts: CountsDrain = CountsDrain.DRAIN) -> list[bytes]:
+    def collect_tokens(
+        self, counts: CountsDrain = CountsDrain.DRAIN, probe: bool = False
+    ) -> list[bytes]:
         """Read new cmplog data and extract operand tokens and pairs.
 
         Reads from the current file position up to CMPLOG_MAX_LINES_PER_READ
@@ -1496,6 +1498,9 @@ class CmplogCollector:
         Args:
             counts: SKIP when the caller drained the counters on the
                 execution boundary (FuzzRound._execute); DRAIN otherwise.
+            probe: a one-off inspection run (``Fuzzer._i2s_probe``): report
+                this drain's pairs and tokens but leave the pool untouched
+                (see ``_parse_lines``).
 
         Returns:
             List of unique byte sequences found in comparison operands.
@@ -1515,11 +1520,11 @@ class CmplogCollector:
         table = self._drain_records()
 
         if self.fifo_sink:
-            return self._collect_tokens_fifo(table)
+            return self._collect_tokens_fifo(table, probe)
 
         if not self.log_path or not os.path.exists(self.log_path):
             log.debug("collect_tokens: log missing or empty path=%s", self.log_path)
-            return self._parse_lines([], table) if table else []
+            return self._parse_lines([], table, probe) if table else []
 
         try:
             if os.path.getsize(self.log_path) > CMPLOG_FILE_MAX_BYTES:
@@ -1556,7 +1561,7 @@ class CmplogCollector:
 
         log.debug("collect_tokens: read %d new lines from %s", len(new_lines), self.log_path)
 
-        new_tokens = self._parse_lines(new_lines, table)
+        new_tokens = self._parse_lines(new_lines, table, probe)
 
         with contextlib.suppress(OSError), open(self.log_path, "w") as f:
             f.truncate(0)
@@ -1564,7 +1569,7 @@ class CmplogCollector:
 
         return new_tokens
 
-    def _collect_tokens_fifo(self, table: list[tuple]) -> list[bytes]:
+    def _collect_tokens_fifo(self, table: list[tuple], probe: bool = False) -> list[bytes]:
         """FIFO-sink variant of collect_tokens.
 
         Drains the background thread's buffer instead of reading a file.
@@ -1577,7 +1582,7 @@ class CmplogCollector:
         if self._fifo_discard:
             nl = data.find(b"\n")
             if nl == -1:
-                return self._parse_lines([], table) if table else []
+                return self._parse_lines([], table, probe) if table else []
             self._fifo_discard = False
             data = data[nl + 1 :]
 
@@ -1590,7 +1595,7 @@ class CmplogCollector:
                 self._fifo_discard = True
             else:
                 self._fifo_partial += data
-            return self._parse_lines([], table) if table else []
+            return self._parse_lines([], table, probe) if table else []
 
         # Carry the trailing partial line, under the same cap.
         head = self._fifo_partial
@@ -1603,12 +1608,19 @@ class CmplogCollector:
         # Cap before joining, so dropped lines are never copied.
         end = _lines_end(data, CMPLOG_MAX_LINES_PER_READ, last_nl + 1)
         new_lines = (head + data[:end]).decode("latin-1").splitlines()
-        return self._parse_lines(new_lines, table)
+        return self._parse_lines(new_lines, table, probe)
 
-    def _parse_lines(self, new_lines: list[str], table: list[tuple] = ()) -> list[bytes]:
+    def _parse_lines(
+        self, new_lines: list[str], table: list[tuple] = (), probe: bool = False
+    ) -> list[bytes]:
         """Shared line parser for both file and FIFO paths.
 
         *table*: cond tuples from the record table, merged after the text's.
+        *probe*: report this batch's pairs and tokens, but change no pool
+        state. A probe (``Fuzzer._i2s_probe``) runs the target on one seed
+        plus one-byte mutants up to hundreds of times per search; its drains
+        would otherwise drive pair eviction, occurrence counts and hash
+        detection for data the regular collect rounds see anyway.
         """
         # Insertion-ordered rather than sets: the order these land in
         # self.tokens is the order eviction retires them in, and iterating a
@@ -1629,20 +1641,25 @@ class CmplogCollector:
             cond_tuples = list(dict.fromkeys(cond_tuples + table))
         self._last_cond_tuples = cond_tuples
         self._last_conds = None
-        self._ingest_conds(cond_tuples, tokens, new_pairs, batch_pairs)
+        self._ingest_conds(cond_tuples, tokens, new_pairs, batch_pairs, probe)
 
         for pair in pairs_from_operand_records(new_lines):
-            if pair not in self._pair_set:
+            if not probe and pair not in self._pair_set:
                 self._pair_set.add(pair)
                 new_pairs.append(pair)
             batch_pairs[pair] = None
             tokens[pair[0]] = None
 
+        self.last_pairs = list(batch_pairs)
+        if probe:
+            # Inspect only: the pool, its eviction order and the redqueen
+            # queue keep the state the regular collect rounds gave them.
+            return [t for t in tokens if t not in self._token_set]
+
         occurrence = self._pair_occurrence
         count = occurrence.get
         for pair in batch_pairs:
             occurrence[pair] = count(pair, 0) + 1
-        self.last_pairs = list(batch_pairs)
 
         new_tokens = [t for t in tokens if t not in self._token_set]
         self._token_set.update(tokens)
@@ -1659,15 +1676,18 @@ class CmplogCollector:
         self._after_batch(new_tokens, new_pairs)
         return new_tokens
 
-    def _ingest_conds(self, conds, tokens: dict, new_pairs: list, batch_pairs: dict) -> None:
+    def _ingest_conds(
+        self, conds, tokens: dict, new_pairs: list, batch_pairs: dict, probe: bool = False
+    ) -> None:
         """Record each comparison's operand pair (+ PC / result) and tokens.
 
-        *conds* are ``(op_a, op_b, width, result, pc)`` tuples.
+        *conds* are ``(op_a, op_b, width, result, pc)`` tuples. *probe* keeps
+        the batch (pairs and tokens) but writes nothing into the pool maps.
         """
         pair_set = self._pair_set
         for op_a, op_b, width, result, pc in conds:
             pair = (op_a, op_b)
-            if pair not in pair_set:
+            if not probe and pair not in pair_set:
                 pair_set.add(pair)
                 new_pairs.append(pair)
                 if pc is not None:

@@ -78,8 +78,10 @@ def test_probe_reads_only_its_own_run(fuzzer):
     cmplog = MagicMock()
     cmplog.last_pairs = []
     ran = []
+    modes = []
 
-    def collect():
+    def collect(_counts=None, probe=False):
+        modes.append(probe)
         cmplog.last_pairs = fresh if ran else stale
         return []
 
@@ -96,6 +98,9 @@ def test_probe_reads_only_its_own_run(fuzzer):
     assert pairs == fresh
     assert ran == [b"input"]
     assert fuzzer.exec_count == execs + 1
+    # Every drain of a probe is inspect-only: the pool is left to the
+    # regular collect rounds (see CmplogCollector._parse_lines).
+    assert modes == [True, True]
 
 
 def test_probe_without_cmplog_is_blind(fuzzer):

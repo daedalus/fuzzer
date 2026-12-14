@@ -289,3 +289,66 @@ class TestAffineModPairIsNotHashFlagged:
         a = bytes.fromhex("0123456789abcdef")
         b = bytes.fromhex("fedcba9876543210")
         assert c.detect_hash_candidates([(a, b)]) == 1
+
+
+# ── Probe drains ──────────────────────────────────────────────────────
+
+
+def _lines(pairs):
+    return [f"CMP {a.hex()} {b.hex()} 0 {len(a)}" for a, b in pairs]
+
+
+def _pairs(prefix, n, start=0):
+    return [(b"%s%05d" % (prefix, i), b"x%05d" % i) for i in range(start, start + n)]
+
+
+class TestProbeDrain:
+    """``Fuzzer._i2s_probe`` drains with ``probe=True``: it reports the batch
+    but must not drive pool state (eviction, occurrence, redqueen queue)."""
+
+    @staticmethod
+    def _pool_state(c):
+        return (
+            list(c.pairs),
+            list(c.tokens),
+            dict(c._pair_cmp),
+            dict(c._pair_occurrence),
+            set(c.hash_candidates),
+            list(c._pending_redqueen),
+            c.evicted_pair_count,
+            c.evicted_token_count,
+        )
+
+    def test_regression_probe_leaves_pool_untouched(self):
+        """Falsification: 20 new pairs at a cap of 8 evict nothing."""
+        c = CmplogCollector(max_pairs=8, max_tokens=8)
+        c._parse_lines(_lines(_pairs(b"P", 8)))
+        before = self._pool_state(c)
+
+        tokens = c._parse_lines(_lines(_pairs(b"Q", 20)), probe=True)
+
+        assert self._pool_state(c) == before
+        assert tokens, "the dictionary still learns from a probe"
+        assert len(c.last_pairs) == 20, "the probe's pairs are still reported"
+
+    def test_control_collect_changes_the_pool(self):
+        """Control: the same batch without probe does update and evict."""
+        c = CmplogCollector(max_pairs=8, max_tokens=8)
+        c._parse_lines(_lines(_pairs(b"P", 8)))
+        before = self._pool_state(c)
+
+        c._parse_lines(_lines(_pairs(b"Q", 20)))
+
+        assert self._pool_state(c) != before
+        assert c.evicted_pair_count > 0
+
+    def test_probe_pairs_are_reconciled_by_the_next_collect(self):
+        """Adversarial: skipping the pool loses nothing -- the next real
+        collect ingests the same lines."""
+        c = CmplogCollector(max_pairs=64, max_tokens=1024)
+        c._parse_lines(_lines(_pairs(b"Q", 10)), probe=True)
+        assert not any(a.startswith(b"Q") for a, _ in c.pairs)
+
+        c._parse_lines(_lines(_pairs(b"Q", 10)))
+
+        assert sum(a.startswith(b"Q") for a, _ in c.pairs) == 10
