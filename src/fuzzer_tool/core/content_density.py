@@ -22,6 +22,11 @@ instead (``n x n`` eigendecomposition), which yields the same non-zero
 eigenpairs. ``RIDGE`` keeps ``T2`` finite on the near-zero eigenvalues kept
 from a barely-informative corpus.
 
+PC1 is kept (no ``byte_pca``-style ``DROP_LEADING``), decided by test: on a
+synthetic corpus with a wide length spread a planted content outlier ranks at
+the 100th percentile either way, and dropping PC1 empties a ``k = 1`` model
+(the common low-dimensional corpus).
+
 Reference: the target project (``ThisNumberDoesNotExist``) runs PCA + a
 Gaussian KDE + density-percentile rejection on MNIST. Only the geometry is
 ported; the KDE is deferred until a sampler needs it. Handover:

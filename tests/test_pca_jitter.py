@@ -114,6 +114,7 @@ class TestInvariants:
     def test_never_raises_on_garbage(self, model):
         garbage = [
             None,
+            42,
             [FieldSpan(-5, 100, "data")],
             [FieldSpan(0, 10**9, "data")],
             [FieldSpan(0, 4, "unknown")],

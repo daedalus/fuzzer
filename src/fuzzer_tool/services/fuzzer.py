@@ -10350,7 +10350,10 @@ class Fuzzer:
 
         data = self._state_store.get("content_novelty")
         if self.resume and data is not None:
-            self._content_novelty = ContentNoveltySeedStrategy.from_dict(data, self._rng)
+            trusted = getattr(self, "_coverage_trusted", True)
+            self._content_novelty = ContentNoveltySeedStrategy.from_dict(
+                data, self._rng, trusted=trusted
+            )
         print("[*] Content-novelty seed scheduling enabled")
 
     def _load_entropy_zscore(self) -> None:

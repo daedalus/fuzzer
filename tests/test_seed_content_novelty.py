@@ -269,6 +269,18 @@ class TestWiring:
         src = inspect.getsource(Fuzzer)
         assert src.count('"content-novelty"') >= 2
 
+    def test_bench_arm_is_elo_plus_the_flag(self):
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "lib"))
+        from bench_paired import ARM_BASELINES, ARMS
+
+        arm = "elo-content-novelty-seed"
+        assert ARM_BASELINES[arm] == "elo"
+        assert ARMS[arm][: len(ARMS["elo"])] == ARMS["elo"]
+        assert "--content-novelty-seed" in ARMS[arm]
+
 
 class TestSeedPickerWiring:
     def _fuzzer(self, strategy=True, corpus=None):

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Content-density seed arm + `pca_jitter` operator** (`--content-novelty-seed`, `core/content_density.py`, `core/schedulers/seed_content_novelty.py`, `core/mutations/pca_jitter.py`): PCA over seed content (pad/truncate to L, /255, length column) scored by Hotelling T2 + squared prediction error Q; the Elo seed arm ranks T2+Q with a uniform floor and refits on the `RefitCadence` clock (2048-seed cap, `coverage_trust` gate). `pca_jitter` perturbs the latent along the corpus's principal directions and writes back only FormatLearner `data` fields. Handover `handover_content_density_port_2026-12-14.md`. Unmeasured: A/B owed.
 - **`mov_atom_mutate`, `jxl_mutate`, `mkv_ebml_mutate`, `jp2_struct_mutate`** (`core/mutations/{mov,jxl,mkv_ebml,jp2_struct}.py`): QuickTime-only atoms (cmov, rdrf, ctab, tmcd, chpl, wave, colr-style), JPEG XL container boxes and SizeHeader bits, Matroska unknown sizes / CRC-32 / Void / seek fields / Chapters-Tags-Attachments, JP2 header boxes / SOT / rare markers. Operators 399 -> 403. Unmeasured. Tests: `tests/test_{mov,jxl,mkv_ebml,jp2_struct}_mutator.py`.
 - **`exif_mutate` operator:** edits EXIF IFD fields inside JPEG, PNG `eXIf`, WebP and bare blobs; TLA+ `exif` machine. Also: `tiff_chunk_mutate` is now offered for big-endian TIFF.
 - `tools/tla_extract.py --coverage [FILTER]`: lists which sources have a TLA+ model and which do not.

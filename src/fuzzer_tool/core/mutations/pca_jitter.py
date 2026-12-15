@@ -53,8 +53,12 @@ class FieldSpan:
 
 def _coerce_fields(fields: Any) -> list[FieldSpan]:
     """Accept FieldSpan, dicts, or duck-typed hypothesis objects; skip junk."""
+    try:
+        items = list(fields or ())
+    except TypeError:
+        return []
     out = []
-    for item in fields or ():
+    for item in items:
         try:
             if isinstance(item, dict):
                 offset, width = item["offset"], item["width"]

@@ -1,6 +1,6 @@
 # Handover: content-density ideas from ThisNumberDoesNotExist (2026-12-14)
 
-Status: **analysis only, nothing implemented, nothing executed.** Written against fuzzer HEAD
+Status: **C1 + C2 implemented 2026-12-15** (seed arm, operator, wiring, tests, TLA+ model); C3/C4 open; A/B owed. Written against fuzzer HEAD
 `70307423` and `sofianebeloucif/ThisNumberDoesNotExist` HEAD `3725f02` (MIT).
 
 Read (target): `README.md`, `TECHNICAL.md` (to the image-cleaning section), `src/generator.py`

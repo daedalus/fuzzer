@@ -57,7 +57,7 @@ digraph fuzzer_tool {
     subgraph cluster_sched {
         label="1 · Scheduling   —   what to fuzz next";
         color="#bcd0c4"; fillcolor="#f2f8f4"; fontcolor="#33604a";
-        picker [label="services/seed_picker.py  +  core/schedules.py\lweights · Pareto front · crowding · saturation gate\lFAST COE RARE MOPT LIN QUAD GO AFLGO ENTROPIC KATZ DOPPLER\lKRUSKAL-COUNT (coupling walkers · recombination)\lENTROPIC seed arm (local rare-edge entropy)\lDIVERSE seed arm (byte MinHash LSH · LRU over families)\lFESS cells (inherit · triple · cell novelty) · plateau groups\llineage exhaustion (--lineage-exhaust)\l",
+        picker [label="services/seed_picker.py  +  core/schedules.py\lweights · Pareto front · crowding · saturation gate\lFAST COE RARE MOPT LIN QUAD GO AFLGO ENTROPIC KATZ DOPPLER\lKRUSKAL-COUNT (coupling walkers · recombination)\lENTROPIC seed arm (local rare-edge entropy)\lCONTENT-NOVELTY seed arm (PCA T2+Q over seed bytes)\lDIVERSE seed arm (byte MinHash LSH · LRU over families)\lFESS cells (inherit · triple · cell novelty) · plateau groups\llineage exhaustion (--lineage-exhaust)\l",
                 fillcolor="#d8eade", fontcolor="#1f4433"];
         bandit [label="core/schedulers/op_* (62)  +  elo · shapley\lmonte_carlo mopt exp3 gp_ucb cmaes contextual\lducb ducb_auto ms_ucb scale_ucb swucb kl_ducb kl_swucb cucb hierarchical replicator epsilon_greedy consolidated katz …\lelo stale bench (core/elo_stale_bench.py)\l",
                 fillcolor="#d8eade", fontcolor="#1f4433"];
@@ -71,7 +71,7 @@ digraph fuzzer_tool {
         color="#c3c6da"; fillcolor="#f4f4fa"; fontcolor="#454a75";
         ops [label="services/operators.py\ldispatch · havoc (11 sub-ops, adaptive draw)\ldet stage · effector map → core/auto_dict\l--corpus-tokens → core/suffix_automaton · token_repair → core/bitap · token_tile · inet_forms · tlv_reshape → core/prufer\ladvisors (services/advisors.py) · pos_hotspot arm\lTCP seed inbox (adapters/tcp_seed.py, --tcp-listen-port)\l",
              fillcolor="#c9cbe6", fontcolor="#2f3560"];
-        lib [label="core/mutations/ (68 modules)  ·  core/operator_registry.py\lpng jpeg gif webp webm avif zip gzip zlib riff ogg flv asf mp3\ladts mpegts nal isobmff pgs sqlite der elf protobuf x86 arm\lgrammar · format_fsm (+ euler_walk seeds) · tree_mutator · frameshift · markov · field_hmm (Viterbi spans) · wfc · regularity\lchecksum_learner (Berlekamp-Massey · int checksums · linear via null_lattice)\l",
+        lib [label="core/mutations/ (68 modules)  ·  core/operator_registry.py\lpng jpeg gif webp webm avif zip gzip zlib riff ogg flv asf mp3\ladts mpegts nal isobmff pgs sqlite der elf protobuf x86 arm\lgrammar · format_fsm (+ euler_walk seeds) · tree_mutator · frameshift · markov · field_hmm (Viterbi spans) · wfc · regularity · pca_jitter\lchecksum_learner (Berlekamp-Massey · int checksums · linear via null_lattice)\l",
              fillcolor="#dedff0", fontcolor="#2f3560"];
     }
 

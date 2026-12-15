@@ -60,6 +60,7 @@ Status: **U** unmeasured · **S** synthetic/harness only · **N** null/inconclus
 | LST revisit (`--lst-revisit`) | Revisit seeds overdue by cost deadline D | U | `tools/cost_dispersion.py` first; sweep D |
 | Kruskal count (`--kruskal-count`) | Coupling-chain seed score | U | vs default and a `1/len` control |
 | Entropy LOO (`--entropy-loo`) | Leave-one-out entropy seed value | U | LOO vs Shapley rank disagreement first |
+| Content-novelty seed arm (`--content-novelty-seed`) | PCA content-space distance (T2+Q) rank, uniform floor; refit 2k execs | U | bench arm `elo-content-novelty-seed` vs `elo`, fuzzgoat (clang) 20 seeds + A/A; metric real edges; also read the arm's Elo share |
 | Strata seed arm (`--strata`, `--op-strata`) | Family-stratified pick | U | hit criterion ~0; E-1 then `strata-a0..a4` |
 | Target arena (`--target-arena`, `auction`) | Elo over target schedules + Gale-Shapley | U | vs `--target-schedule weighted`, ≥ 2 targets |
 | Cost in eviction ordering | Cost per retained edge in `_maybe_prune` | U | design + A/B (changes which seeds exist) |
@@ -140,6 +141,7 @@ Off arm needs a tree without the op.
 | Ten format ops (`json_mutate` … `recompress_png_idat`) | Text/format-aware | S | each masked vs live |
 | CVE-derived ops (`hevc_tile_mutate`, `mkv_codec_cfg_mutate`, `vobsub_idx_mutate`) | HEVC PPS tile grid, Matroska CodecPrivate/CompAlgo, VobSub `.idx` stream table | U | FFmpeg target: hevc_tile + vobsub_idx (needs `.idx`/tile-PPS seeds in the corpus or the trickle), mkv_codec_cfg on both FFmpeg and GStreamer (FLAC/Vorbis MKV seeds exist); tree without each op vs with, A/A first; metric real edges + crash count |
 | `mp4_box_grow` | Grow missing required MP4 boxes | S | GStreamer qtdemux, empty corpus, edges of ffmpeg-made MP4/MOV/3GP reached, tree without the op |
+| `pca_jitter` (needs `--content-novelty-seed` + `--learn-format`) | Latent jitter along the corpus PCA, writes only `data` fields | U | op arena with vs without, on a fixed-record binary format (variable-length text says nothing: expected NULL); A/A first |
 | `fat_field_mutate`, `ntfs_record_mutate`, `ext2/ext4_field_mutate`, `zfs_label_mutate`, `tcpip_packet_mutate` | FS image / packet structure, checksums repaired | S | needs fs/net targets (e2fsprogs, ntfs-3g, lwIP); masked vs live |
 | `ldpc_fix` (`--ldpc-alist`), `turbo_fix` (`--turbo-k`) | ECC codeword repair / error injection | N | needs a decoder target (aff3ct, liquid-dsp); op vs none |
 | `mkv_elem_grow`, `avi_chunk_grow` | Grow missing Matroska elements / AVI chunks | S | GStreamer, empty corpus, edges of ffmpeg-made MKV/AVI reached; AVI needs the harness drain fix first |

@@ -266,6 +266,9 @@ ARMS: dict[str, list[str]] = {
     # Elo arms, so they pair against `elo`, not `baseline`. Prior left at its
     # default: the sweep is a separate A/B.
     "elo-good-turing-seed": ["--elo", "--mc-bandit", "--good-turing-seed"],
+    # Content-novelty PCA density arm (handover content_density_port §6):
+    # Elo arm, pairs against `elo`.
+    "elo-content-novelty-seed": ["--elo", "--mc-bandit", "--content-novelty-seed"],
     # Rarity per incidence class + near-miss bonus (core/edge_clusters.py).
     # Acts on the default weighted picker, so it pairs against plain baseline.
     "edge-clusters": ["--edge-clusters"],
@@ -490,6 +493,7 @@ ARM_BASELINES: dict[str, str] = {
     "elo-tang-ctl": "elo-tang",
     "seed-branch-ctl": "elo",
     "elo-good-turing-seed": "elo",
+    "elo-content-novelty-seed": "elo",
     "elo-op-good-turing": "elo",
     **{arm: "elo" for arm in REACTIVE_ARMS},
     "edge-clusters": "baseline",
