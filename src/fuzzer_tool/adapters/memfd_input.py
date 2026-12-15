@@ -16,6 +16,8 @@ child resolves the fuzzer's fd without inheriting it.
 
 import os
 
+from fuzzer_tool.core import tla
+
 # Exported to targets: the path holding the current input.
 INPUT_PATH_ENV = "FUZZ_INPUT_PATH"
 # A hardcoded path the shim's open() hooks swap for INPUT_PATH_ENV (afl_shim.c).
@@ -23,6 +25,11 @@ ALIAS_ENV = "FUZZ_INPUT_ALIAS"
 _MEMFD_NAME = "fuzz_input"
 
 
+# TLA+ model boundary: python tools/tla_extract.py memfd_input --check
+@tla.machine(
+    state={"_fd": tla.Kind.FD, "_size": tla.Kind.INT},
+    ignore=("os.getpid",),  # the exported path is a name, not a handle
+)
 class MemfdInput:
     """One reusable in-memory input file."""
 
@@ -32,6 +39,9 @@ class MemfdInput:
         self._size = 0
         self.path = f"/proc/{os.getpid()}/fd/{self._fd}"
 
+    # requires: close() first is a caller error (EBADF). raises: pwrite/ftruncate
+    # on a live fd can still fail (ENOSPC, EIO).
+    @tla.entry(requires="self._fd != 0", raises=("OSError",))
     def write(self, data: bytes) -> None:
         """Make *data* the file's whole content: one pwrite, ftruncate only on shrink."""
         n = len(data)
@@ -41,6 +51,7 @@ class MemfdInput:
             os.pwrite(self._fd, data, 0)
         self._size = n
 
+    @tla.entry()
     def close(self) -> None:
         """Release the memfd; later calls are no-ops."""
         if self._fd < 0:

@@ -13,6 +13,8 @@ import ctypes
 import ctypes.util
 import mmap
 
+from fuzzer_tool.core import tla
+
 #: ``CrashMetadata.error_type`` for a fault inside the guard page.
 GUARD_OVERREAD = "guard-overread"
 
@@ -43,6 +45,13 @@ def _pages(n: int) -> int:
     return max(1, -(-n // _PAGE))
 
 
+# TLA+ model boundary: python tools/tla_extract.py guard_arena --check
+# The address relation (guard == base + cap) is not expressible: mmap's return
+# and pages * PAGESIZE are havocs, so the two are independent in the model.
+@tla.machine(
+    state={"_base": tla.Kind.INT, "_cap": tla.Kind.INT, "guard_addr": tla.Kind.INT},
+    ignore=("_libc.", "ctypes.", "self._view.", "self._bufs."),
+)
 class GuardArena:
     """One reused mapping: data pages, then one PROT_NONE guard page."""
 
@@ -69,10 +78,13 @@ class GuardArena:
             _libc.munmap(base, size)
             raise OSError(ctypes.get_errno(), "guard arena mprotect failed")
 
-        self._base, self._size, self._cap = base, size, pages * _PAGE
+        self._base = base
+        self._size = size
+        self._cap = pages * _PAGE
         self._view = memoryview((ctypes.c_uint8 * self._cap).from_address(base)).cast("B")
         self.guard_addr = guard
 
+    @tla.entry(raises=("OSError",))  # mmap/mprotect failure on remap
     def place(self, data) -> ctypes.Array:
         """Copy *data* so its last byte is the one before the guard.
 
@@ -91,14 +103,17 @@ class GuardArena:
             return buf
         if len(self._bufs) >= _MAX_CACHED:
             self._bufs.clear()
-        buf = self._bufs[n] = (ctypes.c_uint8 * n).from_address(self._base + off)
+        buf = (ctypes.c_uint8 * n).from_address(self._base + off)
+        self._bufs[n] = buf
         return buf
 
+    @tla.entry()
     def owns(self, addr: int | None) -> bool:
         """True when *addr* is inside the guard page (an overread)."""
         g = self.guard_addr
         return bool(g) and addr is not None and g <= addr < g + _PAGE
 
+    @tla.entry()
     def close(self) -> None:
         """Unmap; idempotent. Arrays from :meth:`place` dangle afterwards."""
         if not self._base:
@@ -106,5 +121,8 @@ class GuardArena:
         self._bufs.clear()
         self._view.release()
         _libc.munmap(self._base, self._size)
-        self._base = self._size = self._cap = self.guard_addr = 0
+        self._base = 0
+        self._size = 0
+        self._cap = 0
+        self.guard_addr = 0
         self._view = None

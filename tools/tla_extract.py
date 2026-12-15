@@ -98,6 +98,9 @@ MACHINES = {
     "gstreamer_read": "targets.gstreamer_read_model:GstreamerRead",
     "png_read": "targets.png_read_model:PngRead",
     "glib_quiet_print": "targets.glib_quiet_print_model:GlibQuietPrint",
+    "guard_arena": "fuzzer_tool.adapters.guard_arena:GuardArena",
+    "memfd_input": "fuzzer_tool.adapters.memfd_input:MemfdInput",
+    "respawn_backoff": "fuzzer_tool.adapters.respawn_backoff:RespawnBackoff",
 }
 BUILTIN_INVARIANTS = (
     "NoOrphan",
@@ -157,6 +160,8 @@ _PARENT: dict[str, str | None] = {
     "TypeError": "Exception",
     "IndexError": "Exception",
     "RuntimeError": "Exception",
+    # The respawn circuit breaker (adapters/respawn_backoff.py).
+    "RespawnLoopError": "RuntimeError",
     "FileNotFoundError": "OSError",
     "OSError": "Exception",
     "ValueError": "Exception",
@@ -1475,8 +1480,10 @@ class Compiler:
             if x is None or y is None or sym is None:
                 return HAVOC
             return Val(f"({x} {sym} {y})", VKind.BOOL)
-        sentinel = isinstance(op, ast.GtE | ast.Lt) and a.kind is VKind.HANDLE and b.tla == '"0"'
-        if sentinel:  # `seg_id >= 0`: the -1 sentinel is stored as the None handle
+        # `seg_id >= 0` / `fd < 0`: the -1 "not open" sentinel is stored as the None handle.
+        closed = b.tla == '"0"' or (b.tla == '"-1"' and isinstance(op, ast.Lt))
+        sentinel = isinstance(op, ast.GtE | ast.Lt) and a.kind is VKind.HANDLE and closed
+        if sentinel:
             sym = "#" if isinstance(op, ast.GtE) else "="
             return Val(f"({a.tla} {sym} {_NONE_HANDLE})", VKind.BOOL)
         a, b = self._zero_handle(a, b)
@@ -1488,11 +1495,12 @@ class Compiler:
 
     @staticmethod
     def _zero_handle(a: Val, b: Val) -> tuple[Val, Val]:
-        """``pid == 0``: the int literal 0 against a handle is the None handle."""
+        """``pid == 0`` / ``fd == -1``: the int literal against a handle is the None handle."""
         zero = Val(_NONE_HANDLE, VKind.HANDLE)
-        if a.kind is VKind.HANDLE and b.tla == '"0"':
+        closed = ('"0"', '"-1"')
+        if a.kind is VKind.HANDLE and b.tla in closed:
             return a, zero
-        if b.kind is VKind.HANDLE and a.tla == '"0"':
+        if b.kind is VKind.HANDLE and a.tla in closed:
             return zero, b
         return a, b
 
@@ -1638,7 +1646,10 @@ class Compiler:
         "signal.getsignal",
         "signal.setitimer",
         "os.open",
+        "os.memfd_create",
         "os.read",
+        "os.pwrite",
+        "os.ftruncate",
         "os.close",
         "select.select",
         "wait_readable",
@@ -1658,7 +1669,12 @@ class Compiler:
             "signal.getsignal": self._c_sigget,
             "signal.setitimer": self._c_setitimer,
             "os.open": self._c_fdopen,
+            "os.memfd_create": self._c_fdopen,  # an anonymous fd, like os.open's
+            # Both only *use* the fd: FdRead's outcomes (bytes, EOF, EBADF) cover
+            # a pwrite's/truncate's (count, OSError) for the state we model.
             "os.read": self._c_fdread,
+            "os.pwrite": self._c_fdread,
+            "os.ftruncate": self._c_fdread,
             "os.close": self._c_fdclose,
         }[text]
 

@@ -2132,3 +2132,37 @@ class SetRebindFiltered:
     def forget(self):
         alive = list(self._senders)
         self._senders = alive
+
+
+_FD_STATE = {"_fd": tla.Kind.FD}
+
+
+@tla.machine(state=_FD_STATE)
+class GuardedFdUse:
+    """close() guarded by the -1 sentinel: idempotent, and write needs a live fd."""
+
+    def __init__(self):
+        self._fd = os.memfd_create("tla")
+
+    @tla.entry(requires="self._fd != 0", raises=("OSError",))
+    def write(self):
+        os.pwrite(self._fd, b"x", 0)
+
+    @tla.entry()
+    def close(self):
+        if self._fd < 0:
+            return
+        os.close(self._fd)
+        self._fd = -1
+
+
+@tla.machine(state=_FD_STATE)
+class UnguardedFdUse:
+    """close() without the guard or the -1: the number is closed twice."""
+
+    def __init__(self):
+        self._fd = os.memfd_create("tla")
+
+    @tla.entry()
+    def close(self):
+        os.close(self._fd)

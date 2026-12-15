@@ -23,6 +23,8 @@ import time
 from collections.abc import Callable
 from enum import Enum
 
+from fuzzer_tool.core import tla
+
 QUICK_LIFE_S = 0.25  # phases shorter than this are quick failures
 BASE_SLEEP_S = 0.02  # first quick failure's pause
 CAP_SLEEP_S = 1.0  # longest pause
@@ -43,6 +45,19 @@ class RespawnLoopError(RuntimeError):
     """The target died within QUICK_LIFE_S of every start, BREAKER_QUICK times."""
 
 
+# TLA+ model boundary: python tools/tla_extract.py respawn_backoff --check
+# ASSUMED: the clock fields are unmodeled; the breaker is pinned to 2 so the
+# "quick never reaches the breaker" bound is exact instead of a havoc.
+@tla.machine(
+    state={"_quick": tla.Kind.INT, "_breaker": tla.Kind.INT},
+    invariants={
+        # The raise fires at quick + 1 >= breaker, before quick can reach it.
+        "QuickBelowBreaker": "self._quick < self._breaker",
+    },
+    ignore=("self._now", "self._sleep"),
+    init=tla.Init.ASSUMED,
+    assume={"_quick": 0, "_breaker": 2},
+)
 class RespawnBackoff:
     """Consecutive quick-failure count and the pause it buys.
 
@@ -69,10 +84,12 @@ class RespawnBackoff:
         self._quick = 0
         self._born = now()
 
+    @tla.entry()
     def started(self) -> None:
         """An instance came up: its lifetime starts now."""
         self._born = self._now()
 
+    @tla.entry(raises=("RespawnLoopError",))
     def failed(self, how: Failure) -> float:
         """Record a failure; pause when quick. Returns the seconds slept."""
         now = self._now()

@@ -193,6 +193,23 @@ def test_fd_closed_under_live_reader(tmp_path):
 
 
 @needs_tlc
+def test_regression_fd_minus_one_guard(tmp_path):
+    """`fd < 0` is exactly the closed handle: the guarded close is idempotent,
+    the unguarded one closes a number that may already name another file."""
+    guarded = _check(fx.GuardedFdUse, tmp_path / "guarded")
+    assert guarded.completed and not guarded.violations, sorted(guarded.violations)
+
+    unguarded = _check(fx.UnguardedFdUse, tmp_path / "unguarded")
+    assert "NoFdUseAfterClose" in unguarded.violations, sorted(unguarded.violations)
+
+
+def test_regression_fd_minus_one_is_not_havoc():
+    """Falsification for the sentinel: without it the guard would branch both ways."""
+    model = tla_extract.extract(fx.GuardedFdUse)
+    assert "IF (w.s.fd = 0) THEN" in model.tla
+
+
+@needs_tlc
 def test_adversarial_partial_open_leaks(tmp_path):
     """A failed second os.open or Thread.start leaves an open fd behind."""
     guarded = _check(fx.GuardedOpenPair, tmp_path / "guarded")
