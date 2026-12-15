@@ -16,7 +16,8 @@ that, run through the forward op, give the current region.
 Built-ins: ``delta`` (byte differences), ``xor_prefix`` (byte-wise Gray),
 ``reverse``, ``rotate``, ``affine`` (``a*x+b`` mod 256, a odd), ``nibble_swap``,
 ``bitrev_bytes``, ``mtf`` (move-to-front), ``transpose`` (r x c byte matrix,
-c | n).  Include the integer-word table via ``reversible_chain``.
+c | n), ``bwt`` (bijective Burrows-Wheeler), ``rle`` (run-length rotation).
+Include the integer-word table via ``reversible_chain``.
 
 Draws go only through ``rng.randrange``; returns ``data`` itself when unchanged.
 """
@@ -25,7 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from itertools import accumulate
+from itertools import accumulate, groupby
 from operator import xor
 
 MAX_REGION = 256
@@ -161,6 +162,104 @@ def _untranspose(r, c):
     return _transpose(r, n // c) if c > 1 else r
 
 
+# bwt: the bijective Burrows-Wheeler transform (Scott's BWTS), the TODO's
+# "bwt with primary index in-region" candidate.  Plain BWT emits (L, primary)
+# and that index cannot be carried in-region: n bytes hold 8n bits, the pair
+# needs 8n + log2 n.  The bijective form needs no index at all — the
+# Lyndon-word structure carries it — so it is the only sound BWT bijection:
+#
+#   "banana" -> factors b|an|an|a -> rotations sorted by their infinite
+#   repetitions (a, an, an, b, na, na) -> last bytes -> "annbaa"
+#
+# A len(r)-truncated repetition of each rotation is an exact sort key: two
+# distinct periodic sequences with periods p, q and p+q <= n differ within
+# p+q-gcd(p,q) <= n positions (Fine-Wilf), i.e. inside the key.
+def _duval(r: bytes) -> list[bytes]:
+    """Lyndon factorization (Duval): non-increasing Lyndon words."""
+    factors: list[bytes] = []
+    i = 0
+    n = len(r)
+    while i < n:
+        k, j = i, i + 1
+        while j < n and r[k] <= r[j]:
+            k = i if r[k] < r[j] else k + 1
+            j += 1
+        while i <= k:
+            factors.append(r[i : i + j - k])
+            i += j - k
+    return factors
+
+
+def _bwt(r: bytes, _p: int) -> bytes:
+    """Burrows-Wheeler-Scott transform: last byte of every sorted rotation."""
+    n = len(r)
+    if n < 2:
+        return r
+    keyed = []
+    for w in _duval(r):
+        reps = -(-n // len(w))  # ceil(n / len(w))
+        for o in range(len(w)):
+            rot = w[o:] + w[:o]
+            keyed.append(((rot * reps)[:n], w, o))
+    keyed.sort()
+    # o = 0 wraps to w[-1]: the rotation's last byte.
+    return bytes(w[o - 1] for _, w, o in keyed)
+
+
+def _unbwt(b: bytes, _p: int) -> bytes:
+    """Inverse BWTS: cycles of the standard permutation, list reversed."""
+    n = len(b)
+    if n < 2:
+        return b
+    counts = [0] * 256
+    for c in b:
+        counts[c] += 1
+    # standard permutation: i-th smallest byte -> its position in b
+    starts = list(accumulate(counts, initial=0))
+    p = [0] * n
+    for j, c in enumerate(b):
+        p[starts[c]] = j
+        starts[c] += 1
+    words = []
+    for i in range(n):
+        w = bytearray()
+        x = i
+        while p[x] >= 0:
+            y = p[x]
+            w.append(b[y])
+            p[x] = -1
+            x = y
+        if w:
+            words.append(bytes(w))
+    return b"".join(reversed(words))
+
+
+# rle: rotate the run lengths across the *fixed* run values.  The value
+# skeleton — hence the no-adjacent-equal-runs invariant — is untouched, so
+# re-parsing finds the same runs and rotating back is the exact inverse.
+# Rotating run values or the run list itself would not biject: adjacent equal
+# values merge on re-parse.
+#
+#   b"\x05\x05\x07\x07\x07\x05" -> runs (5,2)(7,3)(5,1)
+#   -> lengths rotate: (5,3)(7,1)(5,2) -> b"\x05\x05\x05\x07\x05\x05"
+def _rle(r: bytes, _p: int) -> bytes:
+    """Rotate run lengths left by one across the fixed run values."""
+    runs = [(v, len(list(g))) for v, g in groupby(r)]
+    if len(runs) < 2:
+        return r
+    n = len(runs)
+    return b"".join(bytes((v,)) * runs[(i + 1) % n][1] for i, (v, _) in enumerate(runs))
+
+
+def _unrle(r: bytes, _p: int) -> bytes:
+    """Rotate run lengths right by one across the fixed run values."""
+    runs = [(v, len(list(g))) for v, g in groupby(r)]
+    if len(runs) < 2:
+        return r
+    # i = 0 takes runs[-1]: the last run's length.
+    return b"".join(bytes((v,)) * runs[i - 1][1] for i, (v, _) in enumerate(runs))
+
+
 for _op in (
     ReversibleOp("delta", _delta, _undelta, _d_none),
     ReversibleOp("xor_prefix", _xor_prefix, _unxor_prefix, _d_none),
@@ -171,6 +270,8 @@ for _op in (
     ReversibleOp("bitrev_bytes", _bitrev_bytes, _bitrev_bytes, _d_none, 1),
     ReversibleOp("mtf", _mtf, _unmtf, _d_none),
     ReversibleOp("transpose", _transpose, _untranspose, _d_cols, 4),
+    ReversibleOp("bwt", _bwt, _unbwt, _d_none, 2),
+    ReversibleOp("rle", _rle, _unrle, _d_none, 2),
 ):
     register(_op)
 
@@ -180,7 +281,7 @@ def reversible_op(data: bytes, rng) -> bytes:
 
     Region: 1..256 bytes at a random offset.  F: one of the registered
     reversible ops (delta, xor_prefix, reverse, rotate, affine, nibble_swap,
-    bitrev_bytes, mtf, transpose, plus anything added with ``register``).
+    bitrev_bytes, mtf, transpose, bwt, rle, plus anything added with ``register``).
     Length-preserving; declines when the op does not apply to the region.
 
     Example (delta, forward on ``01 02 04 08``)::
