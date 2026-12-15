@@ -26,6 +26,7 @@ Why TLA+ missed them (Rule 66): no spec in `formal/tla/` covers these parsers, a
 Rule 64 exempts pure functions. The faults are Python stack depth and byte bounds on
 one input, with no state or interleaving. Gap to close: a hostile-input property test
 over every sniffer and parser.
+Since modeled: `tools/tla_extract.py parser_depth --check` (four parsers and the comp scan).
 
 | # | Where | Finding |
 |---|-------|---------|

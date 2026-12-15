@@ -3920,7 +3920,15 @@ def _build_rand_pool() -> Model:
     return Model(*tla_rand_pool.emit(seen, edges))
 
 
+def _build_parser_depth() -> Model:
+    """TLA+ from real calls of the nested-container parsers (tools/tla_parsers.py)."""
+    import tla_parsers  # numpy: only this machine pays the import
+
+    return Model(*tla_parsers.emit(tla_parsers.explore()))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
+    "parser_depth": _build_parser_depth,
     "crash_publish": _build_crash_publish,
     "hang_dedup": _build_hang_dedup,
     "trim_retire": _build_trim_retire,
