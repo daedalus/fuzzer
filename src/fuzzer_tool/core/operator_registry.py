@@ -255,6 +255,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "png_crc_fix",
         "poly1305_fix",
         "hash_len_ext",
+        "reverse_hash",
         "sha1_collide",
         "rs_fix",
         "ldpc_fix",
@@ -1361,6 +1362,8 @@ _AVAILABLE: dict[str, Callable[[object, bytes], bool] | None] = {
     "poly1305_fix": lambda f, _d: getattr(f, "poly1305_key", None) is not None,
     # Merkle-Damgard length extension needs the hash and key length; --hlx-algo
     "hash_len_ext": lambda f, _d: getattr(f, "hlx_algo", None) is not None,
+    # Closed-form single-round SHA-256 inversion needs a target; --rhx-target-word
+    "reverse_hash": lambda f, _d: getattr(f, "rhx_target_word", None) is not None,
     # Truncated SHA-1 second preimage needs a prefix width; --sha1-collide-bits
     "sha1_collide": lambda f, _d: getattr(f, "sha1_collide_bits", None) is not None,
     # Reed-Solomon parity repair / symbol errors need the parity length; --rs-nsym

@@ -1626,6 +1626,9 @@ def cmd_fuzz(args):
         hlx_algo=getattr(args, "hlx_algo", None),
         hlx_key_len=getattr(args, "hlx_key_len", 16),
         hlx_digest_at=getattr(args, "hlx_digest_at", None),
+        rhx_round=getattr(args, "rhx_round", 0),
+        rhx_target_word=getattr(args, "rhx_target_word", None),
+        rhx_digest_at=getattr(args, "rhx_digest_at", None),
         sha1_collide_bits=getattr(args, "sha1_collide_bits", None),
         op_line_code=getattr(args, "op_line_code", False),
         rq_xor_key=getattr(args, "rq_xor_key", False),
@@ -4404,6 +4407,24 @@ def _pos_mutable_arg(value: str) -> str:
     except ValueError as e:
         raise argparse.ArgumentTypeError(str(e)) from None
     return value
+
+
+def _rhx_round(value: str) -> int:
+    """argparse ``type=`` for --rhx-round; out of range is a usage error."""
+    from fuzzer_tool.core.mutations.reverse_hash import DIRECT_WORDS  # noqa: PLC0415
+
+    idx = int(value)
+    if not 0 <= idx < DIRECT_WORDS:
+        raise argparse.ArgumentTypeError(f"round must be in 0..{DIRECT_WORDS - 1}")
+    return idx
+
+
+def _rhx_target_word(value: str) -> int:
+    """argparse ``type=`` for --rhx-target-word; hex or decimal, masked to 32 bits."""
+    word = int(value, 0)
+    if not 0 <= word <= 0xFFFFFFFF:
+        raise argparse.ArgumentTypeError("target word must fit in 32 bits")
+    return word
 
 
 def _sha1_bits(value: str) -> int:
@@ -9174,6 +9195,36 @@ def _build_parser() -> _Parsers:
         help=(
             "Offset of the digest for hash_len_ext; negative counts from the end "
             "(default: the last digest-size bytes)."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--rhx-target-word",
+        type=_rhx_target_word,
+        default=None,
+        metavar="W",
+        help=(
+            "Enable reverse_hash: solve the one SHA-256 schedule word (0..15, "
+            "--rhx-round) that makes that round's output register equal W "
+            "(hex or decimal), on seeds laid out as a <=55 byte message plus "
+            "its SHA-256 digest. Closed-form, no SMT."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--rhx-round",
+        type=_rhx_round,
+        default=0,
+        metavar="N",
+        help="Schedule word reverse_hash solves for, 0..15 (default 0).",
+    )
+    fuzz_parser.add_argument(
+        "--rhx-digest-at",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Offset of the digest for reverse_hash; negative counts from the "
+            "end (default: the last 32 bytes). Must place the digest at the "
+            "very end of the buffer."
         ),
     )
     fuzz_parser.add_argument(

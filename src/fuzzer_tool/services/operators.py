@@ -5921,6 +5921,22 @@ class OperatorEngine:
             return self._op_declined("hash_len_ext", buf)
         return bytearray(out[: self.ctx.max_len])
 
+    def _op_reverse_hash(self, buf, _byte_idx, _data):
+        """Solve one SHA-256 schedule word to hit a target round register (--rhx-target-word)."""
+        from fuzzer_tool.core.mutations.reverse_hash import reverse_hash
+
+        if self.f.rhx_target_word is None:
+            return self._op_declined("reverse_hash", buf)
+        out = reverse_hash(
+            bytes(buf),
+            self.f.rhx_round,
+            self.f.rhx_target_word,
+            self.f.rhx_digest_at,
+        )
+        if out is None:
+            return self._op_declined("reverse_hash", buf)
+        return bytearray(out[: self.ctx.max_len])
+
     def _op_rs_fix(self, buf, _byte_idx, _data):
         """Edit one Reed-Solomon block and re-encode, or inject symbol errors (--rs-nsym)."""
         from fuzzer_tool.core.mutations.rs_fix import rs_fix
