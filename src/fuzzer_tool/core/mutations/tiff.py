@@ -43,15 +43,16 @@ def parse_tiff(data: bytes) -> TiffHeader | None:
     if byte_order not in (b"II", b"MM"):
         return None
 
-    magic = struct.unpack_from("<H", data, 2)[0]
+    end = "<" if byte_order == b"II" else ">"
+    magic = struct.unpack_from(end + "H", data, 2)[0]
     if magic != 0x002A:
         return None
 
-    offset = struct.unpack_from("<I", data, 4)[0]
+    offset = struct.unpack_from(end + "I", data, 4)[0]
     # IFD offset is input-controlled: an entry count past the end is malformed.
     if offset + 2 > len(data):
         return None
-    num_entries = struct.unpack_from("<H", data, offset)[0]
+    num_entries = struct.unpack_from(end + "H", data, offset)[0]
 
     entries = []
     entry_size = 12
@@ -60,10 +61,10 @@ def parse_tiff(data: bytes) -> TiffHeader | None:
     for _i in range(min(num_entries, 100)):
         if ifd_pos + entry_size > len(data):
             break
-        tag = struct.unpack_from("<H", data, ifd_pos)[0]
-        type_num = struct.unpack_from("<H", data, ifd_pos + 2)[0]
-        count = struct.unpack_from("<I", data, ifd_pos + 4)[0]
-        value_offset = struct.unpack_from("<I", data, ifd_pos + 8)[0]
+        tag = struct.unpack_from(end + "H", data, ifd_pos)[0]
+        type_num = struct.unpack_from(end + "H", data, ifd_pos + 2)[0]
+        count = struct.unpack_from(end + "I", data, ifd_pos + 4)[0]
+        value_offset = struct.unpack_from(end + "I", data, ifd_pos + 8)[0]
         entries.append(TiffIfdEntry(tag, type_num, count, value_offset))
         ifd_pos += entry_size
 
@@ -145,7 +146,8 @@ class TiffMutator:
     def _corrupt_byte_order(self, data: bytes, header: TiffHeader, max_len: int) -> bytes:
         """Corrupt byte-order marker to cause misalignment."""
         raw = bytearray(data)
-        raw[0] = 0x4D  # "M" instead of "I"
+        # "MI" or "IM": the two marker bytes disagree.
+        raw[0] = ord("M") if header.byte_order == "II" else ord("I")
         return bytes(raw[:max_len])
 
     def _generate_random_tiff(self, max_len: int = 65536, rng: Any = None) -> bytes:

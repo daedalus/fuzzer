@@ -17,6 +17,7 @@ from fuzzer_tool.core.mutations import (
     isobmff,
     magicyuv,
     mkv_codec_cfg,
+    tiff,
     webm,
     webp,
 )
@@ -215,4 +216,61 @@ MAGICYUV_INVARIANTS = {
     "NoStructError": 'w.kind = "op" => w.ok',
     "BodyLengthKept": 'w.kind = "op" /\\ w.ok => w.kept',
     "Lossless": 'w.kind = "rt" => w.kept',
+}
+
+
+# \u2500\u2500 TIFF \u2500\u2500
+
+# (tag, type, count, value): distinct bytes, so a swapped read shows.
+TIFF_ENTRIES = ((0x0100, 3, 1, 0x01020304), (0x0101, 4, 2, 0x0A0B0C0D))
+TIFF_OPS = ("_mutate_ifd_count", "_corrupt_offsets", "_mutate_tag", "_corrupt_byte_order")
+
+
+def _tiff(order: str) -> bytes:
+    end = "<" if order == "II" else ">"
+    head = order.encode() + struct.pack(end + "HIH", 42, 8, len(TIFF_ENTRIES))
+    return head + b"".join(struct.pack(end + "HHII", *e) for e in TIFF_ENTRIES)
+
+
+def _tiff_parse(order: str, size: int) -> dict:
+    """A valid file cut to *size* bytes through the real parser."""
+    header = tiff.parse_tiff(_tiff(order)[:size])
+    whole = max(0, size - 10) // 12
+    got = (
+        None
+        if header is None
+        else tuple((e.tag, e.type_num, e.count, e.value_offset) for e in header.ifd_entries)
+    )
+    # The IFD count needs bytes 8 and 9; each entry after it needs 12.
+    want = None if size < 10 else TIFF_ENTRIES[:whole]
+    return dict(kind="parse", op=order, n=size, ok=True, good=got == want)
+
+
+def _tiff_op(order: str, op: str, size: int) -> dict:
+    data = _tiff(order)[:size]
+    header = tiff.parse_tiff(_tiff(order))
+    try:
+        out = getattr(tiff.TiffMutator(seed=1), op)(data, header, 65536)
+    except (struct.error, IndexError):
+        return dict(kind="op", op=f"{order} {op}", n=size, ok=False, good=False)
+    changed = op != "_corrupt_byte_order" or out[:2] != data[:2]
+    good = len(out) == len(data) and changed
+    return dict(kind="op", op=f"{order} {op}", n=size, ok=True, good=good)
+
+
+def explore_tiff() -> list[dict]:
+    out = []
+    for order in ("II", "MM"):
+        sizes = range(len(_tiff(order)) + 1)
+        out += [_tiff_parse(order, n) for n in sizes]
+        # Ops only run on inputs that parsed, so they start at the IFD count.
+        if tiff.parse_tiff(_tiff(order)) is not None:
+            out += [_tiff_op(order, op, n) for op in TIFF_OPS for n in sizes if n >= 10]
+    return out
+
+
+TIFF_INVARIANTS = {
+    "ParsedAsWritten": 'w.kind = "parse" => w.good',
+    "OpNeverRaises": 'w.kind = "op" => w.ok',
+    "OpKeepsLengthAndEdits": 'w.kind = "op" /\\ w.ok => w.good',
 }

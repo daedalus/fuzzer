@@ -33,14 +33,14 @@ def test_all_three_model_kinds_are_found():
     assert "magicyuv" in hits[f"{_MUT}/magicyuv.py"]
     assert any("forkserver" in m for m in hits["src/fuzzer_tool/adapters/forkserver.py"])
     assert "OpGenetic.tla (hand)" in hits["src/fuzzer_tool/core/schedulers/op_genetic.py"]
-    assert f"{_MUT}/tiff.py" not in hits
+    assert f"{_MUT}/zip.py" not in hits
 
 
 def test_cli_filter(capsys):
-    assert tla_extract.main(["--coverage", "mutations/tiff"]) == 0
+    assert tla_extract.main(["--coverage", "mutations/zip"]) == 0
 
     out = capsys.readouterr().out
-    assert "tiff.py" in out
+    assert "zip.py" in out
     assert "magicyuv" not in out
     assert "0/1 files modeled" in out
 

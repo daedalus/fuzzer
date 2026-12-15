@@ -3935,7 +3935,16 @@ def _build_magicyuv() -> Model:
     return Model(*tla_parsers.emit(states, "MagicYuv", tla_parsers.MAGICYUV_INVARIANTS))
 
 
+def _build_tiff() -> Model:
+    """TLA+ from real calls of the TIFF parser and mutators, both byte orders."""
+    import tla_parsers  # numpy: only this machine pays the import
+
+    states = tla_parsers.explore_tiff()
+    return Model(*tla_parsers.emit(states, "Tiff", tla_parsers.TIFF_INVARIANTS))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
+    "tiff": _build_tiff,
     "magicyuv": _build_magicyuv,
     "parser_depth": _build_parser_depth,
     "crash_publish": _build_crash_publish,
@@ -3947,6 +3956,7 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
 PY_SOURCES: dict[str, tuple[str, ...]] = {
     "magicyuv": ("core.mutations.magicyuv",),
+    "tiff": ("core.mutations.tiff",),
     "parser_depth": tuple(
         f"core.mutations.{m}" for m in ("avif", "isobmff", "mkv_codec_cfg", "webm", "webp")
     ),
