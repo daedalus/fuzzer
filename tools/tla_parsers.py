@@ -11,7 +11,15 @@ import itertools
 import struct
 import sys
 
-from fuzzer_tool.core.mutations import avif, generic, isobmff, mkv_codec_cfg, webm, webp
+from fuzzer_tool.core.mutations import (
+    avif,
+    generic,
+    isobmff,
+    magicyuv,
+    mkv_codec_cfg,
+    webm,
+    webp,
+)
 
 # Absent before the fix: the old code is held to the same bound.
 CAP = getattr(generic, "MAX_NEST_DEPTH", 64)
@@ -137,19 +145,22 @@ def _literal(value) -> str:
     return f'"{value}"' if isinstance(value, str) else str(value)
 
 
-def emit(states: list[dict]) -> tuple[str, str, list[str]]:
+def emit(
+    states: list[dict], module: str = "ParserDepth", invariants: dict[str, str] | None = None
+) -> tuple[str, str, list[str]]:
+    invariants = invariants or _INVARIANTS
     records = [
         "[" + ", ".join(f"{k} |-> {_literal(v)}" for k, v in s.items()) + "]" for s in states
     ]
     out = [
-        "---- MODULE ParserDepth ----",
+        f"---- MODULE {module} ----",
         "EXTENDS Naturals",
         "",
         "CONSTANTS MaxProcs, MaxCalls, MaxQueue, IntMax",
         "",
         "VARIABLES w",
         "",
-        *[f"{name} == {body}" for name, body in _INVARIANTS.items()],
+        *[f"{name} == {body}" for name, body in invariants.items()],
         "",
         *[f"S{i} == {r}" for i, r in enumerate(records)],
         "",
@@ -159,4 +170,49 @@ def emit(states: list[dict]) -> tuple[str, str, list[str]]:
         "",
         "====",
     ]
-    return "ParserDepth", "\n".join(out) + "\n", list(_INVARIANTS)
+    return module, "\n".join(out) + "\n", list(invariants)
+
+
+# \u2500\u2500 MagicYUV \u2500\u2500
+
+# Header fields end at byte 32; two past it covers every guard.
+VPRP_LEN = 34
+YUV_OPS = ("_mutate_slice_height", "_mutate_width", "_mutate_height", "_mutate_stride")
+
+
+def _yuv_op(op: str, size: int) -> dict:
+    """One real header mutation on a *size*-byte vprp body."""
+    chunk = magicyuv.AviChunk(b"vprp", size, bytes(size))
+    try:
+        getattr(magicyuv.MagicYUVMutator(seed=1), op)(b"AVI ", [chunk], 4096)
+        ok = True
+    except struct.error:
+        ok = False
+    return dict(kind="op", op=op, n=size, ok=ok, kept=len(chunk.data) == size)
+
+
+def _yuv_roundtrip(size: int, tail: bytes = b"") -> dict:
+    """A *size*-byte chunk, ``movi``, then *tail*: parsed and serialized."""
+    body = b"".join(
+        tag + struct.pack("<I", len(data)) + data + bytes(len(data) & 1)
+        for tag, data in ((b"JUNK", bytes(size)), (b"movi", b"ab"))
+    )
+    body += tail
+    raw = b"RIFF" + struct.pack("<I", 4 + len(body)) + b"AVI " + body
+    again = magicyuv.serialize_avi_chunks(*magicyuv.parse_avi_chunks(raw))
+    return dict(
+        kind="rt", op="tail" if tail else "pad", n=size + len(tail), ok=True, kept=again == raw
+    )
+
+
+def explore_magicyuv() -> list[dict]:
+    ops = [_yuv_op(op, n) for op in YUV_OPS for n in range(VPRP_LEN + 1)]
+    trailing = [_yuv_roundtrip(0, b"idx1\x02\x00\x00\x00ab"), _yuv_roundtrip(0, b"abc")]
+    return ops + [_yuv_roundtrip(n) for n in range(6)] + trailing
+
+
+MAGICYUV_INVARIANTS = {
+    "NoStructError": 'w.kind = "op" => w.ok',
+    "BodyLengthKept": 'w.kind = "op" /\\ w.ok => w.kept',
+    "Lossless": 'w.kind = "rt" => w.kept',
+}

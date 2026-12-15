@@ -3927,7 +3927,16 @@ def _build_parser_depth() -> Model:
     return Model(*tla_parsers.emit(tla_parsers.explore()))
 
 
+def _build_magicyuv() -> Model:
+    """TLA+ from real calls of the MagicYUV parser and header mutators."""
+    import tla_parsers  # numpy: only this machine pays the import
+
+    states = tla_parsers.explore_magicyuv()
+    return Model(*tla_parsers.emit(states, "MagicYuv", tla_parsers.MAGICYUV_INVARIANTS))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
+    "magicyuv": _build_magicyuv,
     "parser_depth": _build_parser_depth,
     "crash_publish": _build_crash_publish,
     "hang_dedup": _build_hang_dedup,

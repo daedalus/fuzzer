@@ -31,9 +31,12 @@ class AviChunk:
     fourcc: bytes
     chunk_size: int
     data: bytes
+    # Source bytes after the body: the pad of an odd chunk and, on the last
+    # parsed chunk, everything past it. Kept so a round-trip loses nothing.
+    tail: bytes = b""
 
     def to_bytes(self) -> bytes:
-        return self.fourcc + self.chunk_size.to_bytes(4, "little") + self.data
+        return self.fourcc + self.chunk_size.to_bytes(4, "little") + self.data + self.tail
 
 
 def parse_avi_chunks(data: bytes) -> tuple[bytes, list[AviChunk]] | None:
@@ -60,11 +63,14 @@ def parse_avi_chunks(data: bytes) -> tuple[bytes, list[AviChunk]] | None:
         body_start = pos + 8
         body_end = min(body_start + chunk_size, n)
         body = data[body_start:body_end]
-        chunks.append(AviChunk(fourcc, chunk_size, body))
         pos = body_end + ((body_end - body_start) % 2)  # pad to even
+        chunks.append(AviChunk(fourcc, chunk_size, body, data[body_end:pos]))
 
         if fourcc == b"movi":
             break  # stop at movi (last list in AVI)
+
+    if chunks:
+        chunks[-1].tail += data[pos:]
 
     return (b"AVI ", chunks) if chunks else None
 
@@ -187,7 +193,7 @@ class MagicYUVMutator:
     def _mutate_width(self, form_type: bytes, chunks: list[AviChunk], max_len: int) -> bytes:
         """Corrupt image width to create slice_height overflow."""
         target = _find_chunk(chunks, b"vprp")
-        if not target or len(target.data) < 12:
+        if not target or len(target.data) < 16:
             return serialize_avi_chunks(form_type, chunks)[:max_len]
 
         struct.unpack_from("<I", target.data, 12)[0]
@@ -203,7 +209,7 @@ class MagicYUVMutator:
     def _mutate_height(self, form_type: bytes, chunks: list[AviChunk], max_len: int) -> bytes:
         """Corrupt image height to mismatch slice_height."""
         target = _find_chunk(chunks, b"vprp")
-        if not target or len(target.data) < 16:
+        if not target or len(target.data) < 20:
             return serialize_avi_chunks(form_type, chunks)[:max_len]
 
         # Read the current height
@@ -223,7 +229,7 @@ class MagicYUVMutator:
     def _mutate_stride(self, form_type: bytes, chunks: list[AviChunk], max_len: int) -> bytes:
         """Corrupt stride to create slice_height * height overflow."""
         target = _find_chunk(chunks, b"vprp")
-        if not target or len(target.data) < 20:
+        if not target or len(target.data) < 24:
             return serialize_avi_chunks(form_type, chunks)[:max_len]
 
         struct.unpack_from("<I", target.data, 20)[0]
