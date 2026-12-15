@@ -4704,8 +4704,9 @@ __AFL_NO_COV static int __afl_cmp_shm_attach(int want_sites) {
 
     /* Digits-only, as every other segment id: strtol's prefix semantics
      * let " 12" and "+12" attach a segment a malformed value must read
-     * as unset for. */
-    int shmid = (int)__afl_env_num_max(id, __AFL_KNOB_MAX);
+     * as unset for. Capped at INT_MAX so the cast to int cannot go
+     * negative (a knob-range value above it would). */
+    int shmid = (int)__afl_env_num_max(id, INT_MAX);
     if (shmid < 0) return 0;
 
     /* Refuse a segment too small for the layout rather than write past it. */
@@ -4828,8 +4829,9 @@ __AFL_NO_COV static int __afl_rec_attach(void) {
     const char *id = getenv("_CMPLOG_RECORDS_SHM");
     if (!id || !id[0]) return 0;
 
-    /* Digits-only, as _CMPLOG_COUNTS_SHM above. */
-    int shmid = (int)__afl_env_num_max(id, __AFL_KNOB_MAX);
+    /* Digits-only, as _CMPLOG_COUNTS_SHM above; INT_MAX keeps the cast
+     * to int non-negative. */
+    int shmid = (int)__afl_env_num_max(id, INT_MAX);
     if (shmid < 0) return 0;
 
     struct shmid_ds ds;
@@ -7124,15 +7126,32 @@ __AFL_GCC_NO_COV static void __afl_restore_crash_handlers(void) {
 #define __AFL_CRASH_SYM 1
 #endif
 
+/* Faulting PC out of the ucontext; 0 on an architecture we do not decode.
+ * Outside the __AFL_CRASH_SYM gate: the timeout and worker-exit deferral
+ * read it to tell which runtime (libc, sanitizer, other DSO) a jump would
+ * leave, whether or not crash symbolization is built. */
+__AFL_NO_COV static uintptr_t __afl_sym_pc_of(void *uc) {
+    if (!uc) return 0;
+#if defined(__x86_64__) && defined(REG_RIP)
+    return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP];
+#elif defined(__aarch64__)
+    return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc;
+#else
+    return 0;
+#endif
+}
+
 #if __AFL_CRASH_SYM
 extern void __sanitizer_symbolize_pc(void *pc, const char *fmt, char *out_buf,
                                      size_t out_buf_size) __attribute__((weak));
 
 /* Self-contained formatters: the cmplog ones live under __AFL_CMPLOG. */
 __AFL_NO_COV static char *__afl_sym_put_dec(char *p, int v) {
-    char tmp[12]; int n = 0;
-    if (v < 0) { *p++ = '-'; v = -v; }
-    do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    /* Magnitude in unsigned arithmetic: -v is undefined for INT_MIN. */
+    uint64_t u = (uint64_t)v;
+    if (v < 0) { *p++ = '-'; u = 0 - u; }
+    char tmp[20]; int n = 0;
+    do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u);
     while (n) *p++ = tmp[--n];
     return p;
 }
@@ -7167,18 +7186,6 @@ struct __afl_sym_pending {
 static __thread struct __afl_sym_pending __afl_sym_pend;
 static __thread int __afl_sym_have = 0;
 static __thread int __afl_sym_busy = 0;
-
-/* Faulting PC out of the ucontext; 0 on an architecture we do not decode. */
-__AFL_NO_COV static uintptr_t __afl_sym_pc_of(void *uc) {
-    if (!uc) return 0;
-#if defined(__x86_64__) && defined(REG_RIP)
-    return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP];
-#elif defined(__aarch64__)
-    return (uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc;
-#else
-    return 0;
-#endif
-}
 
 /* backtrace() lazily dlopens libgcc_s on first use (malloc, locks): do that
  * once at load, never first inside a signal handler. */
@@ -7403,6 +7410,7 @@ __AFL_GCC_NO_COV static int __afl_target_handles(int sig) {
 }
 
 __AFL_GCC_NO_COV static void __afl_crash_handler(int sig, siginfo_t *si, void *uc) {
+    (void)uc;   /* unused when crash symbolization is not built */
 #if __AFL_CRASH_SYM
     /* The unwind of an earlier crash faulted: back to its capture. */
     sigjmp_buf *unwind = __afl_sym_unwind;
@@ -8910,7 +8918,9 @@ __AFL_GCC_NO_COV static int __afl_guard_run(int (*entry)(const uint8_t *, size_t
     __afl_ph_unwind(ph_prev);
     __afl_sancov_fold();
     if (code < __AFL_JMP_EXIT) __afl_sym_emit();   /* a real crash signal */
+#if __AFL_CRASH_SYM
     else __afl_sym_have = 0;
+#endif
     int esc = -code;
     if (code == __AFL_JMP_TIMEOUT) esc = __AFL_GUARD_TIMEOUT_RC;
     else if (code & __AFL_JMP_EXIT) esc = code & 0xFF;

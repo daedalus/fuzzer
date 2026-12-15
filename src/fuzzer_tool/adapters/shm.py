@@ -129,8 +129,9 @@ SHM_TAIL_SIZE = 16  # bytes reserved at the end of SHM for the distance tail
 # Touched-slot bitmap (opt-in): after the distance tail, an 8-byte header and
 # one bit per edge-table slot. The shim sets a slot's bit when the slot becomes
 # live in the current generation (first claim, or reclaim of a stale entry for
-# the same edge) -- not on a plain hit, so the hit path is untouched. Whoever
-# starts an execution clears it; the shim never does (one writer per field).
+# the same edge) -- not on a plain hit, so the hit path is untouched. Cleared by
+# whoever starts an execution, never mid-execution: reset_edge_map() here, and
+# __afl_map_reset() in the shim on the paths where the shim owns the reset.
 #
 # Appended rather than inserted so no existing offset moves: a segment sized
 # without the region is exactly the old layout and the shim leaves it alone.
@@ -983,7 +984,7 @@ class ShmCoverage:
         ``has_new_coverage`` gates corpus admission, and the bandit
         schedulers are rewarded on edges discovered.
 
-        ``afl_shim.c:786`` (``__afl_map_reset``) already contained exactly
+        ``__afl_map_reset`` (``afl_shim.c``) already contained exactly
         this wipe, with the same reasoning -- but that function has never had
         a caller, so the wipe sat on a dead path while the live reset is this
         one.  Fixing it here rather than by calling into C keeps a single
@@ -999,7 +1000,7 @@ class ShmCoverage:
         The wipe happens when the counter returns to 0, which is the one
         point covering every entry written under any prior tag.  It is safe
         against the read fast path: entry re-insertion bumps the header's
-        cumulative ``edge_count`` (``afl_shim.c:601``), so the next scan sees
+        cumulative ``edge_count`` (``__afl_slot_claim``), so the next scan sees
         a changed count and takes the slow path rather than trusting
         ``_last_ids``.
         """
@@ -1033,14 +1034,14 @@ class ShmCoverage:
 
     # ── Metadata (stack depth + path hash + edge count) ────────────────
 
-    # ── Diagnostics word (offset 4) ─────────────────────────────────────
+    # ── Generation word (offset 4) ──────────────────────────────────────
     #
-    # The shim packs two things into what used to be a pad: the context
-    # width the target was compiled with, and a saturating count of edges it
-    # had to throw away because the open-addressing probe found no free slot.
+    # The stale-entry tag, owned by this side and read by the shim on every
+    # edge fire to stamp what it writes (see read_generation below).
     #
-    # The drop count is the only honest occupancy signal available. Every
-    # other measure -- len(_seen_edge_ids), EdgeTracker._global_edge_hits,
+    # The saturating dropped-edge count has its own address, offset 24
+    # (SHM_DROP_OFFSET). It is the only honest occupancy signal available.
+    # Every other measure -- len(_seen_edge_ids), EdgeTracker._global_edge_hits,
     # bitmap_density() -- is computed from edges that made it INTO the table,
     # so a table so full it is losing edges reads as under-occupied from
     # here. Reading occupancy alone, the fuzzer concludes the map is fine
