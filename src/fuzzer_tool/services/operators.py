@@ -6387,6 +6387,11 @@ class OperatorEngine:
 
         return self._regularity(haar_coef, buf)
 
+    def _op_dct_coeff(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.dct_coeff import dct_coeff
+
+        return self._regularity(dct_coeff, buf)
+
     def _op_revbin_permute(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.fxt import revbin_permute
 

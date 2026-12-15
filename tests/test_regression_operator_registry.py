@@ -375,6 +375,7 @@ class TestRegularityOperators:
             "same_popcount_prev",
             "parity_lock",
             "parity_break",
+            "dct_coeff",
         }
     )
 

@@ -452,6 +452,8 @@ _CATEGORIES: dict[str, set[str]] = {
         "same_popcount_prev",
         "parity_lock",
         "parity_break",
+        # Transform-domain edit of a region (DCT coefficients), sibling of haar_coef.
+        "dct_coeff",
     },
     "adaptive": {
         "markov_bytes",
