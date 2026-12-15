@@ -269,6 +269,8 @@ ARMS: dict[str, list[str]] = {
     # Content-novelty PCA density arm (handover content_density_port §6):
     # Elo arm, pairs against `elo`.
     "elo-content-novelty-seed": ["--elo", "--mc-bandit", "--content-novelty-seed"],
+    # A/A control for the pair above (Rule 46).
+    "elo-content-novelty-ctl": ["--elo", "--mc-bandit", "--content-novelty-seed"],
     # Rarity per incidence class + near-miss bonus (core/edge_clusters.py).
     # Acts on the default weighted picker, so it pairs against plain baseline.
     "edge-clusters": ["--edge-clusters"],
