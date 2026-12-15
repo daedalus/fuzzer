@@ -3784,6 +3784,24 @@ class OperatorEngine:
             return self._op_declined("fox_newton", buf)
         return bytearray(out[: self.ctx.max_len])
 
+    def _op_pca_jitter(self, buf, _byte_idx, _data):
+        """Corpus-conditioned jitter along the content model's directions.
+
+        Only offsets the format table marks ``data`` change; the model is the
+        one owned by the --content-novelty-seed arm (see
+        core/mutations/pca_jitter.py).
+        """
+        from fuzzer_tool.core.mutations.pca_jitter import JitterScale, pca_jitter
+
+        novelty = getattr(self.f, "_content_novelty", None)
+        model = getattr(novelty, "model", None)
+        fields = getattr(getattr(self.f, "_format_learner", None), "hypotheses", None)
+        if model is None or fields is None:
+            return None
+        rng = self.ctx._rng
+        out = pca_jitter(bytes(buf), model, rng, fields, rng.choice(tuple(JitterScale)))
+        return None if out is None else bytearray(out)
+
     def _op_saliency_ladder(self, buf, _byte_idx, _data):
         """NEUZZ ladder: nudge the bytes the saliency net ranks highest along the gradient sign.
 

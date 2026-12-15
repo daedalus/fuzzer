@@ -1382,6 +1382,7 @@ def cmd_fuzz(args):
         entropy_gradient=getattr(args, "entropy_gradient", False),
         entropy_gradient_decay=getattr(args, "entropy_gradient_decay", 0.98),
         entropy_loo=getattr(args, "entropy_loo", False),
+        content_novelty_seed=getattr(args, "content_novelty_seed", False),
         entropic_seed=getattr(args, "entropic_seed", False),
         good_turing_seed=getattr(args, "good_turing_seed", False),
         good_turing_prior=getattr(args, "good_turing_prior", 20.0),
@@ -7292,6 +7293,15 @@ def _build_parser() -> _Parsers:
         "weighting seeds by how much pooled corpus byte-entropy drops without them "
         "(docs/handover/handover_entropy_seed_schedulers_2026-09-19.md §5). OFF by "
         "default; not yet A/B validated.",
+    )
+    fuzz_parser.add_argument(
+        "--content-novelty-seed",
+        action="store_true",
+        default=False,
+        help="Content-novelty seed scheduling: adds a 'content_novelty' Elo seed arm "
+        "weighting seeds by PCA content-space distance (T2 + Q) rank "
+        "(docs/handover/handover_content_density_port_2026-12-14.md). OFF by default; "
+        "not yet A/B validated.",
     )
     fuzz_parser.add_argument(
         "--dict-thompson",

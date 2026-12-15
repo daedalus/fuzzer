@@ -53,6 +53,8 @@ from fuzzer_tool.core.mutations.mldsa_sig import sniff_mldsa_sig as _sniff_mldsa
 from fuzzer_tool.core.mutations.mlkem import sniff_mlkem_key as _sniff_mlkem_key
 from fuzzer_tool.core.mutations.ntfs import sniff_ntfs as _sniff_ntfs
 from fuzzer_tool.core.mutations.opus import sniff_opus as _sniff_opus
+from fuzzer_tool.core.mutations.pca_jitter import MIN_LEN as _PCA_MIN_LEN
+from fuzzer_tool.core.mutations.pca_jitter import data_mask as _data_mask
 from fuzzer_tool.core.mutations.per import parse_per
 from fuzzer_tool.core.mutations.riff_fields import sniff_avi as _sniff_avi
 from fuzzer_tool.core.mutations.riff_fields import sniff_wav as _sniff_wav
@@ -232,6 +234,8 @@ _CATEGORIES: dict[str, set[str]] = {
         "grimoire_extend",
         "grimoire_recurse",
         "grimoire_string",
+        # Corpus-conditioned PCA jitter (--content-novelty-seed's model)
+        "pca_jitter",
     },
     "radamsa": {
         "fuse_this",
@@ -1230,6 +1234,17 @@ def _has_quad(_f, d) -> bool:
     return _inet_has_quad(d)
 
 
+def _pca_jitter_available(f, d) -> bool:
+    """Needs a fitted content model (--content-novelty-seed) and a format
+    table marking at least one ``data`` span over this input."""
+    novelty = getattr(f, "_content_novelty", None)
+    model = getattr(novelty, "model", None)
+    if model is None or not model.fitted or len(d) < _PCA_MIN_LEN:
+        return False
+    learner = getattr(f, "_format_learner", None)
+    return _data_mask(getattr(learner, "hypotheses", None), len(d)) is not None
+
+
 # Input-only gates: available() caches them per input content.
 _has_delims.availability = Availability.INPUT
 _has_quad.availability = Availability.INPUT
@@ -1259,6 +1274,7 @@ _AVAILABLE: dict[str, Callable[[object, bytes], bool] | None] = {
     "token_repair": _has_literals,
     "token_tile": _has_literals,
     "inet_forms": _has_quad,
+    "pca_jitter": _pca_jitter_available,
     # model / engine-gated ops
     # bit_cross and arith_mid use parent_key only to skip ancestors/descendants
     # as donors (recorded under --lineage). Without it the ancestor test is a

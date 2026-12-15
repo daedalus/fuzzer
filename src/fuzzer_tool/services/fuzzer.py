@@ -342,6 +342,7 @@ _SEED_STRATEGY_NAMES = (
     "entropy_deviation",
     "entropy_gradient",
     "entropy_loo",
+    "content_novelty",
     "entropic",
     "good_turing",
     "residual",
@@ -1358,6 +1359,9 @@ class Fuzzer:
             ptrace=getattr(self, "ptrace_cov", None) is not None or self.use_ptrace,
         )
         self._coverage_trusted = trusted
+        content = getattr(self, "_content_novelty", None)
+        if content is not None:
+            content.set_trusted(trusted)
         if trusted:
             return
         self._no_scov_warned = True
@@ -2025,6 +2029,8 @@ class Fuzzer:
         entropy_gradient=False,
         entropy_gradient_decay=0.98,
         entropy_loo=False,
+        # Content-space PCA density seed arm (core/schedulers/seed_content_novelty.py).
+        content_novelty_seed=False,
         # libFuzzer -entropic seed arm (core/schedulers/seed_entropic.py).
         entropic_seed=False,
         # Good-Turing discovery-probability seed arm (core/schedulers/seed_good_turing.py).
@@ -3930,6 +3936,14 @@ class Fuzzer:
             from fuzzer_tool.core.schedulers.seed_entropy_loo import EntropyLOOSeedStrategy
 
             self._entropy_loo = EntropyLOOSeedStrategy(self._rng)
+        # Content-novelty arm: PCA density over seed content (handover C1)
+        self._content_novelty = None
+        if content_novelty_seed:
+            from fuzzer_tool.core.schedulers.seed_content_novelty import (
+                ContentNoveltySeedStrategy,
+            )
+
+            self._content_novelty = ContentNoveltySeedStrategy(self._rng)
         # Unlike the three siblings above, this one has to observe every
         # corpus admission to assign credit (see the module docstring), not
         # just the ones where it happens to be picked -- so it costs a small
@@ -10328,6 +10342,17 @@ class Fuzzer:
             self._entropy_kl = EntropyKLSeedStrategy.from_dict(data, self._rng)
         print("[*] Entropy-KL seed scheduling enabled")
 
+    def _load_content_novelty(self) -> None:
+        """Restore content-novelty counters; the model refits from the corpus."""
+        from fuzzer_tool.core.schedulers.seed_content_novelty import (
+            ContentNoveltySeedStrategy,
+        )
+
+        data = self._state_store.get("content_novelty")
+        if self.resume and data is not None:
+            self._content_novelty = ContentNoveltySeedStrategy.from_dict(data, self._rng)
+        print("[*] Content-novelty seed scheduling enabled")
+
     def _load_entropy_zscore(self) -> None:
         """Restore entropy z-score counters on resume; the moments rebuild
         from the corpus on the first scoring pass (see the module docstring)."""
@@ -10457,6 +10482,8 @@ class Fuzzer:
             seeds.append("entropy-gradient")
         if getattr(self, "_entropy_loo", None) is not None:
             seeds.append("entropy-loo")
+        if getattr(self, "_content_novelty", None) is not None:
+            seeds.append("content-novelty")
         if getattr(self, "_seed_residual", None) is not None:
             seeds.append("residual")
         if getattr(self, "_seed_strata", None) is not None:
@@ -11213,6 +11240,8 @@ class Fuzzer:
             groups["Seed selection"].append("entropy-gradient")
         if getattr(self, "_entropy_loo", None) is not None:
             groups["Seed selection"].append("entropy-loo")
+        if getattr(self, "_content_novelty", None) is not None:
+            groups["Seed selection"].append("content-novelty")
         if getattr(self, "_seed_residual", None) is not None:
             groups["Seed selection"].append("residual")
         if getattr(self, "_seed_strata", None) is not None:
@@ -11622,6 +11651,9 @@ class Fuzzer:
 
             if self._entropy_kl is not None:
                 self._load_entropy_kl()
+
+            if self._content_novelty is not None:
+                self._load_content_novelty()
 
             if self._entropy_zscore is not None:
                 self._load_entropy_zscore()
@@ -12074,6 +12106,8 @@ class Fuzzer:
         self._save_strata()
         if self._entropy_kl is not None:
             self._state_store.set("entropy_kl", self._entropy_kl.to_dict())
+        if self._content_novelty is not None:
+            self._state_store.set("content_novelty", self._content_novelty.to_dict())
         if self._entropy_zscore is not None:
             self._state_store.set("entropy_zscore", self._entropy_zscore.to_dict())
         self._save_learned()

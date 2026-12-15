@@ -149,6 +149,7 @@ _FALLBACK_ARMS = (
     ("_good_turing_seed", "_pick_good_turing_seed", None),
     ("_entropy_gradient", "_pick_entropy_gradient_seed", None),
     ("_entropy_loo", "_pick_entropy_loo_seed", None),
+    ("_content_novelty", "_pick_content_novelty_seed", None),
     ("_seed_residual", "_pick_residual_seed", None),
     ("_seed_strata", "_pick_strata_seed", None),
     *((attr, "_pick_os_seed", name) for name, attr in _OS_SEED_ARMS.items()),
@@ -685,6 +686,9 @@ class SeedPicker:
             available.append("good_turing")
         if getattr(f, "_entropy_loo", None) is not None and f.corpus:
             available.append("entropy_loo")
+        content = getattr(f, "_content_novelty", None)
+        if content is not None and f.corpus and content.available(f.corpus):
+            available.append("content_novelty")
         # Unlike its siblings, this arm warms up passively (it observes every
         # corpus admission via Fuzzer._record_entropy_gradient_credit, not
         # just the rounds it's picked in) -- so, unlike entropy_zscore, there
@@ -764,6 +768,7 @@ class SeedPicker:
             "good_turing": lambda: self._pick_good_turing_seed(),
             "entropy_gradient": lambda: self._pick_entropy_gradient_seed(),
             "entropy_loo": lambda: self._pick_entropy_loo_seed(),
+            "content_novelty": lambda: self._pick_content_novelty_seed(),
             "residual": lambda: self._pick_residual_seed(),
             "strata": lambda: self._pick_strata_seed(),
             "canary": lambda: self._pick_seed_canary_seed(),
@@ -1035,6 +1040,19 @@ class SeedPicker:
         """
         f = self.f
         strategy = getattr(f, "_entropy_loo", None)
+        if strategy is None or not f.corpus:
+            return None
+        return strategy.select(f.corpus)
+
+    def _pick_content_novelty_seed(self) -> bytes | None:
+        """Content-space density arm: weight by PCA-distance rank.
+
+        Scores each seed by T2 + Q from core/content_density.py and weights
+        by rank with a uniform floor (see core/schedulers/seed_content_novelty.py).
+        None on an empty corpus or while the model cannot fit.
+        """
+        f = self.f
+        strategy = getattr(f, "_content_novelty", None)
         if strategy is None or not f.corpus:
             return None
         return strategy.select(f.corpus)

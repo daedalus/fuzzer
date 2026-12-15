@@ -923,8 +923,24 @@ class TestStateGatedOperatorsAreNotNoOps:
         self._gate_grimoire(f)
         self._gate_ltl(f)
         self._gate_fox_newton(f)
+        self._gate_pca_jitter(f)
 
         return unreachable
+
+    @staticmethod
+    def _gate_pca_jitter(f: Fuzzer) -> None:
+        """Fitted content model + a format table with one wide data span.
+
+        ``pca_jitter`` rides on the --content-novelty-seed model and only
+        rewrites offsets the table marks ``data``.
+        """
+        from fuzzer_tool.core.content_density import ContentDensity
+        from fuzzer_tool.core.mutations.pca_jitter import FieldSpan
+
+        model = ContentDensity()
+        assert model.fit([bytes(inp) for inp in _battery()], f._rng)
+        f._content_novelty = SimpleNamespace(model=model)
+        f._format_learner = SimpleNamespace(hypotheses=[FieldSpan(0, 1 << 20, "data")])
 
     @staticmethod
     def _gate_grimoire(f: Fuzzer) -> None:

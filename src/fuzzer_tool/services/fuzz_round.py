@@ -1277,6 +1277,7 @@ class FuzzRound:
         self._feed_katz()
         self._feed_entropic()
         self._feed_good_turing()
+        self._feed_content_novelty()
         self._feed_op_good_turing()
         self._feed_pos_good_turing()
 
@@ -1345,6 +1346,13 @@ class FuzzRound:
             return
         edges = self._edges_now()
         strategy.observe(self._data, edges if isinstance(edges, set | frozenset) else ())
+
+    def _feed_content_novelty(self) -> None:
+        # Every exec: clocks the refit cadence and scores a new seed once.
+        strategy = getattr(self._f, "_content_novelty", None)
+        if strategy is None:
+            return
+        strategy.observe(self._data)
 
     def _feed_op_good_turing(self) -> None:
         # Every exec: each distinct operator in the stack is credited with

@@ -233,6 +233,7 @@ def _kruskal_str(f) -> str:
 
 def _entropy_seed_str(f) -> str:
     """Compact live-stats field for the byte-entropy seed arms; empty when off."""
+    from fuzzer_tool.core.schedulers.seed_content_novelty import ContentNoveltySeedStrategy
     from fuzzer_tool.core.schedulers.seed_entropic import EntropicSeedStrategy
     from fuzzer_tool.core.schedulers.seed_entropy_deviation import EntropyDeviationSeedStrategy
     from fuzzer_tool.core.schedulers.seed_entropy_gradient import EntropyGradientSeedStrategy
@@ -274,6 +275,12 @@ def _entropy_seed_str(f) -> str:
         st = gt.stats()
         label = "rate" if st["estimator"] == "gtoul" else "m0"
         out += f" | good-turing: {label}={st['residual_risk']:.3f} q1={st['q1']} picks={st['selected']}"
+
+    cn = getattr(f, "_content_novelty", None)
+    if isinstance(cn, ContentNoveltySeedStrategy):
+        st = cn.stats()
+        fit = f"n={st['seeds']} k={st['components']}" if st["fitted"] else "unfitted"
+        out += f" | content-nov: {fit} picks={st['selected']}"
     return out
 
 
