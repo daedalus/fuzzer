@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`mov_atom_mutate`, `jxl_mutate`, `mkv_ebml_mutate`, `jp2_struct_mutate`** (`core/mutations/{mov,jxl,mkv_ebml,jp2_struct}.py`): QuickTime-only atoms (cmov, rdrf, ctab, tmcd, chpl, wave, colr-style), JPEG XL container boxes and SizeHeader bits, Matroska unknown sizes / CRC-32 / Void / seek fields / Chapters-Tags-Attachments, JP2 header boxes / SOT / rare markers. Operators 399 -> 403. Unmeasured. Tests: `tests/test_{mov,jxl,mkv_ebml,jp2_struct}_mutator.py`.
+- **`exif_mutate` operator:** edits EXIF IFD fields inside JPEG, PNG `eXIf`, WebP and bare blobs; TLA+ `exif` machine. Also: `tiff_chunk_mutate` is now offered for big-endian TIFF.
 - `tools/tla_extract.py --coverage [FILTER]`: lists which sources have a TLA+ model and which do not.
 - **`reversible_op`** (`core/mutations/reversible_op.py`): generic region mutator over a table of `(fwd, inv, draw)` byte bijections (delta, xor_prefix, reverse, rotate, affine, nibble_swap, bitrev_bytes, mtf, transpose), either direction; `register()` extends the table. Operators 398 -> 399.
 - **`reversible_chain` permute steps**: `bswap` and `bitrev` (the table's `permute(x)` row; both involutions) join the chain, 13 -> 15 steps. Appended last, so existing scripted draws keep their meaning.

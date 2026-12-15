@@ -5003,6 +5003,14 @@ class OperatorEngine:
             )
         return bytearray(mutated[: self.ctx.max_len])
 
+    def _op_exif_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.exif import ExifMutator
+
+        if not hasattr(self, "_exif_mutator"):
+            self._exif_mutator = ExifMutator()
+        mutated = self._exif_mutator.mutate(bytes(buf), max_len=self.ctx.max_len, rng=self.ctx._rng)
+        return bytearray(mutated[: self.ctx.max_len])
+
     def _op_tiff_chunk_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.tiff import TiffMutator, parse_tiff
 

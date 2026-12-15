@@ -3943,7 +3943,16 @@ def _build_tiff() -> Model:
     return Model(*tla_parsers.emit(states, "Tiff", tla_parsers.TIFF_INVARIANTS))
 
 
+def _build_exif() -> Model:
+    """TLA+ from real EXIF field edits on every truncation, both byte orders."""
+    import tla_parsers  # numpy: only this machine pays the import
+
+    states = tla_parsers.explore_exif()
+    return Model(*tla_parsers.emit(states, "Exif", tla_parsers.EXIF_INVARIANTS))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
+    "exif": _build_exif,
     "tiff": _build_tiff,
     "magicyuv": _build_magicyuv,
     "parser_depth": _build_parser_depth,
@@ -3957,6 +3966,7 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
 PY_SOURCES: dict[str, tuple[str, ...]] = {
     "magicyuv": ("core.mutations.magicyuv",),
     "tiff": ("core.mutations.tiff",),
+    "exif": ("core.mutations.exif",),
     "parser_depth": tuple(
         f"core.mutations.{m}" for m in ("avif", "isobmff", "mkv_codec_cfg", "webm", "webp")
     ),

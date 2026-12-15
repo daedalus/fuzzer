@@ -13,6 +13,7 @@ import sys
 
 from fuzzer_tool.core.mutations import (
     avif,
+    exif,
     generic,
     isobmff,
     magicyuv,
@@ -274,3 +275,37 @@ TIFF_INVARIANTS = {
     "OpNeverRaises": 'w.kind = "op" => w.ok',
     "OpKeepsLengthAndEdits": 'w.kind = "op" /\\ w.ok => w.good',
 }
+
+
+# \u2500\u2500 EXIF \u2500\u2500
+
+
+def _exif_op(order: str, op: str, size: int) -> dict:
+    """One real field edit on a *size*-byte prefix of a bare EXIF blob."""
+    data = exif.minimal_exif()
+    if order == "MM":
+        tiff_part = b"MM\x00*" + struct.pack(">IHHHIII", 8, 1, 0x8769, 4, 1, 26, 0)
+        data = data[:6] + tiff_part + struct.pack(">HI", 0, 0)
+    data = data[:size]
+    blk = exif.locate(data)
+    mutator = exif.ExifMutator(seed=1)
+    ok, good = True, True
+    try:
+        if blk is not None:
+            ifds, entries = exif._walk(data, blk)
+            good = len(ifds) <= exif._MAX_IFDS
+            if ifds:
+                out = mutator._apply(data, blk, getattr(mutator, op), ifds, entries, mutator._rng)
+                good = good and len(out) == len(data) and out[: blk.start] == data[: blk.start]
+    except (struct.error, IndexError, ValueError):
+        ok = False
+    return dict(kind="op", op=f"{order} {op}", n=size, ok=ok, good=good)
+
+
+def explore_exif() -> list[dict]:
+    ops = [op.__name__ for op in exif.ExifMutator(seed=1).ops]
+    sizes = range(len(exif.minimal_exif()) + 1)
+    return [_exif_op(order, op, n) for order in ("II", "MM") for op in ops for n in sizes]
+
+
+EXIF_INVARIANTS = {"NeverRaises": "w.ok", "BoundedAndInPlace": "w.good"}

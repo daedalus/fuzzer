@@ -35,6 +35,7 @@ from fuzzer_tool.core.mutations.caf import sniff_caf as _sniff_caf
 from fuzzer_tool.core.mutations.dca import sniff_dca as _sniff_dca
 from fuzzer_tool.core.mutations.ecdsa import sniff_der_sig as _sniff_der_sig
 from fuzzer_tool.core.mutations.ecdsa import sniff_ec_point as _sniff_ec_point
+from fuzzer_tool.core.mutations.exif import sniff_exif as _sniff_exif
 from fuzzer_tool.core.mutations.ext import sniff_ext2 as _sniff_ext2
 from fuzzer_tool.core.mutations.ext import sniff_ext4 as _sniff_ext4
 from fuzzer_tool.core.mutations.fat import sniff_fat as _sniff_fat
@@ -303,6 +304,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "rasc_chunk_mutate",
         "ffconcat_chunk_mutate",
         "tiff_chunk_mutate",
+        "exif_mutate",
         "dvbsub_chunk_mutate",
         "cfhd_chunk_mutate",
         "shorten_chunk_mutate",
@@ -859,9 +861,8 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
         (len(d) >= 3 and d[:3] == b"\x00\x00\x01") or (len(d) >= 1 and (d[0] & 0xF8) == 0x28)
     ),
     "rasc_chunk_mutate": lambda d: len(d) >= 12 and d[8:12] == b"RASC",
-    "tiff_chunk_mutate": lambda d: (
-        len(d) >= 8 and (d[:2] == b"II" or d[:2] == b"MM") and d[2:4] == b"*\x00"
-    ),
+    "tiff_chunk_mutate": lambda d: len(d) >= 8 and d[:4] in (b"II*\x00", b"MM\x00*"),
+    "exif_mutate": _sniff_exif,
     "dvbsub_chunk_mutate": lambda d: len(d) >= 4 and d[:4] == b"\x1a\x45\xdf\xa3",
     "cfhd_chunk_mutate": lambda d: len(d) >= 4 and d[:4] == b"CFHD",
     "shorten_chunk_mutate": lambda d: len(d) >= 4 and d[:4] == b"ajkg",
