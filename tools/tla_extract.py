@@ -3944,6 +3944,18 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
     "rand_pool": _build_rand_pool,
 }
 
+# Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
+PY_SOURCES: dict[str, tuple[str, ...]] = {
+    "magicyuv": ("core.mutations.magicyuv",),
+    "parser_depth": tuple(
+        f"core.mutations.{m}" for m in ("avif", "isobmff", "mkv_codec_cfg", "webm", "webp")
+    ),
+    "crash_publish": ("adapters.filesystem", "services.corpus_manager"),
+    "hang_dedup": ("adapters.filesystem", "services.corpus_manager"),
+    "trim_retire": ("adapters.filesystem", "services.corpus_manager"),
+    "rand_pool": ("core.rand_pool",),
+}
+
 # ── TLC ────────────────────────────────────────────────────────────
 
 
@@ -4213,9 +4225,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "machine",
+        nargs="?",
         help=f"{sorted(set(MACHINES) | set(PY_MACHINES))} or module:Class",
     )
     ap.add_argument("--out", type=Path, help="output dir (default ~/fuzzing/formal/tla/<machine>/)")
+    ap.add_argument(
+        "--coverage",
+        nargs="?",
+        const="",
+        metavar="FILTER",
+        help="list modeled and unmodeled sources (optionally only paths containing FILTER)",
+    )
     ap.add_argument("--check", action="store_true", help="run the model checker on every invariant")
     ap.add_argument("--backend", choices=[b.value for b in Backend], default=Backend.TLC.value)
     ap.add_argument("--max-procs", type=_bound, default=Bounds.max_procs)
@@ -4227,6 +4247,13 @@ def main(argv: list[str] | None = None) -> int:
         help="parse the machine's C source with tree-sitter-c and report drift from the model",
     )
     args = ap.parse_args(argv)
+    if args.coverage is not None:
+        import tla_coverage
+
+        print(tla_coverage.report(MACHINES, PY_SOURCES, args.coverage))
+        return 0
+    if args.machine is None:
+        ap.error("a machine is required unless --coverage is given")
     try:
         return _main(args)
     except ViolationError as e:
