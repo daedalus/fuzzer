@@ -18,6 +18,7 @@ from fuzzer_tool.core.content_density import MAX_FIT, MIN_SEEDS
 from fuzzer_tool.core.edge_matrix import DEFAULT_REFIT_INTERVAL
 from fuzzer_tool.core.rand_pool import RandPool
 from fuzzer_tool.core.schedulers.seed_content_novelty import (
+    RERANK_INTERVAL,
     UNIFORM_FLOOR,
     ContentNoveltySeedStrategy,
 )
@@ -190,6 +191,39 @@ class TestObservation:
         strategy, _, corpus = _fitted()
         strategy.select(corpus[:-1])
         assert strategy.stats()["scored"] == len(corpus) - 1
+
+
+class TestRankCache:
+    def test_same_bucket_reuses_the_vector(self):
+        strategy = ContentNoveltySeedStrategy(FakeRng())
+        corpus = _corpus(40)
+        first = strategy.scores(corpus)
+        assert strategy.scores(corpus) is first
+
+    def test_new_score_invalidates(self):
+        strategy, _, corpus = _fitted()
+        first = strategy.scores(corpus)
+        strategy.observe(bytes(range(LENGTH)))
+        assert strategy.scores(corpus) is not first
+
+    def test_corpus_growth_invalidates(self):
+        strategy, _, corpus = _fitted()
+        first = strategy.scores(corpus)
+        assert strategy.scores(corpus + _corpus(1, start=77)) is not first
+
+    def test_bucket_rollover_invalidates(self):
+        strategy, _, corpus = _fitted()
+        first = strategy.scores(corpus)
+        for _ in range(RERANK_INTERVAL):
+            strategy.observe(corpus[0])
+        assert strategy.scores(corpus) is not first
+
+    def test_cached_vector_matches_a_fresh_computation(self):
+        """Control: the cache must never change the values."""
+        strategy, _, corpus = _fitted()
+        cached = strategy.scores(corpus)
+        strategy._weights = None
+        assert strategy.scores(corpus) == cached
 
 
 class TestPersistence:

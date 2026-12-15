@@ -8,8 +8,9 @@
 \* admission or eviction. The cadence stamp is "the corpus as it is now", so
 \* the model keeps only stampSame / failedSame booleans, both reset whenever
 \* the corpus changes. A fit is a black box with two outcomes: success
-\* rebuilds every score, failure is remembered for that stamp (the reason a
-\* degenerate corpus is not retried on every pick).
+\* rebuilds every score, refusal (unchanged corpus, degenerate fit, untrusted
+\* ids) is remembered for that stamp -- the reason a degenerate corpus is not
+\* retried on every pick.
 EXTENDS Naturals
 
 CONSTANTS MinSeeds, Interval, MaxExecs, MaxVer, NMax, MaxTries

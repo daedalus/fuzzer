@@ -10,6 +10,9 @@ turns ``distance = T2 + Q`` into a selection weight:
   take nearly all the mass from a ``weighted_choice``.
 * **Uniform floor** (``UNIFORM_FLOOR``): every seed keeps a share, so a seed the
   model finds typical stays reachable instead of being starved.
+* **Rank cache**: the weight vector is rebuilt at most every
+  ``RERANK_INTERVAL`` executions (or when the corpus size or a score
+  changes), so a pick is O(1) amortized instead of O(n log n) per round.
 
 Refits follow the repo's learned-model cadence (``RefitCadence``): at least
 ``DEFAULT_REFIT_INTERVAL`` executions since the last fit, enough seeds, and a
@@ -36,6 +39,12 @@ from fuzzer_tool.core.edge_matrix import DEFAULT_REFIT_INTERVAL, RefitCadence
 
 #: Share of the weight spread uniformly, so no seed is unreachable.
 UNIFORM_FLOOR = 0.05
+
+#: Executions between rank rebuilds. The rank vector is O(n log n) and the
+#: per-seed scores move slowly; the default weighted picker re-buckets at 200
+#: as well. Between rebuilds the cached weights are stale by at most this many
+#: executions -- the same bounded staleness ``weighted_pick_seed`` accepts.
+RERANK_INTERVAL = 200
 
 #: Persisted layout version; an unknown version is ignored whole.
 STATE_VERSION = 1
@@ -85,7 +94,12 @@ class ContentNoveltySeedStrategy:
         self._selected = 0
         self._refits = 0
         self._skip_reason: str | None = None
-        self._failed_stamp: tuple[int, int] | None = None
+        self._refused_stamp: tuple[int, int] | None = None
+        # Rank cache: bumped on every score-cache change so a stale rank
+        # vector is never reused past a refit, prune or admission.
+        self._version = 0
+        self._weights: list[float] | None = None
+        self._weights_key: tuple[int, int, int] = (-1, -1, -1)
 
     # ── Feeding (every execution) ─────────────────────────────────────
 
@@ -97,6 +111,7 @@ class ContentNoveltySeedStrategy:
         scores = self._model.score(seed)
         if scores is not None:
             self._scores[seed] = scores.distance
+            self._version += 1
 
     def set_trusted(self, trusted: bool) -> None:
         """Update the coverage-trust gate (decided late by the fuzzer)."""
@@ -109,11 +124,36 @@ class ContentNoveltySeedStrategy:
         return self._model.fitted or (self._trusted and len(seeds) >= MIN_SEEDS)
 
     def scores(self, seeds: list[bytes]) -> list[float]:
-        """Selection weight per seed, aligned 1:1 with *seeds*."""
-        self._sync(seeds)
+        """Selection weight per seed, aligned 1:1 with *seeds*.
+
+        Cached per ``(exec bucket, corpus size, score version)``: a pick must
+        not pay the O(n log n) rank vector every round. A corpus that churns at
+        constant size inside one bucket can misalign ranks by position -- the
+        same bounded staleness the default weighted picker accepts.
+        """
         n = len(seeds)
         if n == 0:
             return []
+        bucket = self._execs // RERANK_INTERVAL
+        stamp = (n, self._version)
+        # A due refit must not wait for the next bucket, but a stamp already
+        # considered (fitted or refused) must not be re-walked every pick.
+        if (
+            self._weights is not None
+            and self._weights_key == (bucket, *stamp)
+            and (not self._cadence.ready(self._execs) or stamp == self._refused_stamp)
+        ):
+            return self._weights
+
+        self._sync(seeds)
+        weights = self._rank_weights(seeds)
+        self._weights = weights
+        self._weights_key = (bucket, n, self._version)
+        return weights
+
+    def _rank_weights(self, seeds: list[bytes]) -> list[float]:
+        """Rank-based weights with a uniform floor (one pass over the corpus)."""
+        n = len(seeds)
         values = np.fromiter((self._scores.get(s, 0.0) for s in seeds), dtype=np.float64, count=n)
         ranks = _average_ranks(values)
         total = ranks.sum()
@@ -136,14 +176,27 @@ class ContentNoveltySeedStrategy:
     # ── Corpus sync and refit ─────────────────────────────────────────
 
     def _sync(self, seeds: list[bytes]) -> None:
-        """Score seeds new to the cache, prune evicted ones, maybe refit."""
+        """Score seeds new to the cache, prune evicted ones, maybe refit.
+
+        Runs on a rank-cache miss (at most every ``RERANK_INTERVAL``
+        executions or when the corpus changed); the refit itself is gated on
+        the ``RefitCadence`` clock and considers each stamp once.
+        """
         live = dict.fromkeys(seeds)
-        if len(self._scores) > len(live):
-            for seed in [s for s in self._scores if s not in live]:
-                del self._scores[seed]
+        self._prune(live)
         if self._model.fitted:
             self._score_new(live)
-        self._maybe_refit(live, sum(len(s) for s in live))
+        if self._cadence.ready(self._execs):
+            self._maybe_refit(live)
+
+    def _prune(self, live: dict[bytes, None]) -> None:
+        """Drop cached scores of seeds no longer in the corpus."""
+        stale = [s for s in self._scores if s not in live]
+        if not stale:
+            return
+        for seed in stale:
+            del self._scores[seed]
+        self._version += 1
 
     def _score_new(self, seeds) -> None:
         """Score seeds missing from the cache in one batched pass."""
@@ -152,32 +205,39 @@ class ContentNoveltySeedStrategy:
             return
         scored = self._model.score_many(fresh)
         self._scores.update({s: v.distance for s, v in zip(fresh, scored, strict=True)})
+        self._version += 1
 
-    def _maybe_refit(self, live: dict[bytes, None], total_bytes: int) -> None:
+    def _maybe_refit(self, live: dict[bytes, None]) -> None:
         n_seeds = len(live)
-        stamp = (n_seeds, total_bytes)
+        # The stamp is (corpus size, score version): the version moves on any
+        # admission, eviction or score change, which is exactly "corpus moved".
+        stamp = (n_seeds, self._version)
+        # One consideration per stamp: a refusal (unchanged corpus, degenerate
+        # fit, untrusted ids) is remembered until the corpus or scores change.
+        if stamp == self._refused_stamp:
+            return
         force = not self._model.fitted
-        go, why = self._cadence.due(n_seeds, total_bytes, self._execs, force)
+        go, why = self._cadence.due(n_seeds, self._version, self._execs, force)
         if not go:
             self._skip_reason = why
-            return
-        # A refused fit is retried only when the corpus changes: on a
-        # degenerate corpus every pick would otherwise pay the full fit.
-        if stamp == self._failed_stamp:
+            self._refused_stamp = stamp
             return
         if not self._trusted:
             self._skip_reason = "untrusted coverage ids"
+            self._refused_stamp = stamp
             return
         if not self._model.fit(list(live), self._rng):
-            self._failed_stamp = stamp
             self._skip_reason = "degenerate corpus"
+            self._refused_stamp = stamp
             return
-        self._failed_stamp = None
-        self._cadence.commit(n_seeds, total_bytes, self._execs)
+        self._refused_stamp = None
         self._refits += 1
         self._skip_reason = None
         self._scores = {}
         self._score_new(live)
+        # Commit after the rescoring: the stamp must name the state the next
+        # check will see, or the refit's own version bump looks like a change.
+        self._cadence.commit(n_seeds, self._version, self._execs)
 
     # ── Persistence and introspection ────────────────────────────────
 
