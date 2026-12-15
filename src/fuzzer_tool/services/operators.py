@@ -5560,6 +5560,34 @@ class OperatorEngine:
         out = grow_mkv(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
         return self._or_declined("mkv_elem_grow", out, buf)
 
+    def _op_mkv_ebml_mutate(self, buf, _byte_idx, _data):
+        """EBML unknown sizes, CRC-32, Void, seek fields, Chapters/Tags/Attachments."""
+        from fuzzer_tool.core.mutations.mkv_ebml import mutate_mkv_ebml  # noqa: PLC0415
+
+        out = mutate_mkv_ebml(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("mkv_ebml_mutate", out, buf)
+
+    def _op_mov_atom_mutate(self, buf, _byte_idx, _data):
+        """QuickTime cmov/rdrf/ctab/tmcd/chpl/wave/colr-style atoms added with resized ancestors."""
+        from fuzzer_tool.core.mutations.mov import mutate_mov  # noqa: PLC0415
+
+        out = mutate_mov(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("mov_atom_mutate", out, buf)
+
+    def _op_jxl_mutate(self, buf, _byte_idx, _data):
+        """JPEG XL container boxes (jxlp/jxll/jxli/brob) and SizeHeader bits."""
+        from fuzzer_tool.core.mutations.jxl import mutate_jxl  # noqa: PLC0415
+
+        out = mutate_jxl(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("jxl_mutate", out, buf)
+
+    def _op_jp2_struct_mutate(self, buf, _byte_idx, _data):
+        """JP2 header boxes, SOT tile-parts and rare marker segments."""
+        from fuzzer_tool.core.mutations.jp2_struct import mutate_jp2_struct  # noqa: PLC0415
+
+        out = mutate_jp2_struct(bytes(buf), max_len=self._max_len(), rng=self.ctx._rng)
+        return self._or_declined("jp2_struct_mutate", out, buf)
+
     def _op_avi_chunk_grow(self, buf, _byte_idx, _data):
         """Add a missing required AVI chunk/LIST (hdrl..idx1) with its children."""
         from fuzzer_tool.core.mutations.avi_grow import grow_avi  # noqa: PLC0415

@@ -346,6 +346,10 @@ _CATEGORIES: dict[str, set[str]] = {
         "mp4_atom_transplant",
         "mp4_box_grow",
         "mkv_elem_grow",
+        "mkv_ebml_mutate",
+        "mov_atom_mutate",
+        "jxl_mutate",
+        "jp2_struct_mutate",
         "avi_chunk_grow",
         "aac_asc_mutate",
         "caf_chunk_mutate",
@@ -916,6 +920,14 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "mp4_box_grow": lambda d: d[4:8] in _ISOBMFF_HEAD_TYPES,
     # EBML magic / RIFF AVI: growing needs only the header (it adds the rest).
     "mkv_elem_grow": lambda d: d[:4] == b"\x1a\x45\xdf\xa3",
+    # EBML with a Segment: unknown sizes, CRC-32, Void, seek fields, rare masters.
+    "mkv_ebml_mutate": lambda d: d[:4] == b"\x1a\x45\xdf\xa3",
+    # QuickTime atoms (cmov, rdrf, ctab, tmcd, chpl, wave, ...): any ISO-BMFF head.
+    "mov_atom_mutate": lambda d: d[4:8] in _ISOBMFF_HEAD_TYPES,
+    # JPEG XL: bare codestream (FF 0A) or container signature.
+    "jxl_mutate": lambda d: d[:2] == b"\xff\x0a" or d[:12] == b"\x00\x00\x00\x0cJXL \r\n\x87\n",
+    # JP2 container signature: header boxes, tile-parts, rare marker segments.
+    "jp2_struct_mutate": lambda d: d[:12] == b"\x00\x00\x00\x0cjP  \r\n\x87\n",
     "avi_chunk_grow": _sniff_avi,
     # CAF magic + one chunk header; ARMovie signature + 20 header lines.
     "caf_chunk_mutate": _sniff_caf,
