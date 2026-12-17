@@ -645,6 +645,9 @@ class CorpusManager:
             "exec_count": f.exec_count,
             "clock_ticks": clock_of(f).ticks,
             "crash_count": f.crash_count,
+            # getattr: crashes ignored by --crash-blacklist, absent from old
+            # states and from partially-built stand-ins (see op_applicable).
+            "crash_blacklist_hits": getattr(f, "crash_blacklist_hits", 0),
             "timeout_count": f.timeout_count,
             "crash_sigs": f.crash_sigs,
             "op_counts": f.op_counts,
@@ -806,6 +809,7 @@ class CorpusManager:
         f._resume_baseline_exec = f.exec_count
         f._last_eps_count = f.exec_count
         f.crash_count = state.get("crash_count", 0)
+        f.crash_blacklist_hits = state.get("crash_blacklist_hits", 0)
         f.timeout_count = state.get("timeout_count", 0)
         f.crash_sigs = state.get("crash_sigs", {})
         self.resync_crash_sigs()
@@ -981,6 +985,14 @@ class CorpusManager:
             crash_pcs=self._site_pcs(shim_sym),
         )
 
+        # --crash-blacklist: a known-noise signature. Still a detected crash
+        # (crash_count counted it upstream), but nothing below -- no triage
+        # enrichment, no crashing seed, no dedup bookkeeping -- is worth paying
+        # for it: it is ignored, not processed.
+        if self._drop_blacklisted(verdict):
+            f._last_crash_signature = None
+            return False
+
         # Preserve the crashing input as corpus material: stored under
         # seeds/crashing/ and marked irreplaceable so no pruning path can drop
         # it. The writer dedups to a stat() for repeats of the same input, but
@@ -1092,6 +1104,8 @@ class CorpusManager:
                 crash_blocklist=blocklist,
                 crash_allowlist=allowlist,
             )
+            if self._drop_blacklisted(verdict):
+                continue
             if not verdict.novel:
                 continue
             save_crash(
@@ -1186,7 +1200,8 @@ class CorpusManager:
             crash_min_sizes=f.crash_min_sizes if f.save_smaller else None,
             crash_pcs=self._site_pcs(f._pending_crash_sym),
         )
-        return verdict.novel
+        # A blacklisted crash earns nothing: it will not be saved.
+        return verdict.novel and not self._is_blacklisted(verdict)
 
     def _site_pcs(self, sym) -> tuple[int, ...] | None:
         """Shim backtrace PCs, else ptrace's faulting ``rip``.
@@ -1241,7 +1256,7 @@ class CorpusManager:
             crash_min_sizes=f.crash_min_sizes if f.save_smaller else None,
             crash_pcs=pcs,
         )
-        if verdict.duplicate_input:
+        if verdict.duplicate_input or self._is_blacklisted(verdict):
             return True
 
         sanitizer = verdict.report is not None and verdict.report.is_valid()
@@ -1263,6 +1278,30 @@ class CorpusManager:
         report = verdict.report
         if report and report.is_valid() and verdict.signature not in f.crash_frames:
             f.crash_frames[verdict.signature] = report.frames
+
+    def _is_blacklisted(self, verdict) -> bool:
+        """Whether --crash-blacklist names this crash's signature.
+
+        Checks the crash's own signature and the one it dedups into (fuzzy
+        match): blacklisting a known bug silences its near variants, and a
+        line copied from the crash summary (keyed by the counted signature)
+        still matches.
+        """
+        blacklist = getattr(self.f, "crash_blacklist", None)
+        if not blacklist:
+            return False
+        return verdict.signature in blacklist or (
+            verdict.matched_signature is not None and verdict.matched_signature in blacklist
+        )
+
+    def _drop_blacklisted(self, verdict) -> bool:
+        """Count and report a blacklisted crash; True when it is to be dropped."""
+        if not self._is_blacklisted(verdict):
+            return False
+        f = self.f
+        f.crash_blacklist_hits = getattr(f, "crash_blacklist_hits", 0) + 1
+        log.debug("crash blacklisted: %s", verdict.matched_signature or verdict.signature)
+        return True
 
     def _keep_crashing_seed(self, data: bytes, verdict, counted_sig: str) -> None:
         """Preserve the crashing input as irreplaceable corpus, bounded per signature."""

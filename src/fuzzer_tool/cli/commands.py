@@ -262,6 +262,33 @@ def _load_hash_list(path: str | None) -> set[str] | None:
 
 _STACK_HASH_PREFIX = "# stack-hash "
 
+# Trailing " (72x)" of a line copied from the crash summary; not part of the
+# signature.
+_CRASH_COUNT_SUFFIX = re.compile(r"\s+\(\d+x\)$")
+
+
+def _load_crash_blacklist(path: str | None) -> set[str] | None:
+    """Crash signatures to ignore, one per line (``#`` comments allowed).
+
+    A trailing summary count (``signal:6@0x0bb@0x8ce@0x42a (72x)``) is
+    stripped, so a line pasted from the crash summary matches the signature it
+    was printed for. Matching is exact on the dedup signature
+    (``crash_signature`` in adapters/filesystem.py).
+    """
+    if not path:
+        return None
+    try:
+        lines = Path(path).read_text().splitlines()
+    except FileNotFoundError:
+        print(f"[!] Warning: crash blacklist file not found: {path}")
+        return None
+
+    return {
+        _CRASH_COUNT_SUFFIX.sub("", line.strip())
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+
 
 def _stack_ignore_file(path: str) -> list[str]:
     """Regexes for ``--stack-ignore``: one per line, ``#`` comments.
@@ -1185,6 +1212,7 @@ def cmd_fuzz(args):
         ubsan_target=getattr(args, "ubsan_target", None),
         crash_blocklist=_load_hash_list(getattr(args, "crash_blocklist", None)),
         crash_allowlist=_load_hash_list(getattr(args, "crash_allowlist", None)),
+        crash_blacklist=_load_crash_blacklist(getattr(args, "crash_blacklist", None)),
         save_smaller=getattr(args, "save_smaller", False),
         honggfuzz=getattr(args, "honggfuzz", False),
         hw_perf=getattr(args, "hw_perf", False),
@@ -8329,6 +8357,16 @@ def _build_parser() -> _Parsers:
             "File with stack hashes (one per line, sidecar 'stack_hash' or 'func_hash') "
             "to skip when saving crashes; header '# stack-hash v2' or '# func-hash v1' "
             "(other versions warn)"
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--crash-blacklist",
+        default=None,
+        metavar="FILE",
+        help=(
+            "File with crash signatures (one per line) to ignore: a matching crash "
+            "is still counted, but not triaged or saved. '#' comments and a "
+            "trailing ' (Nx)' summary count are accepted"
         ),
     )
     fuzz_parser.add_argument(

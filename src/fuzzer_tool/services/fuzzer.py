@@ -2386,6 +2386,9 @@ class Fuzzer:
         # --rq-xor-guess: redqueen through a repeating XOR key guessed from
         # the input (core/xor_period.py). Appended.
         rq_xor_guess=False,
+        # --crash-blacklist: crash signatures to ignore (services/
+        # corpus_manager.save_crash). Appended: positional signature.
+        crash_blacklist=None,
     ):
         # Decision clock (--clock). Built first: start_time, the WFQ clock and
         # several schedulers read it during construction.
@@ -3408,6 +3411,11 @@ class Fuzzer:
         self._crash_sanitizer_replays: dict[str, dict] = {}  # sig -> {data, asan, ubsan}
         self.crash_blocklist: set[str] = crash_blocklist or set()
         self.crash_allowlist: set[str] = crash_allowlist or set()
+        # --crash-blacklist: signatures dropped before triage or saving. They
+        # still count in crash_count (a crash was detected); hits tracks how
+        # many were ignored.
+        self.crash_blacklist: set[str] = crash_blacklist or set()
+        self.crash_blacklist_hits = 0
         self.save_smaller: bool = save_smaller
         self.honggfuzz: bool = honggfuzz
         # A counter list or an instruction limit implies --hw-perf.
