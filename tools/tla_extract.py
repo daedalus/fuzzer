@@ -3967,7 +3967,16 @@ def _build_exif() -> Model:
     return Model(*tla_parsers.emit(states, "Exif", tla_parsers.EXIF_INVARIANTS))
 
 
+def _build_elf() -> Model:
+    """TLA+ from real ELF reader calls on hostile images (tools/tla_elf.py)."""
+    import tla_elf  # numpy: only this machine pays the import
+    import tla_parsers
+
+    return Model(*tla_parsers.emit(tla_elf.explore(), "Elf", tla_elf.INVARIANTS))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
+    "elf": _build_elf,
     "exif": _build_exif,
     "tiff": _build_tiff,
     "magicyuv": _build_magicyuv,
@@ -3980,6 +3989,7 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
 
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
 PY_SOURCES: dict[str, tuple[str, ...]] = {
+    "elf": ("core.elf",),
     "magicyuv": ("core.mutations.magicyuv",),
     "tiff": ("core.mutations.tiff",),
     "exif": ("core.mutations.exif",),
