@@ -309,7 +309,8 @@ def _fat_values(buf: bytearray, geo: Geometry, last: int) -> np.ndarray:
     if geo.kind is FatType.FAT16:
         return np.frombuffer(buf, "<u2", last + 1, geo.fat_off)
     if geo.kind is FatType.FAT32:
-        return np.frombuffer(buf, "<u4", last + 1, geo.fat_off) & CLUS_MASK[geo.kind]
+        vals: np.ndarray = np.frombuffer(buf, "<u4", last + 1, geo.fat_off) & CLUS_MASK[geo.kind]
+        return vals
 
     raw = np.frombuffer(buf, np.uint8, last * 3 // 2 + 2, geo.fat_off).astype(np.uint16)
     idx = np.arange(last + 1)

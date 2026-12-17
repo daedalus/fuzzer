@@ -37,6 +37,8 @@ target register value are fixed.
 from __future__ import annotations
 
 import struct
+from collections.abc import Callable
+from typing import cast
 
 MASK = 0xFFFFFFFF
 BLOCK = 64
@@ -77,6 +79,10 @@ K = (
 )
 
 
+# hash_len_ext._Algo.compress is typed ``object``: (state, block) -> state.
+_Compress = Callable[[tuple[int, ...], bytes], tuple[int, ...]]
+
+
 def _ror(x: int, n: int) -> int:
     return ((x >> n) | (x << (32 - n))) & MASK
 
@@ -107,7 +113,7 @@ def _round_forward(state: tuple[int, ...], wt: int, kt: int) -> tuple[int, ...]:
 def _state_before_round(block: bytes, round_index: int) -> tuple[int, ...]:
     """Working state entering ``round_index``, from IV and the block's own w[:round_index]."""
     w = struct.unpack(">16I", block[:64])
-    state = IV
+    state: tuple[int, ...] = IV
     for i in range(round_index):
         state = _round_forward(state, w[i], K[i])
     return state
@@ -172,5 +178,6 @@ def reverse_hash(
     offset = 4 * round_index
     new_msg = msg[:offset] + struct.pack(">I", new_word) + msg[offset + 4 :]
     new_block = new_msg + md_pad("sha256", len(new_msg))
-    new_digest = struct.pack(">8I", *algo.compress(IV, new_block))
+    compress = cast(_Compress, algo.compress)
+    new_digest = struct.pack(">8I", *compress(IV, new_block))
     return new_msg + new_digest
