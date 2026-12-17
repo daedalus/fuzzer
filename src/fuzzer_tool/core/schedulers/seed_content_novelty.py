@@ -162,7 +162,8 @@ class ContentNoveltySeedStrategy:
         ranked = ranks / total
         uniform = 1.0 / n
         weights = (1.0 - UNIFORM_FLOOR) * ranked + UNIFORM_FLOOR * uniform
-        return weights.tolist()
+        out: list[float] = weights.tolist()
+        return out
 
     def select(self, seeds: list[bytes]) -> bytes | None:
         """Draw a seed weighted by novelty rank; None on an empty corpus."""
@@ -198,7 +199,7 @@ class ContentNoveltySeedStrategy:
             del self._scores[seed]
         self._version += 1
 
-    def _score_new(self, seeds) -> None:
+    def _score_new(self, seeds: dict[bytes, None]) -> None:
         """Score seeds missing from the cache in one batched pass."""
         fresh = [s for s in seeds if s not in self._scores]
         if not fresh:

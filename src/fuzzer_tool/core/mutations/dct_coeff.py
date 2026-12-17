@@ -30,7 +30,12 @@ Returns ``data`` itself when the input is too short or nothing changed.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, cast
+
 import numpy as np
+
+if TYPE_CHECKING:
+    from fuzzer_tool.core.rand_pool import RandPool
 
 MAX_REGION = 512
 _N = 8
@@ -53,23 +58,23 @@ _CT = _C.T.copy()
 def _fdct(samples: np.ndarray, two_d: bool) -> np.ndarray:
     """Forward DCT of ``(blocks, 8)`` or ``(blocks, 8, 8)`` level-shifted samples."""
     if two_d:
-        return np.matmul(np.matmul(_C, samples), _CT)
-    return samples @ _CT
+        return cast(np.ndarray, np.matmul(np.matmul(_C, samples), _CT))
+    return cast(np.ndarray, samples @ _CT)
 
 
 def _idct(coefs: np.ndarray, two_d: bool) -> np.ndarray:
     """Inverse of :func:`_fdct` (the basis is orthonormal, so its transpose)."""
     if two_d:
-        return np.matmul(np.matmul(_CT, coefs), _C)
-    return coefs @ _C
+        return cast(np.ndarray, np.matmul(np.matmul(_CT, coefs), _C))
+    return cast(np.ndarray, coefs @ _C)
 
 
 def _to_bytes(samples: np.ndarray) -> bytes:
     out = np.clip(np.rint(samples + 128.0), 0, 255).astype(np.uint8)
-    return out.tobytes()
+    return cast(bytes, out.tobytes())
 
 
-def _edit(flat: np.ndarray, mode: str, rng) -> None:
+def _edit(flat: np.ndarray, mode: str, rng: RandPool) -> None:
     """Apply one drawn edit in place to ``(blocks, n)`` coefficients."""
     n = flat.shape[1]
     if mode == "zero_ac":
@@ -91,7 +96,7 @@ def _edit(flat: np.ndarray, mode: str, rng) -> None:
         flat[:, i] *= 2 + rng.randrange(7)
 
 
-def dct_coeff(data: bytes, rng) -> bytes:
+def dct_coeff(data: bytes, rng: RandPool) -> bytes:
     """Edit one coefficient (or band) of a region's DCT; length-preserving."""
     if len(data) < _N:
         return data

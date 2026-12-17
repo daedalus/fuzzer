@@ -28,9 +28,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import accumulate, groupby
 from operator import xor
+from typing import Protocol
 
 MAX_REGION = 256
 FORWARD, INVERSE = range(2)
+
+
+class _Rng(Protocol):
+    def randrange(self, n: int) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -38,7 +43,7 @@ class ReversibleOp:
     name: str
     fwd: Callable[[bytes, int], bytes]
     inv: Callable[[bytes, int], bytes]
-    draw: Callable[[object, int], int]
+    draw: Callable[[_Rng, int], int]
     min_len: int = 2
 
 
@@ -53,49 +58,50 @@ def register(op: ReversibleOp) -> ReversibleOp:
     return op
 
 
-def _d_none(_rng, _n):
+def _d_none(_rng: _Rng, _n: int) -> int:
     return 0
 
 
 # --- built-ins ------------------------------------------------------------------------
-def _delta(r, _p):
+def _delta(r: bytes, _p: int) -> bytes:
     return bytes((r[i] - (r[i - 1] if i else 0)) & 255 for i in range(len(r)))
 
 
-def _undelta(r, _p):
-    return bytes(accumulate(r, lambda a, b: (a + b) & 255))
+def _undelta(r: bytes, _p: int) -> bytes:
+    sums: accumulate[int] = accumulate(r, lambda a, b: (a + b) & 255)
+    return bytes(sums)
 
 
-def _xor_prefix(r, _p):
+def _xor_prefix(r: bytes, _p: int) -> bytes:
     return bytes(r[i] ^ (r[i - 1] if i else 0) for i in range(len(r)))
 
 
-def _unxor_prefix(r, _p):
+def _unxor_prefix(r: bytes, _p: int) -> bytes:
     return bytes(accumulate(r, xor))
 
 
-def _reverse(r, _p):
+def _reverse(r: bytes, _p: int) -> bytes:
     return r[::-1]
 
 
-def _d_rot(rng, n):
+def _d_rot(rng: _Rng, n: int) -> int:
     return 1 + rng.randrange(n - 1)
 
 
-def _rot(r, p):
+def _rot(r: bytes, p: int) -> bytes:
     p %= len(r)
     return r[p:] + r[:p]
 
 
-def _unrot(r, p):
+def _unrot(r: bytes, p: int) -> bytes:
     return _rot(r, len(r) - p % len(r))
 
 
-def _d_affine(rng, _n):
+def _d_affine(rng: _Rng, _n: int) -> int:
     return (2 * rng.randrange(128) + 1) << 8 | rng.randrange(256)  # a odd, b
 
 
-def _affine_table(p, inverse):
+def _affine_table(p: int, inverse: bool) -> bytes:
     a, b = p >> 8, p & 255
     if not inverse:
         return bytes((a * x + b) & 255 for x in range(256))
@@ -103,11 +109,11 @@ def _affine_table(p, inverse):
     return bytes((ai * (x - b)) & 255 for x in range(256))
 
 
-def _affine(r, p):
+def _affine(r: bytes, p: int) -> bytes:
     return r.translate(_affine_table(p, False))
 
 
-def _unaffine(r, p):
+def _unaffine(r: bytes, p: int) -> bytes:
     return r.translate(_affine_table(p, True))
 
 
@@ -115,15 +121,17 @@ _NIBBLE = bytes(((x << 4) | (x >> 4)) & 255 for x in range(256))
 _BITREV = bytes(int(f"{x:08b}"[::-1], 2) for x in range(256))
 
 
-def _nibble_swap(r, _p):
+def _nibble_swap(r: bytes, _p: int) -> bytes:
     return r.translate(_NIBBLE)
 
 
-def _bitrev_bytes(r, _p):
+def _bitrev_bytes(r: bytes, _p: int) -> bytes:
     return r.translate(_BITREV)
 
 
-def _mtf(r, _p):  # quadfix false positive: alphabet is a fixed 256, list ops are fastest
+def _mtf(
+    r: bytes, _p: int
+) -> bytes:  # quadfix false positive: alphabet is a fixed 256, list ops are fastest
     # The list walks are O(256), a constant: whole-op cost is linear in the
     # input. Measured on 4 KiB: index/pop/insert 3.6 ms vs 12.7 ms for a
     # position-map + slice-shift version (the Python rank-fix loop dominates).
@@ -136,7 +144,9 @@ def _mtf(r, _p):  # quadfix false positive: alphabet is a fixed 256, list ops ar
     return bytes(out)
 
 
-def _unmtf(r, _p):  # quadfix false positive: alphabet is a fixed 256, list ops are fastest
+def _unmtf(
+    r: bytes, _p: int
+) -> bytes:  # quadfix false positive: alphabet is a fixed 256, list ops are fastest
     alpha = list(range(256))
     out = bytearray()
     for i in r:
@@ -146,18 +156,18 @@ def _unmtf(r, _p):  # quadfix false positive: alphabet is a fixed 256, list ops 
     return bytes(out)
 
 
-def _d_cols(rng, n):
+def _d_cols(rng: _Rng, n: int) -> int:
     """A proper divisor c of n (1 < c < n); n = 2 or prime has none -> c = 1."""
     divs = [c for c in range(2, n) if n % c == 0]
     return divs[rng.randrange(len(divs))] if divs else 1
 
 
-def _transpose(r, c):
+def _transpose(r: bytes, c: int) -> bytes:
     """View r as rows of c bytes and write it column-major."""
     return b"".join(r[i::c] for i in range(c)) if c > 1 else r
 
 
-def _untranspose(r, c):
+def _untranspose(r: bytes, c: int) -> bytes:
     n = len(r)
     return _transpose(r, n // c) if c > 1 else r
 
@@ -276,7 +286,7 @@ for _op in (
     register(_op)
 
 
-def reversible_op(data: bytes, rng) -> bytes:
+def reversible_op(data: bytes, rng: _Rng) -> bytes:
     """Replace a region by ``F(region)`` or ``F^-1(region)`` for a registered bijection F.
 
     Region: 1..256 bytes at a random offset.  F: one of the registered

@@ -33,6 +33,7 @@ import enum
 import logging
 import math
 from collections.abc import Iterable
+from typing import Any, cast
 
 import numpy as np
 
@@ -82,7 +83,7 @@ def trigamma(x: float) -> float:
     return acc + inv + 0.5 * inv2 + series
 
 
-def _trigamma_arr(x: np.ndarray) -> np.ndarray:
+def _trigamma_arr(x: np.ndarray | np.float64) -> np.ndarray:
     """Vectorised :func:`trigamma` (same recurrence + series), x > 0."""
     x = x.astype(np.float64, copy=True)
     acc = np.zeros_like(x)
@@ -97,7 +98,7 @@ def _trigamma_arr(x: np.ndarray) -> np.ndarray:
     inv2 = inv * inv
     inv3 = inv * inv2
     series = inv3 * (1 / 6 - inv2 * (1 / 30 - inv2 * (1 / 42 - inv2 * (1 / 30 - inv2 * (5 / 66)))))
-    return acc + inv + 0.5 * inv2 + series
+    return cast(np.ndarray, acc + inv + 0.5 * inv2 + series)
 
 
 def dm_information(rows: Iterable[Iterable[int]], k: int, alpha: float) -> float:
@@ -178,7 +179,14 @@ class GateResult:
 
     __slots__ = ("alpha", "mle", "reason", "information", "se", "ci")
 
-    def __init__(self, alpha, mle, reason, information, ci):
+    def __init__(
+        self,
+        alpha: float,
+        mle: float,
+        reason: GateReason,
+        information: float,
+        ci: tuple[float, float],
+    ) -> None:
         self.alpha = alpha
         self.mle = mle
         self.reason = reason
@@ -187,7 +195,7 @@ class GateResult:
         self.se = 0.0 if information <= 0.0 else 1.0 / math.sqrt(information)
         self.ci = ci
 
-    def as_dict(self) -> dict:
+    def as_dict(self) -> dict[str, Any]:
         """JSON-safe diagnostics (bandit_stats / report consumers)."""
         return {
             "alpha": self.alpha,

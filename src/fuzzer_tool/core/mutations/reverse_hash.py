@@ -107,7 +107,7 @@ def _round_forward(state: tuple[int, ...], wt: int, kt: int) -> tuple[int, ...]:
 def _state_before_round(block: bytes, round_index: int) -> tuple[int, ...]:
     """Working state entering ``round_index``, from IV and the block's own w[:round_index]."""
     w = struct.unpack(">16I", block[:64])
-    state = IV
+    state: tuple[int, ...] = IV
     for i in range(round_index):
         state = _round_forward(state, w[i], K[i])
     return state
