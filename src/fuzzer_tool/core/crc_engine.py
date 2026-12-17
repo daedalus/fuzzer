@@ -109,6 +109,7 @@ class CrcEngine:
 
         # Lane-merge tables: level j skips L*8*2**j zero bytes; built lazily.
         self._levels: list[np.ndarray] = []
+        self._grow = threading.Lock()  # cached engines are shared across threads
         self._basis = self._skip_basis(_LANE_WORDS * _WORD)
 
     # -- public ------------------------------------------------------------
@@ -187,10 +188,16 @@ class CrcEngine:
 
     def _merge_levels(self, count: int) -> list[np.ndarray]:
         """First *count* merge tables; each level squares the previous skip."""
-        while len(self._levels) < count:
-            tables = _tables_from_basis(self._basis)
-            self._levels.append(tables)
-            self._basis = _apply(tables, self._basis)
+        # Grow under the lock: two folds growing at once appended a level twice
+        # and squared the basis twice (tests/test_regression_crc_cache_tla.py).
+        if len(self._levels) >= count:
+            return self._levels[:count]
+
+        with self._grow:
+            while len(self._levels) < count:
+                tables = _tables_from_basis(self._basis)
+                self._levels.append(tables)
+                self._basis = _apply(tables, self._basis)
         return self._levels[:count]
 
 

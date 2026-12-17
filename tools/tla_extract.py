@@ -3936,6 +3936,20 @@ def _build_rand_pool() -> Model:
     return Model(*tla_rand_pool.emit(seen, edges))
 
 
+def _build_trim_bounded() -> Model:
+    """TLA+ from the real trim_heap under scripted workers (tools/tla_trim_bounded.py)."""
+    import tla_trim_bounded
+
+    return Model(*tla_trim_bounded.emit(*tla_trim_bounded.explore()))
+
+
+def _build_crc_cache() -> Model:
+    """TLA+ from the real CRC engine cache under a thread scheduler (tools/tla_crc_cache.py)."""
+    import tla_crc_cache  # numpy: only this machine pays the import
+
+    return Model(*tla_crc_cache.emit(*tla_crc_cache.explore()))
+
+
 def _build_parser_depth() -> Model:
     """TLA+ from real calls of the nested-container parsers (tools/tla_parsers.py)."""
     import tla_parsers  # numpy: only this machine pays the import
@@ -3985,6 +3999,8 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
     "hang_dedup": _build_hang_dedup,
     "trim_retire": _build_trim_retire,
     "rand_pool": _build_rand_pool,
+    "trim_bounded": _build_trim_bounded,
+    "crc_cache": _build_crc_cache,
 }
 
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
@@ -4000,6 +4016,8 @@ PY_SOURCES: dict[str, tuple[str, ...]] = {
     "hang_dedup": ("adapters.filesystem", "services.corpus_manager"),
     "trim_retire": ("adapters.filesystem", "services.corpus_manager"),
     "rand_pool": ("core.rand_pool",),
+    "trim_bounded": ("adapters.libc_mem",),
+    "crc_cache": ("core.crc_engine",),
 }
 
 # ── TLC ────────────────────────────────────────────────────────────
