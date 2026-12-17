@@ -153,6 +153,7 @@ def generate_report(fuzzer, corpus_dir: str, crashes_dir: str) -> str:
     sections.append(_operator_diversity(fuzzer))
     sections.append(_operator_redundancy(fuzzer))
     sections.append(_marginal_coverage(fuzzer))
+    sections.append(_operator_resilience(fuzzer))
     sections.append(_entropy_metrics(fuzzer))
     sections.append(_format_learning(fuzzer))
     sections.append(_elo_ratings(fuzzer))
@@ -2096,6 +2097,31 @@ def _marginal_coverage(f) -> str:
         extra = len(zero) - _ZERO_GAIN_NAMES_MAX
         names = ", ".join(zero[:_ZERO_GAIN_NAMES_MAX]) + (f" +{extra} more" if extra > 0 else "")
         lines.append(f"  {len(zero)} zero gain: {names}")
+    return "\n".join(lines)
+
+
+def _operator_resilience(f) -> str:
+    """Escape resilience of the operator set (--shapley): edges held by >= 2 families.
+
+    An edge held by one near-duplicate family survives pruning that family to
+    one operator; the fraction held by two or more is the durability of the
+    current op set, the fuzzing analogue of bnAb escape resilience.
+    """
+    if not (getattr(f, "_use_shapley", False) and f._shapley):
+        return ""
+    resilient, covered = f._shapley.escape_resilience()
+    if not covered:
+        return ""
+
+    lines = [
+        "",
+        "--- Operator Escape Resilience (Shapley) ---",
+        f"  {resilient}/{covered} covered edges "
+        f"({100.0 * resilient / covered:.1f}%) held by >= 2 families",
+    ]
+    fragile = covered - resilient
+    if fragile:
+        lines.append(f"  {fragile} fragile: held by a single family")
     return "\n".join(lines)
 
 

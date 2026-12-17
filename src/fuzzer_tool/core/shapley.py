@@ -455,6 +455,10 @@ class ShapleyAttribution:
         self._op_view: dict[str, collections.Counter] | None = None
         self._sets_view: dict[str, set[int]] | None = None
         self._edge_view: dict[int, dict[str, int]] | None = None
+        # operator_families is O(n^2) set ops and is read by several report
+        # sections (redundancy, escape resilience): memoise per threshold,
+        # cleared on the next write.
+        self._families: dict[float, list[list[str]]] = {}
 
     def record(
         self, operators: set[str], new_edges: int, edge_indices: set[int] | None = None
@@ -470,6 +474,7 @@ class ShapleyAttribution:
         if edge_indices:
             self._counts.add(operators, edge_indices)
             self._op_view = self._sets_view = self._edge_view = None
+            self._families.clear()
             counts = self._counts
             if counts.records >= counts.check_at and counts.wants_dense():
                 self._counts = _EdgeCounts.from_counters(counts)
@@ -768,6 +773,8 @@ class ShapleyAttribution:
         operators = sorted(self._operator_edges)
         if len(operators) < 2:
             return []
+        if threshold in self._families:
+            return self._families[threshold]
 
         # One kernel for both the pair graph and the embedding (O(n^2) set ops).
         kernel = self.operator_kernel(operators)
@@ -778,7 +785,43 @@ class ShapleyAttribution:
         fiedler = self._fiedler(operators, kernel)
         families = [sorted(fam, key=lambda op: (fiedler[op], op)) for fam in _components(pairs)]
         families.sort(key=lambda fam: (math.fsum(fiedler[op] for op in fam) / len(fam), fam[0]))
+        self._families[threshold] = families
         return families
+
+    def escape_resilience(self, threshold: float = FAMILY_THRESHOLD) -> tuple[int, int]:
+        """``(resilient, covered)`` edges held by two or more operator families.
+
+        A family is one near-duplicate class from :meth:`operator_families`:
+        two ops in the same family discover the same coverage, so an edge they
+        both hold is one pruned operator away from being lost. Operators
+        outside every family are their own class. ``resilient / covered`` is
+        the durability of the current op set, 0.0 when nothing is covered.
+
+        Args:
+            threshold: Minimum Jaccard similarity for a near-duplicate pair.
+
+        Returns:
+            ``(edges held by >= 2 classes, edges held by >= 1)``.
+        """
+        edge_ops = self._operator_edges
+        if not edge_ops:
+            return 0, 0
+
+        # Families are ints, ungrouped ops keep their name as class: the two
+        # kinds never compare equal, so a set holds one class per family.
+        class_of: dict[str, int | str] = {}
+        for fid, fam in enumerate(self.operator_families(threshold)):
+            for op in fam:
+                class_of[op] = fid
+
+        holders: dict[int, set[int | str]] = {}
+        for op, edges in edge_ops.items():
+            cls = class_of.get(op, op)
+            for edge in edges:
+                holders.setdefault(edge, set()).add(cls)
+
+        resilient = sum(1 for classes in holders.values() if len(classes) >= 2)
+        return resilient, len(holders)
 
     def _fiedler(self, operators: list[str], kernel: dict) -> dict[str, float]:
         """Fiedler coordinate per operator; zeros when there are too few to embed."""

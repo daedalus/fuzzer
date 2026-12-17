@@ -38,6 +38,10 @@ _REGISTRY: dict[str, tuple[str, str]] = {
     "seedzip": ("bench_seed_zip.py", "loose seed files vs --zip-seed-corpus, write/read"),
     "periodicity_null": ("bench_periodicity_null.py", "periodicity false positives, nulls"),
     "crashcluster": ("bench_crash_cluster.py", "crash-cluster vs fuzzgoat ground truth, ARI"),
+    "feature_attr": (
+        "bench_feature_attribution.py",
+        "seed-meta feature AUC vs a discovery label, per corpus, BH-corrected",
+    ),
 }
 
 BENCHMARKS: dict[str, str] = {name: script for name, (script, _) in _REGISTRY.items()}

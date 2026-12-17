@@ -10,6 +10,7 @@ Owed runs: `docs/AB_PENDING.md`. Mechanism detail: `docs/DEEP_DIVE.md`.
 - Record every outcome: win, loss, null, aborted, contaminated. A run not in the ledger did not happen.
 - Result: W/L(/T), test and p, median Δ on the stated metric. Interim splits are not results.
 - A/A: the control's W/L and p (Hard Rule 46), or `none` — then the verdict cannot be WIN or LOSS.
+- Cluster rule: a WIN or LOSS needs the direction to hold in every target cluster, or the split explained per cluster. A pooled mean is not a verdict (cross-cluster robustness, `docs/handover/handover_hiv_caccine_ports_2026-12-17.md`).
 - Source: the doc holding the full write-up; it must exist.
 - Verdict, one of:
   - `WIN` / `LOSS` — significant, outside the A/A spread.
