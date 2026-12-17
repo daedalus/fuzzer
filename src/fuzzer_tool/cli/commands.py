@@ -266,6 +266,18 @@ _STACK_HASH_PREFIX = "# stack-hash "
 # signature.
 _CRASH_COUNT_SUFFIX = re.compile(r"\s+\(\d+x\)$")
 
+# Picked up from the corpus directory when --crash-blacklist is not given.
+DEFAULT_CRASH_BLACKLIST = "crash-blacklist.txt"
+
+
+def _crash_blacklist_path(args, corpus_dir: str) -> str | None:
+    """--crash-blacklist, else ``<corpus_dir>/crash-blacklist.txt`` if present."""
+    explicit = getattr(args, "crash_blacklist", None)
+    if explicit:
+        return explicit
+    default = Path(corpus_dir) / DEFAULT_CRASH_BLACKLIST
+    return str(default) if default.is_file() else None
+
 
 def _load_crash_blacklist(path: str | None) -> set[str] | None:
     """Crash signatures to ignore, one per line (``#`` comments allowed).
@@ -1212,7 +1224,7 @@ def cmd_fuzz(args):
         ubsan_target=getattr(args, "ubsan_target", None),
         crash_blocklist=_load_hash_list(getattr(args, "crash_blocklist", None)),
         crash_allowlist=_load_hash_list(getattr(args, "crash_allowlist", None)),
-        crash_blacklist=_load_crash_blacklist(getattr(args, "crash_blacklist", None)),
+        crash_blacklist=_load_crash_blacklist(_crash_blacklist_path(args, corpus_dir)),
         save_smaller=getattr(args, "save_smaller", False),
         honggfuzz=getattr(args, "honggfuzz", False),
         hw_perf=getattr(args, "hw_perf", False),
@@ -8366,7 +8378,8 @@ def _build_parser() -> _Parsers:
         help=(
             "File with crash signatures (one per line) to ignore: a matching crash "
             "is still counted, but not triaged or saved. '#' comments and a "
-            "trailing ' (Nx)' summary count are accepted"
+            "trailing ' (Nx)' summary count are accepted. Default when omitted: "
+            "<corpus>/crash-blacklist.txt if it exists"
         ),
     )
     fuzz_parser.add_argument(

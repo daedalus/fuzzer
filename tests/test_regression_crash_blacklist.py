@@ -9,8 +9,13 @@ near miss (a different crash site, a prefix) is not silently swallowed.
 
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
-from fuzzer_tool.cli.commands import _load_crash_blacklist
+from fuzzer_tool.cli.commands import (
+    DEFAULT_CRASH_BLACKLIST,
+    _crash_blacklist_path,
+    _load_crash_blacklist,
+)
 from fuzzer_tool.core.crash_symbols import CrashSymbol, SymFrame
 from fuzzer_tool.services.corpus_manager import CorpusManager
 
@@ -84,6 +89,37 @@ class TestLoader:
         assert _load_crash_blacklist(None) is None
 
 
+class TestDefaultLookup:
+    def test_corpus_default_is_used(self, tmp_path):
+        corpus = tmp_path / "corpus"
+        corpus.mkdir()
+        default = corpus / DEFAULT_CRASH_BLACKLIST
+        default.write_text(SIG + "\n")
+
+        path = _crash_blacklist_path(SimpleNamespace(crash_blacklist=None), str(corpus))
+        assert path == str(default)
+        assert _load_crash_blacklist(path) == {SIG}
+
+    def test_explicit_flag_wins_over_default(self, tmp_path):
+        corpus = tmp_path / "corpus"
+        corpus.mkdir()
+        (corpus / DEFAULT_CRASH_BLACKLIST).write_text(SIG + "\n")
+        explicit = tmp_path / "explicit.txt"
+
+        args = SimpleNamespace(crash_blacklist=str(explicit))
+        assert _crash_blacklist_path(args, str(corpus)) == str(explicit)
+
+    def test_no_default_file_is_none(self, tmp_path):
+        corpus = tmp_path / "corpus"
+        corpus.mkdir()
+        assert _crash_blacklist_path(SimpleNamespace(crash_blacklist=None), str(corpus)) is None
+
+    def test_directory_named_like_the_default_is_ignored(self, tmp_path):
+        corpus = tmp_path / "corpus"
+        (corpus / DEFAULT_CRASH_BLACKLIST).mkdir(parents=True)
+        assert _crash_blacklist_path(SimpleNamespace(crash_blacklist=None), str(corpus)) is None
+
+
 class TestWiring:
     def test_cli_flag_parses(self, tmp_path):
         from fuzzer_tool.cli.commands import _build_parser
@@ -106,6 +142,24 @@ class TestWiring:
         )
         assert f.crash_blacklist == {SIG}
         assert f.crash_blacklist_hits == 0
+
+    def test_corpus_default_reaches_fuzzer(self, tmp_path, monkeypatch):
+        from fuzzer_tool.cli import commands
+        from tests import test_commands_extended
+
+        args = test_commands_extended.TestCmdFuzzConstruction()._make_default_args(tmp_path)
+        corpus = Path(args.corpus)
+        corpus.mkdir(parents=True)
+        (corpus / DEFAULT_CRASH_BLACKLIST).write_text(SIG + "\n")
+        captured = {}
+
+        def fake_fuzzer(**kwargs):
+            captured.update(kwargs)
+            return types.SimpleNamespace(run=lambda max_execs=0: 0)
+
+        monkeypatch.setattr(commands, "Fuzzer", fake_fuzzer)
+        assert commands.cmd_fuzz(args) == 0
+        assert captured["crash_blacklist"] == {SIG}
 
 
 class TestBlacklistedCrashIsIgnored:
