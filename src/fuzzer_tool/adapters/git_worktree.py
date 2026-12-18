@@ -18,7 +18,8 @@ from pathlib import Path
 
 # git 2.43 prints "<sha> is the first bad commit"; 2.56 quotes the term: 'bad'.
 _FIRST_BAD_RE = re.compile(r"^([0-9a-f]{40}) is the first '?bad'? commit", re.MULTILINE)
-_SKIPPED_ONLY = "only 'skip'ped commits left"
+# Anchored: a commit subject on the "[<sha>] <subject>" line may carry the same words.
+_SKIPPED_ONLY_RE = re.compile(r"^There are only 'skip'ped commits left to test\.$", re.MULTILINE)
 _SHA_LINE_RE = re.compile(r"^([0-9a-f]{40})$", re.MULTILINE)
 
 
@@ -80,20 +81,35 @@ class GitWorktree:
     def __enter__(self) -> GitWorktree:
         self._run("rev-parse", "--git-dir")
         self._dir = Path(tempfile.mkdtemp(prefix="crash_bisect_"))
-        self._run("worktree", "add", "--detach", "-f", str(self._dir), "HEAD")
+        # A failed or interrupted add never reaches __exit__: clean up here.
+        try:
+            self._run("worktree", "add", "--detach", "-f", str(self._dir), "HEAD")
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
-    def __exit__(self, *_exc) -> None:
-        if self._dir is None:
-            return
-        subprocess.run(
+    def _remove(self) -> bool:
+        r = subprocess.run(
             ["git", "worktree", "remove", "--force", str(self._dir)],
             cwd=self._repo,
             capture_output=True,
         )
-        shutil.rmtree(self._dir, ignore_errors=True)
-        subprocess.run(["git", "worktree", "prune"], cwd=self._repo, capture_output=True)
-        self._dir = None
+        return r.returncode == 0
+
+    def __exit__(self, *_exc) -> None:
+        if self._dir is None:
+            return
+        removed = False
+        try:
+            removed = self._remove()
+        finally:
+            # Dir gone, a retry still drops our entry. Never `worktree prune`:
+            # it drops the caller's stale (e.g. unmounted) worktrees too.
+            shutil.rmtree(self._dir, ignore_errors=True)
+            if not removed:
+                self._remove()
+            self._dir = None
 
     def checkout(self, sha: str) -> None:
         self._run("checkout", "-q", "--detach", "-f", sha, cwd=str(self.path))
@@ -111,7 +127,7 @@ class GitWorktree:
     def _bisect(self, *args: str) -> BisectStep:
         # git exits 2 when only skipped commits remain: that is a result, not a failure.
         r = self._run("bisect", *args, cwd=str(self.path), check=False)
-        if _SKIPPED_ONLY in r.stdout + r.stderr:
+        if _SKIPPED_ONLY_RE.search(r.stdout + r.stderr):
             self.candidates = _SHA_LINE_RE.findall(r.stdout + r.stderr)
             return BisectStep.SKIPPED_OUT
         if r.returncode != 0:

@@ -208,4 +208,6 @@ suppress = [
     "src/fuzzer_tool/core/mutations/reversible_int.py:reversible_chain",
     "src/fuzzer_tool/core/mutations/reversible_int.py:run_chain",
     "src/fuzzer_tool/core/mutations/reversible_op.py:reversible_op",
+    # tcp_seed model: same machine list, tcp_seed tagged slow (~15 s explorer).
+    "tests/test_tla_extract.py:test_machine_checks_clean",
 ]

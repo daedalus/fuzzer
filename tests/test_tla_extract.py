@@ -399,8 +399,18 @@ def _machine_model(name: str) -> tla_extract.Model:
     return builder() if builder is not None else tla_extract.extract(tla_extract._resolve(name))
 
 
+# Explorers past the default per-test timeout (tcp_seed: ~15 s of thread replays).
+_SLOW_MACHINES = frozenset({"tcp_seed"})
+
+
 @needs_tlc
-@pytest.mark.parametrize("name", sorted(set(tla_extract.MACHINES) | set(tla_extract.PY_MACHINES)))
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(n, marks=pytest.mark.slow) if n in _SLOW_MACHINES else n
+        for n in sorted(set(tla_extract.MACHINES) | set(tla_extract.PY_MACHINES))
+    ],
+)
 def test_machine_checks_clean(tmp_path, name):
     """Every registered machine is model-checked to a full, clean verdict."""
     res = tla_extract.check(_machine_model(name), tmp_path, _JAR, tla_extract.Bounds())

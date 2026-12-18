@@ -3943,11 +3943,25 @@ def _build_trim_bounded() -> Model:
     return Model(*tla_trim_bounded.emit(*tla_trim_bounded.explore()))
 
 
+def _build_libc_shm() -> Model:
+    """TLA+ from libc_shm and its callers under a scripted kernel (tools/tla_libc_shm.py)."""
+    import tla_libc_shm  # numpy: only this machine pays the import
+
+    return Model(*tla_libc_shm.emit(*tla_libc_shm.explore()))
+
+
 def _build_crc_cache() -> Model:
     """TLA+ from the real CRC engine cache under a thread scheduler (tools/tla_crc_cache.py)."""
     import tla_crc_cache  # numpy: only this machine pays the import
 
     return Model(*tla_crc_cache.emit(*tla_crc_cache.explore()))
+
+
+def _build_tcp_seed() -> Model:
+    """TLA+ from the real TcpSeedInbox under a thread scheduler (tools/tla_tcp_seed.py)."""
+    import tla_tcp_seed
+
+    return Model(*tla_tcp_seed.emit(*tla_tcp_seed.explore()))
 
 
 def _build_parser_depth() -> Model:
@@ -3989,8 +4003,25 @@ def _build_elf() -> Model:
     return Model(*tla_parsers.emit(tla_elf.explore(), "Elf", tla_elf.INVARIANTS))
 
 
+def _build_git_worktree() -> Model:
+    """TLA+ from the real crash bisector under a scripted git (tools/tla_git_worktree.py)."""
+    import tla_git_worktree
+
+    return Model(*tla_git_worktree.emit(*tla_git_worktree.explore()))
+
+
+def _build_crash_symbols() -> Model:
+    """TLA+ from real shim-record parses and sink op sequences (tools/tla_crash_symbols.py)."""
+    import tla_crash_symbols
+    import tla_parsers
+
+    states = tla_crash_symbols.explore()
+    return Model(*tla_parsers.emit(states, "CrashSymbols", tla_crash_symbols.INVARIANTS))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
     "elf": _build_elf,
+    "crash_symbols": _build_crash_symbols,
     "exif": _build_exif,
     "tiff": _build_tiff,
     "magicyuv": _build_magicyuv,
@@ -4001,11 +4032,15 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
     "rand_pool": _build_rand_pool,
     "trim_bounded": _build_trim_bounded,
     "crc_cache": _build_crc_cache,
+    "git_worktree": _build_git_worktree,
+    "libc_shm": _build_libc_shm,
+    "tcp_seed": _build_tcp_seed,
 }
 
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
 PY_SOURCES: dict[str, tuple[str, ...]] = {
     "elf": ("core.elf",),
+    "crash_symbols": ("core.crash_symbols",),
     "magicyuv": ("core.mutations.magicyuv",),
     "tiff": ("core.mutations.tiff",),
     "exif": ("core.mutations.exif",),
@@ -4018,6 +4053,17 @@ PY_SOURCES: dict[str, tuple[str, ...]] = {
     "rand_pool": ("core.rand_pool",),
     "trim_bounded": ("adapters.libc_mem",),
     "crc_cache": ("core.crc_engine",),
+    "git_worktree": ("adapters.git_worktree", "services.crash_bisect"),
+    "libc_shm": (
+        "adapters.libc_shm",
+        "adapters.shm",
+        "adapters.cmp_shm",
+        "adapters.cmplog_rec_shm",
+        "adapters.persistent_signal",
+        "adapters.inprocess",
+        "services.minimize",
+    ),
+    "tcp_seed": ("adapters.tcp_seed",),
 }
 
 # ── TLC ────────────────────────────────────────────────────────────
