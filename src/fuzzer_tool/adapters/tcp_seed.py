@@ -93,7 +93,12 @@ class TcpSeedInbox:
         self._sock = socket.create_server((host, port), backlog=LISTEN_BACKLOG)
         self._sock.settimeout(ACCEPT_POLL_S)
         self._thread = threading.Thread(target=self._loop, name="tcp-seed-inbox", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError:
+            # "can't start new thread": free the port before the error propagates.
+            self._sock.close()
+            raise
 
     @property
     def port(self) -> int:
