@@ -81,6 +81,34 @@ class TestDeepcopy:
 
         assert warnings == []
 
+    def test_regression_deepcopy_subclass_keeps_slots(self):
+        """Falsification: a subclass's ``__slots__ = ()`` hid every base slot."""
+
+        class _Sub(RandPool):
+            __slots__ = ()
+
+        p = _Sub(seed=1234, thread_safe=True)
+
+        clone = copy.deepcopy(p)
+
+        assert type(clone) is _Sub
+        assert clone._shared_lock is not None
+        assert clone.randint_list(0, 255, 64) == p.randint_list(0, 255, 64)
+
+    def test_deepcopy_subclass_own_slot_copied(self):
+        """Adversarial: a slot the subclass adds must survive the copy too."""
+
+        class _Tagged(RandPool):
+            __slots__ = ("_tag",)
+
+        p = _Tagged(seed=1234)
+        p._tag = [1, 2]
+
+        clone = copy.deepcopy(p)
+
+        assert clone._tag == [1, 2]
+        assert clone._tag is not p._tag
+
 
 # ── Randbytes edge cases ───────────────────────────────────────────────
 

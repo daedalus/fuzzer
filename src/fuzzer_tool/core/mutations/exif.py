@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import struct
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 from fuzzer_tool.core.rand_pool import RandPool
 
@@ -135,10 +137,14 @@ def minimal_exif() -> bytes:
     return _HEADER + b"II*\x00" + struct.pack("<I", 8) + ifd0 + sub
 
 
+# Field edit: (raw, blk, ifds, entries, rng), in place.
+_Op = Callable[[bytearray, "ExifBlock", list[int], list[int], RandPool], None]
+
+
 class ExifMutator:
     """One IFD field edit per call."""
 
-    def __init__(self, seed=None):
+    def __init__(self, seed: int | None = None) -> None:
         self._rng = RandPool(seed=seed)
         self.ops = (
             self._entry_type,
@@ -149,7 +155,7 @@ class ExifMutator:
             self._ifd_loop,
         )
 
-    def mutate(self, data: bytes, max_len: int = 65536, rng=None) -> bytes:
+    def mutate(self, data: bytes, max_len: int = 65536, rng: RandPool | None = None) -> bytes:
         rng = rng or self._rng
         blk = locate(data)
         if blk is None:
@@ -158,9 +164,17 @@ class ExifMutator:
         ifds, entries = _walk(data, blk)
         if not ifds:
             return self._apply(data, blk, self._first_ifd, ifds, entries, rng)
-        return self._apply(data, blk, rng.choice(self.ops), ifds, entries, rng)
+        return self._apply(data, blk, cast(_Op, rng.choice(self.ops)), ifds, entries, rng)
 
-    def _apply(self, data, blk, op, ifds, entries, rng) -> bytes:
+    def _apply(
+        self,
+        data: bytes,
+        blk: ExifBlock,
+        op: _Op,
+        ifds: list[int],
+        entries: list[int],
+        rng: RandPool,
+    ) -> bytes:
         raw = bytearray(data)
         op(raw, blk, ifds, entries, rng)
         if blk.crc is not None:
@@ -184,43 +198,69 @@ class ExifMutator:
 
     # ── field edits: every write stays inside the block ──
 
-    def _first_ifd(self, raw, blk, ifds, entries, rng):
+    def _first_ifd(
+        self, raw: bytearray, blk: ExifBlock, ifds: list[int], entries: list[int], rng: RandPool
+    ) -> None:
         struct.pack_into(blk.end_char + "I", raw, blk.start + 4, 8)
 
-    def _entry_type(self, raw, blk, ifds, entries, rng):
+    def _entry_type(
+        self, raw: bytearray, blk: ExifBlock, ifds: list[int], entries: list[int], rng: RandPool
+    ) -> None:
         if entries:
-            kind = rng.choice((0, 1, 2, 3, 4, 5, 7, 10, 12, 13, 0xFFFF))
-            struct.pack_into(blk.end_char + "H", raw, rng.choice(entries) + 2, kind)
+            kind = cast(int, rng.choice((0, 1, 2, 3, 4, 5, 7, 10, 12, 13, 0xFFFF)))
+            struct.pack_into(blk.end_char + "H", raw, cast(int, rng.choice(entries)) + 2, kind)
 
-    def _entry_count(self, raw, blk, ifds, entries, rng):
+    def _entry_count(
+        self, raw: bytearray, blk: ExifBlock, ifds: list[int], entries: list[int], rng: RandPool
+    ) -> None:
         """Counts that overflow ``count * type_size`` in 32 bits."""
         if entries:
-            count = rng.choice((0, 1, 0x7FFF, 0x20000000, 0x40000001, 0x80000000, 0xFFFFFFFF))
-            struct.pack_into(blk.end_char + "I", raw, rng.choice(entries) + 4, count)
+            count = cast(
+                int, rng.choice((0, 1, 0x7FFF, 0x20000000, 0x40000001, 0x80000000, 0xFFFFFFFF))
+            )
+            struct.pack_into(blk.end_char + "I", raw, cast(int, rng.choice(entries)) + 4, count)
 
-    def _value_offset(self, raw, blk, ifds, entries, rng):
+    def _value_offset(
+        self, raw: bytearray, blk: ExifBlock, ifds: list[int], entries: list[int], rng: RandPool
+    ) -> None:
         size = blk.end - blk.start
         if entries:
-            off = rng.choice((0, 8, size - 1, size, size + 1, 0x7FFFFFFF, 0xFFFFFFFC))
-            struct.pack_into(blk.end_char + "I", raw, rng.choice(entries) + 8, off)
+            off = cast(int, rng.choice((0, 8, size - 1, size, size + 1, 0x7FFFFFFF, 0xFFFFFFFC)))
+            struct.pack_into(blk.end_char + "I", raw, cast(int, rng.choice(entries)) + 8, off)
 
-    def _entry_tag(self, raw, blk, ifds, entries, rng):
+    def _entry_tag(
+        self, raw: bytearray, blk: ExifBlock, ifds: list[int], entries: list[int], rng: RandPool
+    ) -> None:
         if entries:
-            struct.pack_into(blk.end_char + "H", raw, rng.choice(entries), rng.choice(_HOT_TAGS))
+            struct.pack_into(
+                blk.end_char + "H",
+                raw,
+                cast(int, rng.choice(entries)),
+                cast(int, rng.choice(_HOT_TAGS)),
+            )
 
-    def _ifd_count(self, raw, blk, ifds, entries, rng):
-        struct.pack_into(blk.end_char + "H", raw, rng.choice(ifds), rng.choice((0, 0xFF, 0xFFFF)))
+    def _ifd_count(
+        self, raw: bytearray, blk: ExifBlock, ifds: list[int], entries: list[int], rng: RandPool
+    ) -> None:
+        struct.pack_into(
+            blk.end_char + "H",
+            raw,
+            cast(int, rng.choice(ifds)),
+            cast(int, rng.choice((0, 0xFF, 0xFFFF))),
+        )
 
-    def _ifd_loop(self, raw, blk, ifds, entries, rng):
+    def _ifd_loop(
+        self, raw: bytearray, blk: ExifBlock, ifds: list[int], entries: list[int], rng: RandPool
+    ) -> None:
         """Point a next-IFD link (or a value) back at an IFD."""
-        target = rng.choice(ifds) - blk.start
-        pos = rng.choice(ifds)
+        target = cast(int, rng.choice(ifds)) - blk.start
+        pos = cast(int, rng.choice(ifds))
         count = struct.unpack_from(blk.end_char + "H", raw, pos)[0]
         link = pos + 2 + 12 * count
         if link + 4 <= blk.end:
             struct.pack_into(blk.end_char + "I", raw, link, target)
         elif entries:
-            struct.pack_into(blk.end_char + "I", raw, rng.choice(entries) + 8, target)
+            struct.pack_into(blk.end_char + "I", raw, cast(int, rng.choice(entries)) + 8, target)
 
 
 __all__ = ["ExifBlock", "ExifMutator", "locate", "minimal_exif", "sniff_exif"]

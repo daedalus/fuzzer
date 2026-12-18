@@ -68,6 +68,13 @@ MLKEM_4 = "const int16_t k4[4] = {-758, -359, -1517, 1493};"
 SLHDSA_NAME = 'const char slh_s[18] = "SLH-DSA-SHA2-128s";'
 SPHINCS_NAME = 'const char sph_s[26] = "SPHINCS+-SHAKE-256f-simple";'
 SLHDSA_STEM = 'const char slh_x[7] = "SLH-DS";'
+# Falcon NTT tables mod 12289 (vrfy.c GMb / iGMb, R = 2^16) and the plain
+# powers 7^rev10(u); entries 0..8.
+FALCON_GMB = "const uint16_t gmb[9] = {4091, 7888, 11060, 11208, 6960, 4342, 6275, 9759, 1591};"
+FALCON_IGMB = "const uint16_t igmb[9] = {4091, 4401, 1081, 1229, 2530, 6014, 7947, 5329, 2579};"
+FALCON_4 = "const uint16_t g4[4] = {7888, 11060, 11208, 6960};"
+FALCON_NAME = 'const char fal_s[11] = "Falcon-512";'
+FNDSA_PREFIX = 'const char fn_x[8] = "FN-DSA-";'  # family prefix only
 # secp256k1 field prime as BE bytes (SEC 2); P-256 order as LE 64-bit limbs
 # (OpenSSL BN layout, FIPS 186-4 D.1.2.3). Half a constant is not a table.
 K1_P_BE = (
@@ -153,6 +160,25 @@ def test_detects_slhdsa_names(tmp_path, name):
 
 def test_falsify_slhdsa_stem_is_not_a_name(tmp_path):
     assert sniff_target(_build(tmp_path, SLHDSA_STEM)) == set()
+
+
+def _falcon_plain():
+    rev = [int(format(u, "010b")[::-1], 2) for u in range(9)]
+    vals = ", ".join(str(pow(7, r, 12289)) for r in rev)
+    return f"const uint16_t gpl[9] = {{{vals}}};"
+
+
+@pytest.mark.parametrize("table", [FALCON_GMB, FALCON_IGMB, _falcon_plain(), FALCON_NAME])
+def test_detects_fndsa(tmp_path, table):
+    assert sniff_target(_build(tmp_path, table)) == {A.FNDSA}
+
+
+def test_falsify_four_falcon_entries_are_not_a_table(tmp_path):
+    assert sniff_target(_build(tmp_path, FALCON_4)) == set()
+
+
+def test_falsify_fndsa_family_prefix_is_not_a_name(tmp_path):
+    assert sniff_target(_build(tmp_path, FNDSA_PREFIX)) == set()
 
 
 def test_detects_ec_curve_constants(tmp_path):

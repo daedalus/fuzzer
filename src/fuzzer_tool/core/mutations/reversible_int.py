@@ -28,13 +28,21 @@ result.  All mutators return ``data`` itself when nothing changed.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from fuzzer_tool.core.gf2_common import poly_mul
 from fuzzer_tool.core.hash_inverse import unxorshift_r
-from fuzzer_tool.core.mutations.int_encodings import _field, _pick, _read, _write
+from fuzzer_tool.core.mutations.int_encodings import _field, _read, _write
+
+if TYPE_CHECKING:
+    from fuzzer_tool.core.rand_pool import RandPool
+
+# A step or its inverse: (x, k, w) -> x.
+IntFn = Callable[[int, int, int], int]
+Chain = Sequence[tuple["Step", int]]
 
 _WIDTHS = (1, 2, 4, 8)
 _CACHE = 256  # distinct odd constants whose clmul inverse is kept
@@ -50,59 +58,59 @@ def _mask(w: int) -> int:
 
 
 # --- steps: (x, k, w) -> x ---------------------------------------------------------
-def _neg(x, _k, w):
+def _neg(x: int, _k: int, w: int) -> int:
     return -x & _mask(w)
 
 
-def _xor(x, k, _w):
+def _xor(x: int, k: int, _w: int) -> int:
     return x ^ k
 
 
-def _add(x, k, w):
+def _add(x: int, k: int, w: int) -> int:
     return (x + k) & _mask(w)
 
 
-def _sub(x, k, w):
+def _sub(x: int, k: int, w: int) -> int:
     return (x - k) & _mask(w)
 
 
-def _mul(x, k, w):
+def _mul(x: int, k: int, w: int) -> int:
     return (x * k) & _mask(w)
 
 
-def _mul_inv(x, k, w):
+def _mul_inv(x: int, k: int, w: int) -> int:
     return (x * pow(k, -1, 1 << w)) & _mask(w)  # ValueError for even k
 
 
-def _add_shl(x, s, w):
+def _add_shl(x: int, s: int, w: int) -> int:
     return _mul(x, 1 + (1 << s), w)
 
 
-def _add_shl_inv(x, s, w):
+def _add_shl_inv(x: int, s: int, w: int) -> int:
     return _mul_inv(x, 1 + (1 << s), w)
 
 
-def _sub_shl(x, s, w):
+def _sub_shl(x: int, s: int, w: int) -> int:
     return _mul(x, 1 - (1 << s), w)
 
 
-def _sub_shl_inv(x, s, w):
+def _sub_shl_inv(x: int, s: int, w: int) -> int:
     return _mul_inv(x, 1 - (1 << s), w)
 
 
-def _xs_r(x, s, _w):
+def _xs_r(x: int, s: int, _w: int) -> int:
     return x ^ (x >> s)
 
 
-def _xs_r_inv(y, s, _w):
+def _xs_r_inv(y: int, s: int, _w: int) -> int:
     return unxorshift_r(y, s) if s else y
 
 
-def _xs_l(x, s, w):
+def _xs_l(x: int, s: int, w: int) -> int:
     return x ^ ((x << s) & _mask(w))
 
 
-def _xs_l_inv(y, s, w):
+def _xs_l_inv(y: int, s: int, w: int) -> int:
     """Undo ``x ^= x << s``: apply shifts s, 2s, 4s ... while below the width."""
     mask = _mask(w)
     x = y
@@ -112,21 +120,21 @@ def _xs_l_inv(y, s, w):
     return x
 
 
-def _rotl(x, s, w):
+def _rotl(x: int, s: int, w: int) -> int:
     s %= w
     return ((x << s) | (x >> (w - s))) & _mask(w)
 
 
-def _rotr(x, s, w):
+def _rotr(x: int, s: int, w: int) -> int:
     return _rotl(x, w - s % w, w)
 
 
-def _bswap(x, _k, w):
+def _bswap(x: int, _k: int, w: int) -> int:
     """Reverse the byte order of the word (an involution; identity at w = 8)."""
     return int.from_bytes(x.to_bytes(w // 8, "little"), "big")
 
 
-def _bitrev(x, _k, w):
+def _bitrev(x: int, _k: int, w: int) -> int:
     """Reverse the bit order of the word (the exchange matrix J; an involution)."""
     return int(format(x, f"0{w}b")[::-1], 2)
 
@@ -153,28 +161,28 @@ def clmul_inv(k: int, w: int) -> int:
     return r
 
 
-def _clmul(x, k, w):
+def _clmul(x: int, k: int, w: int) -> int:
     return clmul(x, k, w)
 
 
-def _clmul_inv(x, k, w):
+def _clmul_inv(x: int, k: int, w: int) -> int:
     return clmul(x, clmul_inv(k & _mask(w), w), w)
 
 
 # --- xorsquare: y = x ^ T(x), bit i of T depends only on bits < i of x -----------------
-def _t_a(x, a, w):
+def _t_a(x: int, a: int, w: int) -> int:
     return ((x + a) * (x + a)) & _mask(w) & ~1
 
 
-def _t_b(x, a, w):
+def _t_b(x: int, a: int, w: int) -> int:
     return x ^ ((x + a) & _mask(w) & ~1) ^ ((x * x) & _mask(w))
 
 
-def _t_1(x, _a, w):
+def _t_1(x: int, _a: int, w: int) -> int:
     return (x * x << 1) & _mask(w)
 
 
-def _tri_inv(y: int, a: int, w: int, term: Callable) -> int:
+def _tri_inv(y: int, a: int, w: int, term: IntFn) -> int:
     """Invert ``x ^ term(x)`` where bit i of the term reads only bits below i.
 
     Bit 0 passes through; each higher bit of x is the matching bit of y
@@ -191,30 +199,30 @@ def xorsq_inv(y: int, a: int, w: int) -> int:
     return _tri_inv(y, a, w, _t_a)
 
 
-def _xsq(term):
-    def fwd(x, a, w):
+def _xsq(term: IntFn) -> tuple[IntFn, IntFn]:
+    def fwd(x: int, a: int, w: int) -> int:
         return x ^ term(x, a, w)
 
-    def inv(y, a, w):
+    def inv(y: int, a: int, w: int) -> int:
         return _tri_inv(y, a, w, term)
 
     return fwd, inv
 
 
 # --- parameter draws -------------------------------------------------------------------
-def _d_none(_rng, _w):
+def _d_none(_rng: RandPool, _w: int) -> int:
     return 0
 
 
-def _d_const(rng, w):
+def _d_const(rng: RandPool, w: int) -> int:
     return rng.randrange(1 << w)
 
 
-def _d_odd(rng, w):
+def _d_odd(rng: RandPool, w: int) -> int:
     return 2 * rng.randrange(1 << (w - 1)) + 1
 
 
-def _d_shift(rng, w):
+def _d_shift(rng: RandPool, w: int) -> int:
     return 1 + rng.randrange(w - 1)  # 0 would zero x ^ (x << 0) and 1 - (1 << 0)
 
 
@@ -224,11 +232,11 @@ _DRAW = {NONE: _d_none, CONST: _d_const, ODD: _d_odd, SHIFT: _d_shift}
 @dataclass(frozen=True)
 class Step:
     name: str
-    fwd: Callable
-    inv: Callable
+    fwd: IntFn
+    inv: IntFn
     kind: int
 
-    def draw(self, rng, w: int) -> int:
+    def draw(self, rng: RandPool, w: int) -> int:
         return _DRAW[self.kind](rng, w)
 
 
@@ -256,7 +264,7 @@ def _steps() -> tuple[Step, ...]:
 STEPS = _steps()
 
 
-def run_chain(x: int, chain, w: int, direction: int = FORWARD) -> int:
+def run_chain(x: int, chain: Chain, w: int, direction: int = FORWARD) -> int:
     """Apply ``[(step, k), ...]`` first to last, or its inverse last to first."""
     if direction == FORWARD:
         for step, k in chain:
@@ -267,16 +275,16 @@ def run_chain(x: int, chain, w: int, direction: int = FORWARD) -> int:
     return x
 
 
-def _draw_chain(rng, w: int):
+def _draw_chain(rng: RandPool, w: int) -> list[tuple[Step, int]]:
     n = MIN_STEPS + rng.randrange(MAX_STEPS - MIN_STEPS + 1)
-    chain = []
+    chain: list[tuple[Step, int]] = []
     for _ in range(n):
-        step = _pick(STEPS, rng)
+        step = STEPS[rng.randrange(len(STEPS))]
         chain.append((step, step.draw(rng, w)))
     return chain
 
 
-def reversible_chain(data: bytes, rng) -> bytes:
+def reversible_chain(data: bytes, rng: RandPool) -> bytes:
     """Replace a field by ``F(x)`` or ``F^-1(x)``, F a random chain of reversible steps.
 
     F is 2-4 steps from the table (negate, xor, add, odd multiply,

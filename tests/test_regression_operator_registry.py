@@ -1025,6 +1025,10 @@ class TestTargetFormatOperators:
             bytes((i * 167 + (i >> 8) * 13) % 256 for i in range(7856)),
             bytes(7856),
         ),
+        "fndsa_mutate": (
+            b"\x09" + int("00000000000001" * 512, 2).to_bytes(896, "big"),
+            b"\x09" + b"\xff" * 896,
+        ),
         "ecdsa_sig_mutate": (
             b"\x30\x06\x02\x01\x05\x02\x01\x07",
             b"\x30\x06\x02\x01\x00\x02\x01\x07",

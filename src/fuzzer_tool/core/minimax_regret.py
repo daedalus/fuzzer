@@ -82,7 +82,7 @@ def mixed_minimax(risk: Mapping[str, Mapping[str, float]]) -> tuple[dict[str, fl
     worst = float((weights @ mat).max())
 
     # Never worse than the best pure pick, whatever the convergence.
-    pure = int(mat.max(axis=1).argmin())
+    pure = int(np.argmin(mat.max(axis=1)))
     if mat[pure].max() <= worst:
         weights = np.eye(len(arms))[pure]
         worst = float(mat[pure].max())
@@ -96,7 +96,8 @@ def _strategy(pos: np.ndarray) -> np.ndarray:
     if total <= 0:
         return np.full(pos.size, 1.0 / pos.size)
 
-    return pos / total
+    strategy: np.ndarray = pos / total
+    return strategy
 
 
 def _solve(mat: np.ndarray) -> np.ndarray:
@@ -120,4 +121,5 @@ def _solve(mat: np.ndarray) -> np.ndarray:
 
         acc += step * x
 
-    return acc / acc.sum()
+    avg: np.ndarray = acc / acc.sum()
+    return avg

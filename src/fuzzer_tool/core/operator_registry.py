@@ -41,6 +41,7 @@ from fuzzer_tool.core.mutations.ext import sniff_ext4 as _sniff_ext4
 from fuzzer_tool.core.mutations.fat import sniff_fat as _sniff_fat
 from fuzzer_tool.core.mutations.flac_frame import sniff_flac_frame as _sniff_flac_frame
 from fuzzer_tool.core.mutations.flv_fields import sniff_flv_fields as _sniff_flv_fields
+from fuzzer_tool.core.mutations.fndsa import sniff_fndsa as _sniff_fndsa
 from fuzzer_tool.core.mutations.g711 import find_payload as _g711_payload
 from fuzzer_tool.core.mutations.h264_ps import sniff_h264_ps as _sniff_h264_ps
 from fuzzer_tool.core.mutations.hevc_ps import sniff_hevc_ps as _sniff_hevc_ps
@@ -324,6 +325,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "mldsa_sig_mutate",
         "mlkem_key_mutate",
         "slhdsa_sig_mutate",
+        "fndsa_mutate",
         "ecdsa_sig_mutate",
         "ec_point_mutate",
         "rsa_key_mutate",
@@ -961,6 +963,8 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "mlkem_key_mutate": _sniff_mlkem_key,
     # FIPS 205 signature size at the tail (<= 64-byte header), high entropy.
     "slhdsa_sig_mutate": _sniff_slhdsa_sig,
+    # FIPS 206 signature (canonical s2 in its size window) or pk at the tail.
+    "fndsa_mutate": _sniff_fndsa,
     # DER ECDSA-Sig-Value anywhere; uncompressed secp256k1 / P-256 point anywhere.
     "ecdsa_sig_mutate": _sniff_der_sig,
     "ec_point_mutate": _sniff_ec_point,
@@ -1127,6 +1131,7 @@ _CRYPTO_FORMATS: dict[CryptoAlgo, tuple[str, ...]] = {
     CryptoAlgo.MLDSA: ("mldsa_sig_mutate",),
     CryptoAlgo.MLKEM: ("mlkem_key_mutate",),
     CryptoAlgo.SLHDSA: ("slhdsa_sig_mutate",),
+    CryptoAlgo.FNDSA: ("fndsa_mutate",),
     CryptoAlgo.SECP256K1: ("ecdsa_sig_mutate", "ec_point_mutate"),
     CryptoAlgo.P256: ("ecdsa_sig_mutate", "ec_point_mutate"),
 }

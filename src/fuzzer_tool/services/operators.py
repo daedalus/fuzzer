@@ -5701,6 +5701,12 @@ class OperatorEngine:
         out = slhdsa_sig_mutate(bytes(buf), self.ctx._rng, self._max_len())
         return self._or_declined("slhdsa_sig_mutate", out, buf)
 
+    def _op_fndsa_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.fndsa import fndsa_mutate  # noqa: PLC0415
+
+        out = fndsa_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("fndsa_mutate", out, buf)
+
     def _op_ecdsa_sig_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.ecdsa import curves_for, ecdsa_sig_mutate  # noqa: PLC0415
 

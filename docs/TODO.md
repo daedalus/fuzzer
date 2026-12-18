@@ -548,6 +548,9 @@ Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
 ## ECDSA curve mutators (2026-12-12)
 - [x] **`ecdsa_sig_mutate` / `ec_point_mutate`** — shipped (DEEP_DIVE §In-tree target format mutators). Open: (a) compressed-point sites (02/03 sniff is ~50% false positive); (b) libsecp256k1 52-bit limb detection; (c) measure on `secp256k1_read.c` and `openssl_read.c` against `ecdsa_field_mutate` / `x509_field_mutate`; (d) a point behind ≥ 64 `0x04` bytes is missed (scan cap).
 
+## FN-DSA (FIPS 206) mutator (2026-12-17)
+- [x] **`fndsa_mutate`** — shipped (DEEP_DIVE §In-tree target format mutators); `CryptoAlgo.FNDSA` from Falcon NTT tables or names; `ntt_poly` q = 12289 field. Open: (a) FIPS 206 is a draft: re-check header bytes and padded sizes against the final text; (b) target (Falcon reference / PQClean) and seeds; (c) CT-format (`0x50+logn`) signatures are not parsed; (d) sites not at the input tail.
+
 ## SLH-DSA (FIPS 205) mutator (2026-12-12)
 - [x] **`slhdsa_sig_mutate`** — shipped (DEEP_DIVE §In-tree target format mutators); `CryptoAlgo.SLHDSA` from name strings. Open: (a) target (pq-crystals `sphincsplus/ref` carries no name string: detection misses it) and seeds; (b) signatures not at the input tail; (c) context-string / prehash (`M'` header) edits need a harness layout; (d) measure whether R rerolls beat havoc on verify coverage.
 
