@@ -3989,6 +3989,13 @@ def _build_elf() -> Model:
     return Model(*tla_parsers.emit(tla_elf.explore(), "Elf", tla_elf.INVARIANTS))
 
 
+def _build_git_worktree() -> Model:
+    """TLA+ from the real crash bisector under a scripted git (tools/tla_git_worktree.py)."""
+    import tla_git_worktree
+
+    return Model(*tla_git_worktree.emit(*tla_git_worktree.explore()))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
     "elf": _build_elf,
     "exif": _build_exif,
@@ -4001,6 +4008,7 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
     "rand_pool": _build_rand_pool,
     "trim_bounded": _build_trim_bounded,
     "crc_cache": _build_crc_cache,
+    "git_worktree": _build_git_worktree,
 }
 
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
@@ -4018,6 +4026,7 @@ PY_SOURCES: dict[str, tuple[str, ...]] = {
     "rand_pool": ("core.rand_pool",),
     "trim_bounded": ("adapters.libc_mem",),
     "crc_cache": ("core.crc_engine",),
+    "git_worktree": ("adapters.git_worktree", "services.crash_bisect"),
 }
 
 # ── TLC ────────────────────────────────────────────────────────────
