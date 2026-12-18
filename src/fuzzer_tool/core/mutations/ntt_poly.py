@@ -42,17 +42,19 @@ class _Field(NamedTuple):
 
 #: Fields, in ``rng.choice`` order. FIPS 204: q = 2^23 - 2^13 + 1, zeta = 1753
 #: (512th root), q - 1 = 2^13 * 1023. FIPS 203: q = 3329, zeta = 17 (256th
-#: root), q - 1 = 2^8 * 13, int16 coefficients.
+#: root), q - 1 = 2^8 * 13, int16 coefficients. FIPS 206 (Falcon): q = 12289,
+#: 7 a 2048th root (vrfy.c), q - 1 = 2^12 * 3, u16 coefficients.
 _FIELDS = (
     _Field(DEFAULT_MOD, DEFAULT_ROOT, DEFAULT_ROOT, 4, 23),
     _Field(8380417, 10, 1753, 4, 13),
     _Field(3329, 3, 17, 2, 8),
+    _Field(12289, 11, 7, 2, 12),
 )
 
 _FIELD_IDXS = tuple(range(len(_FIELDS)))
 
 #: Scheme detected in the target (``crypto_consts``) -> its field index.
-_ALGO_FIELDS = {CryptoAlgo.MLDSA: 1, CryptoAlgo.MLKEM: 2}
+_ALGO_FIELDS = {CryptoAlgo.MLDSA: 1, CryptoAlgo.MLKEM: 2, CryptoAlgo.FNDSA: 3}
 
 #: 4-byte big-endian encodings of the default NTT parameters.
 _MOD_BE = DEFAULT_MOD.to_bytes(4, "big")

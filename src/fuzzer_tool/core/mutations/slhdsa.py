@@ -175,7 +175,7 @@ def _len_edge(buf: bytearray, s: _Site, rng: RandPool, max_len: int) -> bytearra
     return buf[:end] + bytes(new - size) + buf[end:]
 
 
-# _len_edge takes max_len too: dispatched by identity below.
+# ``_len_edge`` also takes max_len; dispatched by identity below.
 _Mode = Callable[..., bytearray | None]
 _MODES: tuple[_Mode, ...] = (
     _reroll_r,

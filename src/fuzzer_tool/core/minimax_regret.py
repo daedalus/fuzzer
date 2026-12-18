@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import cast
 
 import numpy as np
 
@@ -97,7 +96,8 @@ def _strategy(pos: np.ndarray) -> np.ndarray:
     if total <= 0:
         return np.full(pos.size, 1.0 / pos.size)
 
-    return cast(np.ndarray, pos / total)
+    strategy: np.ndarray = pos / total
+    return strategy
 
 
 def _solve(mat: np.ndarray) -> np.ndarray:
@@ -121,4 +121,5 @@ def _solve(mat: np.ndarray) -> np.ndarray:
 
         acc += step * x
 
-    return cast(np.ndarray, acc / acc.sum())
+    avg: np.ndarray = acc / acc.sum()
+    return avg

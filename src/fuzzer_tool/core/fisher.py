@@ -33,7 +33,6 @@ import enum
 import logging
 import math
 from collections.abc import Iterable
-from typing import Any, cast
 
 import numpy as np
 
@@ -83,7 +82,7 @@ def trigamma(x: float) -> float:
     return acc + inv + 0.5 * inv2 + series
 
 
-def _trigamma_arr(x: np.ndarray | np.float64) -> np.ndarray:
+def _trigamma_arr(x: np.ndarray) -> np.ndarray:
     """Vectorised :func:`trigamma` (same recurrence + series), x > 0."""
     x = x.astype(np.float64, copy=True)
     acc = np.zeros_like(x)
@@ -98,7 +97,8 @@ def _trigamma_arr(x: np.ndarray | np.float64) -> np.ndarray:
     inv2 = inv * inv
     inv3 = inv * inv2
     series = inv3 * (1 / 6 - inv2 * (1 / 30 - inv2 * (1 / 42 - inv2 * (1 / 30 - inv2 * (5 / 66)))))
-    return cast(np.ndarray, acc + inv + 0.5 * inv2 + series)
+    out: np.ndarray = acc + inv + 0.5 * inv2 + series
+    return out
 
 
 def dm_information(rows: Iterable[Iterable[int]], k: int, alpha: float) -> float:
@@ -131,8 +131,12 @@ def dm_information(rows: Iterable[Iterable[int]], k: int, alpha: float) -> float
 
     # J(α) = −s′(α): the score is C − K·D (dirichlet._score), so
     # J = K²·R − C′ with R = Σ_rows[ψ₁(N+Kα)−ψ₁(Kα)], C′ = Σ_cells[ψ₁(n+α)−ψ₁(α)].
-    cell = cell_m @ (_trigamma_arr(cell_v + alpha) - _trigamma_arr(np.float64(alpha)))
-    den = tot_m @ (_trigamma_arr(tot_v + k * alpha) - _trigamma_arr(np.float64(k * alpha)))
+    cell = cell_m @ (
+        _trigamma_arr(cell_v + alpha) - _trigamma_arr(np.asarray(alpha, dtype=np.float64))
+    )
+    den = tot_m @ (
+        _trigamma_arr(tot_v + k * alpha) - _trigamma_arr(np.asarray(k * alpha, dtype=np.float64))
+    )
     return float(k * k * den - cell)
 
 
@@ -195,7 +199,7 @@ class GateResult:
         self.se = 0.0 if information <= 0.0 else 1.0 / math.sqrt(information)
         self.ci = ci
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self) -> dict[str, object]:
         """JSON-safe diagnostics (bandit_stats / report consumers)."""
         return {
             "alpha": self.alpha,

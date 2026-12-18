@@ -30,6 +30,7 @@ Handover: ``docs/handover/handover_content_density_port_2026-12-14.md`` (C1).
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -199,7 +200,7 @@ class ContentNoveltySeedStrategy:
             del self._scores[seed]
         self._version += 1
 
-    def _score_new(self, seeds: dict[bytes, None]) -> None:
+    def _score_new(self, seeds: Iterable[bytes]) -> None:
         """Score seeds missing from the cache in one batched pass."""
         fresh = [s for s in seeds if s not in self._scores]
         if not fresh:

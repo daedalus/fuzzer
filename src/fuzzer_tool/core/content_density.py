@@ -38,7 +38,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 
@@ -262,9 +262,8 @@ class ContentDensity:
     def _distances(self, matrix: np.ndarray) -> np.ndarray:
         """T2 + Q per row, with non-finite entries replaced."""
         t2, q = self._stats(matrix)
-        return cast(
-            np.ndarray, np.nan_to_num(t2 + q, nan=NONFINITE, posinf=NONFINITE, neginf=NONFINITE)
-        )
+        dist: np.ndarray = np.nan_to_num(t2 + q, nan=NONFINITE, posinf=NONFINITE, neginf=NONFINITE)
+        return dist
 
     def score(self, seed: bytes) -> Scores | None:
         """T2/Q for *seed*, or None when not fitted. Never NaN/inf."""
@@ -314,7 +313,8 @@ class ContentDensity:
             return None
         x = _features([bytes(seed)], self._n_bytes, self._max_len)[0]
         assert self._mu is not None and self._components is not None
-        return cast(np.ndarray, (x - self._mu) @ self._components)
+        z: np.ndarray = (x - self._mu) @ self._components
+        return z
 
     def reconstruct(self, z: np.ndarray) -> bytes:
         """Bytes from latent coordinates: clip [0,1], *255, round."""
@@ -323,13 +323,15 @@ class ContentDensity:
         assert self._mu is not None and self._components is not None
         x = self._mu + np.asarray(z, dtype=np.float64) @ self._components.T
         data = np.clip(x[: self._n_bytes], 0.0, 1.0)
-        return cast(bytes, np.rint(data * 255.0).astype(np.uint8).tobytes())
+        raw: bytes = np.rint(data * 255.0).astype(np.uint8).tobytes()
+        return raw
 
     def component_sigma(self) -> np.ndarray:
         """Per-component standard deviation, ``sqrt(lam + RIDGE)``."""
         if self._eigenvalues is None:
             return np.empty(0)
-        return cast(np.ndarray, np.sqrt(self._eigenvalues + self._ridge))
+        sigma: np.ndarray = np.sqrt(self._eigenvalues + self._ridge)
+        return sigma
 
     # ── Introspection ─────────────────────────────────────────────────
 

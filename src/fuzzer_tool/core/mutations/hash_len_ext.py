@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import math
 import struct
-from collections.abc import Callable
 from typing import NamedTuple
 
 _BLOCK = 64
@@ -43,7 +42,7 @@ class _Algo(NamedTuple):
     digest_len: int
     byteorder: str
     state_fmt: str
-    compress: Callable[[tuple[int, ...], bytes], tuple[int, ...]]
+    compress: object
 
 
 def _rol(x: int, n: int) -> int:

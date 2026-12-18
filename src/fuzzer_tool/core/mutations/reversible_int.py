@@ -31,12 +31,18 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Protocol, cast
+from typing import TYPE_CHECKING
 
 from fuzzer_tool.core.gf2_common import poly_mul
 from fuzzer_tool.core.hash_inverse import unxorshift_r
-from fuzzer_tool.core.mutations import int_encodings
-from fuzzer_tool.core.mutations.int_encodings import _read, _write
+from fuzzer_tool.core.mutations.int_encodings import _field, _read, _write
+
+if TYPE_CHECKING:
+    from fuzzer_tool.core.rand_pool import RandPool
+
+# A step or its inverse: (x, k, w) -> x.
+IntFn = Callable[[int, int, int], int]
+Chain = Sequence[tuple["Step", int]]
 
 _WIDTHS = (1, 2, 4, 8)
 _CACHE = 256  # distinct odd constants whose clmul inverse is kept
@@ -45,21 +51,6 @@ MIN_STEPS, MAX_STEPS = 2, 4
 # Parameter kinds: how a step's constant is drawn.
 NONE, CONST, ODD, SHIFT = range(4)
 FORWARD, INVERSE = range(2)
-
-
-class _Rng(Protocol):
-    def randrange(self, n: int) -> int: ...
-
-
-_StepFn = Callable[[int, int, int], int]
-_Chain = Sequence[tuple["Step", int]]
-
-# int_encodings is untyped: bind its helpers under their real signatures.
-_pick = cast(Callable[[Sequence["Step"], _Rng], "Step"], int_encodings._pick)
-_field = cast(
-    Callable[[bytes, Sequence[int], _Rng], "tuple[int, int, str] | None"],
-    int_encodings._field,
-)
 
 
 def _mask(w: int) -> int:
@@ -191,7 +182,7 @@ def _t_1(x: int, _a: int, w: int) -> int:
     return (x * x << 1) & _mask(w)
 
 
-def _tri_inv(y: int, a: int, w: int, term: _StepFn) -> int:
+def _tri_inv(y: int, a: int, w: int, term: IntFn) -> int:
     """Invert ``x ^ term(x)`` where bit i of the term reads only bits below i.
 
     Bit 0 passes through; each higher bit of x is the matching bit of y
@@ -208,7 +199,7 @@ def xorsq_inv(y: int, a: int, w: int) -> int:
     return _tri_inv(y, a, w, _t_a)
 
 
-def _xsq(term: _StepFn) -> tuple[_StepFn, _StepFn]:
+def _xsq(term: IntFn) -> tuple[IntFn, IntFn]:
     def fwd(x: int, a: int, w: int) -> int:
         return x ^ term(x, a, w)
 
@@ -219,19 +210,19 @@ def _xsq(term: _StepFn) -> tuple[_StepFn, _StepFn]:
 
 
 # --- parameter draws -------------------------------------------------------------------
-def _d_none(_rng: _Rng, _w: int) -> int:
+def _d_none(_rng: RandPool, _w: int) -> int:
     return 0
 
 
-def _d_const(rng: _Rng, w: int) -> int:
+def _d_const(rng: RandPool, w: int) -> int:
     return rng.randrange(1 << w)
 
 
-def _d_odd(rng: _Rng, w: int) -> int:
+def _d_odd(rng: RandPool, w: int) -> int:
     return 2 * rng.randrange(1 << (w - 1)) + 1
 
 
-def _d_shift(rng: _Rng, w: int) -> int:
+def _d_shift(rng: RandPool, w: int) -> int:
     return 1 + rng.randrange(w - 1)  # 0 would zero x ^ (x << 0) and 1 - (1 << 0)
 
 
@@ -241,11 +232,11 @@ _DRAW = {NONE: _d_none, CONST: _d_const, ODD: _d_odd, SHIFT: _d_shift}
 @dataclass(frozen=True)
 class Step:
     name: str
-    fwd: _StepFn
-    inv: _StepFn
+    fwd: IntFn
+    inv: IntFn
     kind: int
 
-    def draw(self, rng: _Rng, w: int) -> int:
+    def draw(self, rng: RandPool, w: int) -> int:
         return _DRAW[self.kind](rng, w)
 
 
@@ -273,7 +264,7 @@ def _steps() -> tuple[Step, ...]:
 STEPS = _steps()
 
 
-def run_chain(x: int, chain: _Chain, w: int, direction: int = FORWARD) -> int:
+def run_chain(x: int, chain: Chain, w: int, direction: int = FORWARD) -> int:
     """Apply ``[(step, k), ...]`` first to last, or its inverse last to first."""
     if direction == FORWARD:
         for step, k in chain:
@@ -284,16 +275,16 @@ def run_chain(x: int, chain: _Chain, w: int, direction: int = FORWARD) -> int:
     return x
 
 
-def _draw_chain(rng: _Rng, w: int) -> list[tuple[Step, int]]:
+def _draw_chain(rng: RandPool, w: int) -> list[tuple[Step, int]]:
     n = MIN_STEPS + rng.randrange(MAX_STEPS - MIN_STEPS + 1)
     chain: list[tuple[Step, int]] = []
     for _ in range(n):
-        step = _pick(STEPS, rng)
+        step = STEPS[rng.randrange(len(STEPS))]
         chain.append((step, step.draw(rng, w)))
     return chain
 
 
-def reversible_chain(data: bytes, rng: _Rng) -> bytes:
+def reversible_chain(data: bytes, rng: RandPool) -> bytes:
     """Replace a field by ``F(x)`` or ``F^-1(x)``, F a random chain of reversible steps.
 
     F is 2-4 steps from the table (negate, xor, add, odd multiply,

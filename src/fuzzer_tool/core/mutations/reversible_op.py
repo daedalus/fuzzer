@@ -24,18 +24,17 @@ Draws go only through ``rng.randrange``; returns ``data`` itself when unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import accumulate, groupby
 from operator import xor
-from typing import Protocol
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fuzzer_tool.core.rand_pool import RandPool
 
 MAX_REGION = 256
 FORWARD, INVERSE = range(2)
-
-
-class _Rng(Protocol):
-    def randrange(self, n: int) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -43,7 +42,7 @@ class ReversibleOp:
     name: str
     fwd: Callable[[bytes, int], bytes]
     inv: Callable[[bytes, int], bytes]
-    draw: Callable[[_Rng, int], int]
+    draw: Callable[[RandPool, int], int]
     min_len: int = 2
 
 
@@ -58,7 +57,7 @@ def register(op: ReversibleOp) -> ReversibleOp:
     return op
 
 
-def _d_none(_rng: _Rng, _n: int) -> int:
+def _d_none(_rng: RandPool, _n: int) -> int:
     return 0
 
 
@@ -67,8 +66,12 @@ def _delta(r: bytes, _p: int) -> bytes:
     return bytes((r[i] - (r[i - 1] if i else 0)) & 255 for i in range(len(r)))
 
 
+def _add8(a: int, b: int) -> int:
+    return (a + b) & 255
+
+
 def _undelta(r: bytes, _p: int) -> bytes:
-    sums: accumulate[int] = accumulate(r, lambda a, b: (a + b) & 255)
+    sums: Iterator[int] = accumulate(r, _add8)
     return bytes(sums)
 
 
@@ -84,7 +87,7 @@ def _reverse(r: bytes, _p: int) -> bytes:
     return r[::-1]
 
 
-def _d_rot(rng: _Rng, n: int) -> int:
+def _d_rot(rng: RandPool, n: int) -> int:
     return 1 + rng.randrange(n - 1)
 
 
@@ -97,7 +100,7 @@ def _unrot(r: bytes, p: int) -> bytes:
     return _rot(r, len(r) - p % len(r))
 
 
-def _d_affine(rng: _Rng, _n: int) -> int:
+def _d_affine(rng: RandPool, _n: int) -> int:
     return (2 * rng.randrange(128) + 1) << 8 | rng.randrange(256)  # a odd, b
 
 
@@ -156,7 +159,7 @@ def _unmtf(
     return bytes(out)
 
 
-def _d_cols(rng: _Rng, n: int) -> int:
+def _d_cols(rng: RandPool, n: int) -> int:
     """A proper divisor c of n (1 < c < n); n = 2 or prime has none -> c = 1."""
     divs = [c for c in range(2, n) if n % c == 0]
     return divs[rng.randrange(len(divs))] if divs else 1
@@ -286,7 +289,7 @@ for _op in (
     register(_op)
 
 
-def reversible_op(data: bytes, rng: _Rng) -> bytes:
+def reversible_op(data: bytes, rng: RandPool) -> bytes:
     """Replace a region by ``F(region)`` or ``F^-1(region)`` for a registered bijection F.
 
     Region: 1..256 bytes at a random offset.  F: one of the registered

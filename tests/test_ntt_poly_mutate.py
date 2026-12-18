@@ -243,3 +243,27 @@ class TestDetectedFields:
         out = REGISTRY.dispatch(OperatorEngine(f))["ntt_poly_mutate"](bytearray(data), 0, data)
 
         assert bytes(out[64:68]) == MLKEM_Q.to_bytes(2, "big") + MLKEM_ZETA.to_bytes(2, "big")
+
+
+class TestFalconField:
+    """FN-DSA: q = 12289 = 3 * 2^12 + 1, 7 a 2048th root (Falcon vrfy.c), u16."""
+
+    FALCON = 3  # _FIELDS index
+
+    def test_root_order_and_cap(self):
+        from fuzzer_tool.core.mutations.ntt_poly import _FIELDS
+
+        fld = _FIELDS[self.FALCON]
+        assert (fld.mod, fld.root, fld.width, fld.max_log2) == (12289, 7, 2, 12)
+        assert pow(7, 2048, 12289) == 1 and pow(7, 1024, 12289) == 12288
+
+    def test_detected_fndsa_picks_falcon_field(self):
+        from fuzzer_tool.core.crypto_consts import CryptoAlgo as A
+        from fuzzer_tool.core.mutations.ntt_poly import fields_for
+
+        assert fields_for({A.FNDSA}) == (self.FALCON,)
+
+    def test_inject_falcon_constants(self):
+        rng = ScriptedRng(randints=[200, 64, 0, 0, 0], choice_idxs=[self.FALCON])
+        out = ntt_poly_mutate(bytes(512), rng)
+        assert out[64:68] == (12289).to_bytes(2, "big") + (7).to_bytes(2, "big")

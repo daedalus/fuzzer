@@ -30,12 +30,9 @@ Returns ``data`` itself when the input is too short or nothing changed.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
-
 import numpy as np
 
-if TYPE_CHECKING:
-    from fuzzer_tool.core.rand_pool import RandPool
+from fuzzer_tool.core.rand_pool import RandPool
 
 MAX_REGION = 512
 _N = 8
@@ -58,20 +55,25 @@ _CT = _C.T.copy()
 def _fdct(samples: np.ndarray, two_d: bool) -> np.ndarray:
     """Forward DCT of ``(blocks, 8)`` or ``(blocks, 8, 8)`` level-shifted samples."""
     if two_d:
-        return cast(np.ndarray, np.matmul(np.matmul(_C, samples), _CT))
-    return cast(np.ndarray, samples @ _CT)
+        out: np.ndarray = np.matmul(np.matmul(_C, samples), _CT)
+        return out
+    flat: np.ndarray = samples @ _CT
+    return flat
 
 
 def _idct(coefs: np.ndarray, two_d: bool) -> np.ndarray:
     """Inverse of :func:`_fdct` (the basis is orthonormal, so its transpose)."""
     if two_d:
-        return cast(np.ndarray, np.matmul(np.matmul(_CT, coefs), _C))
-    return cast(np.ndarray, coefs @ _C)
+        out: np.ndarray = np.matmul(np.matmul(_CT, coefs), _C)
+        return out
+    flat: np.ndarray = coefs @ _C
+    return flat
 
 
 def _to_bytes(samples: np.ndarray) -> bytes:
     out = np.clip(np.rint(samples + 128.0), 0, 255).astype(np.uint8)
-    return cast(bytes, out.tobytes())
+    raw: bytes = out.tobytes()
+    return raw
 
 
 def _edit(flat: np.ndarray, mode: str, rng: RandPool) -> None:

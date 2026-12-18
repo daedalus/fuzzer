@@ -47,6 +47,7 @@ class CryptoAlgo(enum.Enum):
     MLDSA = "mldsa"  # FIPS 204 NTT zetas
     MLKEM = "mlkem"  # FIPS 203 NTT zetas
     SLHDSA = "slhdsa"  # FIPS 205 parameter-set names
+    FNDSA = "fndsa"  # FIPS 206 (Falcon) NTT tables, names
     SECP256K1 = "secp256k1"
     P256 = "p256"  # secp256r1 / prime256v1
 
@@ -71,6 +72,8 @@ class _Mark(enum.Enum):
     MLDSA_ZETAS = enum.auto()
     MLKEM_ZETAS = enum.auto()
     SLHDSA_NAME = enum.auto()
+    FNDSA_TABLE = enum.auto()
+    FNDSA_NAME = enum.auto()
     SECP256K1_CONST = enum.auto()
     P256_CONST = enum.auto()
 
@@ -152,6 +155,13 @@ SLHDSA_NAMES = (
     b"SPHINCS+-SHAKE-256s-simple",
     b"SPHINCS+-SHAKE-256f-simple",
 )
+# Falcon NTT tables mod 12289, entries 1..8: 7^rev10(u) (7: 2048th root),
+# x 2^16 mod q (vrfy.c GMb), and the inverse (iGMb). Entry 0 is 1 or 4091.
+FNDSA_NTT_PLAIN = (10810, 7143, 4043, 10984, 722, 5736, 8155, 3542)
+FNDSA_NTT_GMB = (7888, 11060, 11208, 6960, 4342, 6275, 9759, 1591)
+FNDSA_NTT_IGMB = (4401, 1081, 1229, 2530, 6014, 7947, 5329, 2579)
+# Full parameter-set names, not a family prefix (as SLHDSA_NAMES).
+FNDSA_NAMES = (b"FN-DSA-512", b"FN-DSA-1024", b"Falcon-512", b"Falcon-1024")
 
 
 def _words(values: tuple[int, ...], width: int) -> tuple[bytes, ...]:
@@ -202,6 +212,8 @@ _SIGS: dict[_Mark, tuple[bytes, ...]] = {
     _Mark.MLDSA_ZETAS: _int32s(MLDSA_ZETAS_PLAIN, MLDSA_ZETAS_MONT, MLDSA_ZETAS_CENTERED),
     _Mark.MLKEM_ZETAS: _int16s(MLKEM_ZETAS_PLAIN, MLKEM_ZETAS_MONT, MLKEM_ZETAS_CENTERED),
     _Mark.SLHDSA_NAME: SLHDSA_NAMES,
+    _Mark.FNDSA_TABLE: _int16s(FNDSA_NTT_PLAIN, FNDSA_NTT_GMB, FNDSA_NTT_IGMB),
+    _Mark.FNDSA_NAME: FNDSA_NAMES,
     # Field prime and order. LE bytes = LE 32/64-bit limb arrays (OpenSSL BN);
     # BE = byte strings. 52-bit limbs (libsecp256k1) are not covered.
     _Mark.SECP256K1_CONST: _u256(SECP256K1.p, SECP256K1.n),
@@ -223,6 +235,8 @@ _DIRECT = {
     _Mark.MLDSA_ZETAS: CryptoAlgo.MLDSA,
     _Mark.MLKEM_ZETAS: CryptoAlgo.MLKEM,
     _Mark.SLHDSA_NAME: CryptoAlgo.SLHDSA,
+    _Mark.FNDSA_TABLE: CryptoAlgo.FNDSA,
+    _Mark.FNDSA_NAME: CryptoAlgo.FNDSA,
     _Mark.SECP256K1_CONST: CryptoAlgo.SECP256K1,
     _Mark.P256_CONST: CryptoAlgo.P256,
 }
