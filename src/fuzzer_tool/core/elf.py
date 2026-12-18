@@ -564,7 +564,9 @@ def _shdrs_in_bounds(n: int, e_shoff: int, e_shnum: int, e_shentsize: int) -> bo
     binary with ``e_shoff = 2**64 - 1`` still runs. Phrased as a subtraction
     so a 64-bit e_shoff cannot overflow the comparison.
     """
-    if e_shentsize < _ELF64_SHDR_MIN:
+    # Readers take sh_link (+40) and sh_entsize (+56): a shorter last entry ends
+    # past the image (struct.error). A real ELF64 always uses 64.
+    if e_shentsize < _SHDR_FULL:
         return False
     return 0 < e_shoff <= n and e_shnum * e_shentsize <= n - e_shoff
 
@@ -1251,11 +1253,10 @@ def _exec_sections(elf: bytes):
         sh_flags = struct.unpack_from("<Q", elf, sh + 8)[0]
         if sh_type != 1 or not sh_flags & 0x4:
             continue
-        yield (
-            struct.unpack_from("<Q", elf, sh + 16)[0],
-            struct.unpack_from("<Q", elf, sh + 24)[0],
-            struct.unpack_from("<Q", elf, sh + 32)[0],
-        )
+        addr, off, size = struct.unpack_from("<QQQ", elf, sh + 16)
+        # np.frombuffer raises ValueError/OverflowError past the image.
+        if _payload_in_bounds(len(elf), off, size):
+            yield addr, off, size
 
 
 def _section_calls(elf: bytes, sec: tuple[int, int, int], want: np.ndarray) -> int:
@@ -1513,7 +1514,7 @@ def _shdr_iter(elf: bytes):
 
     if e_shnum == 0 or e_shstrndx >= e_shnum:
         return
-    if e_shentsize < _ELF64_SHDR_MIN:
+    if e_shentsize < _SHDR_FULL:  # sh_link (+40) and sh_entsize (+56) are read
         return
     # The whole table must lie inside the buffer; phrased as a subtraction
     # so a 64-bit e_shoff cannot overflow the comparison.
@@ -1646,6 +1647,8 @@ def plt_map(elf: bytes) -> dict[str, int]:
     entries win over bare .plt ones. Bounded, best-effort: {} for a static
     binary, a missing .rela.plt, or any malformed table.
     """
+    if not _elf64_le(elf):
+        return {}
     secs = _sym_sections(elf)
     if secs is None:
         return {}
@@ -1755,7 +1758,10 @@ def data_ranges(elf: bytes) -> DataRanges | None:
     if not _shdrs_in_bounds(n, e_shoff, e_shnum, e_shentsize):
         return None
 
-    shstr = struct.unpack_from("<Q", elf, e_shoff + e_shstrndx * e_shentsize + 24)[0]
+    shstr, shstr_size = struct.unpack_from("<QQ", elf, e_shoff + e_shstrndx * e_shentsize + 24)
+    # Unreadable names would pass loader sections (.dynamic, .got) as spans.
+    if not _payload_in_bounds(n, shstr, shstr_size):
+        return None
     relro_lo, relro_hi = _relro(elf)
     spans: list[tuple[int, int]] = []
     isolated = False

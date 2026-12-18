@@ -59,6 +59,7 @@ def _make_mock_fuzzer(**overrides):
     f._crash_rate_execs = array("Q", (100, 200, 300))
     f._crash_rate_counts = array("Q", (5, 12, 18))
     f.start_time = 0.0
+    f._use_shapley = False  # a truthy Mock would unpack escape_resilience()
     f.markov = MagicMock()
     f.markov.is_trained.return_value = True
     f.markov.codelength_ratio.return_value = 3.5

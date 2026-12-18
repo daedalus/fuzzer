@@ -199,4 +199,13 @@ suppress = [
     "tests/test_mldsa_sig_mutate.py:test_falsify_non_canonical_hints",
     # mypy strict: bare ``dict`` -> ``dict[str, object]``; same runtime object.
     "src/fuzzer_tool/core/fisher.py:GateResult.as_dict",
+    # Merge of master (#573) into PR #572: both typed reversible_int/op for
+    # mypy; master's RandPool annotations replace the branch's private _Rng
+    # Protocol. Files equal master's; no runtime change.
+    "src/fuzzer_tool/core/mutations/reversible_int.py:_Rng.randrange",
+    "src/fuzzer_tool/core/mutations/reversible_op.py:_Rng.randrange",
+    "src/fuzzer_tool/core/mutations/reversible_int.py:Step.draw",
+    "src/fuzzer_tool/core/mutations/reversible_int.py:reversible_chain",
+    "src/fuzzer_tool/core/mutations/reversible_int.py:run_chain",
+    "src/fuzzer_tool/core/mutations/reversible_op.py:reversible_op",
 ]

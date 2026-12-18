@@ -12,6 +12,7 @@ import pytest
 from fuzzer_tool.core.mutations.structured import _lz_tokenize
 
 _MIN_MATCH = 3
+_SHIFT_RATIO_MAX = 2.2  # geometric mean of fixed (1.31) and shifting (3.73)
 
 
 def _naive(block: bytearray, min_match: int, max_match: int, window: int = 32768) -> list[tuple]:
@@ -152,6 +153,12 @@ def test_regression_lz_short_match_stale_shift_is_fast():
     `del chain[:k]` re-copied the surviving chain on every window advance;
     with max_match 8 the outer loop advances every ~8 bytes, so each step
     shifted the whole chain (~103 ms here before the head index, ~51 after).
+
+    Bounded as a ratio to max_match 258 (advances ~32x rarer, so the shift
+    barely shows): runner speed cancels. An absolute 0.1 s failed on CI at
+    0.11-0.13 s. Measured: fixed 1.31, shifting chain 3.73.
     """
     block = bytearray(128 << 10)  # all-zero: one chain, entries expire steadily
-    assert _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 8)) < 0.1
+    short = _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 8))
+    control = _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 258))
+    assert short / control < _SHIFT_RATIO_MAX, (short, control)

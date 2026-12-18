@@ -14,6 +14,8 @@ from tests.test_push import ASAN_STDERR
 from tests.test_regression_crash_triage_cost import _Fuzzer
 from tests.test_regression_end_of_run_persistence import _make_fuzzer
 
+_CRASH_TITLE = "[fuzzer-tool] crash "
+
 
 def _manager(tmp_path, monkeypatch):
     monkeypatch.setattr(cm_service, "_gdb_crash_replay", lambda *a: "")
@@ -60,5 +62,8 @@ def test_regression_calibration_alerts_run(tmp_path):
         f.run(max_execs=3)
 
     assert f.crash_count >= 1
-    f._push.notify.assert_not_called()
+    # started/starting lifecycle pushes are expected; crash pushes are not.
+    titles = [c.args[0].title for c in f._push.notify.call_args_list]
+    assert titles, "lifecycle pushes missing: the mock no longer observes notify"
+    assert not [t for t in titles if t.startswith(_CRASH_TITLE)], titles
     assert f._corpus_manager._alerts is Switch.ON
