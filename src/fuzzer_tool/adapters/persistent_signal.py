@@ -145,8 +145,15 @@ class PersistentRunner:
         env = os.environ.copy()
         env["__AFL_SHM_ID"] = str(self.shm_id)
 
-        stdin_r, stdin_w = os.pipe()
-        self._err = tempfile.TemporaryFile()  # noqa: SIM115 - closed in _cleanup_shm
+        # EMFILE here is a failed start too: a raise would drop the segment
+        # unremoved (fuzzer.py discards the runner). File first: _cleanup closes it.
+        try:
+            self._err = tempfile.TemporaryFile()  # noqa: SIM115 - closed in _cleanup_shm
+            stdin_r, stdin_w = os.pipe()
+        except OSError as exc:
+            log.warning("Persistent target setup failed: %s", exc)
+            self._cleanup()
+            return False
         self._err_off = 0
         err_fd = self._err.fileno()
         try:

@@ -3943,6 +3943,13 @@ def _build_trim_bounded() -> Model:
     return Model(*tla_trim_bounded.emit(*tla_trim_bounded.explore()))
 
 
+def _build_libc_shm() -> Model:
+    """TLA+ from libc_shm and its callers under a scripted kernel (tools/tla_libc_shm.py)."""
+    import tla_libc_shm  # numpy: only this machine pays the import
+
+    return Model(*tla_libc_shm.emit(*tla_libc_shm.explore()))
+
+
 def _build_crc_cache() -> Model:
     """TLA+ from the real CRC engine cache under a thread scheduler (tools/tla_crc_cache.py)."""
     import tla_crc_cache  # numpy: only this machine pays the import
@@ -4019,6 +4026,7 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
     "trim_bounded": _build_trim_bounded,
     "crc_cache": _build_crc_cache,
     "git_worktree": _build_git_worktree,
+    "libc_shm": _build_libc_shm,
 }
 
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
@@ -4038,6 +4046,15 @@ PY_SOURCES: dict[str, tuple[str, ...]] = {
     "trim_bounded": ("adapters.libc_mem",),
     "crc_cache": ("core.crc_engine",),
     "git_worktree": ("adapters.git_worktree", "services.crash_bisect"),
+    "libc_shm": (
+        "adapters.libc_shm",
+        "adapters.shm",
+        "adapters.cmp_shm",
+        "adapters.cmplog_rec_shm",
+        "adapters.persistent_signal",
+        "adapters.inprocess",
+        "services.minimize",
+    ),
 }
 
 # ── TLC ────────────────────────────────────────────────────────────

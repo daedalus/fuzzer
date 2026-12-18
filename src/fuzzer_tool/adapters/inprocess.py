@@ -331,6 +331,7 @@ def _crash_guard(r: "InProcessRunner", sig: int) -> None:
         "self._arena.",
         "self._persistent.",
         "self._forkserver.",
+        "libc_shm.",  # segment lifecycle: tla_extract.py libc_shm
     ),
 )
 class InProcessRunner:
@@ -1288,6 +1289,9 @@ class InProcessRunner:
         if self._arena is not None:
             self._arena.close()
         self._stderr.close()
+        # Our attach of the owner's segment: kept, it outlives the owner's rmid.
+        libc_shm.shmdt(self._shm_ptr)
+        self._shm_ptr = None
         self._is_c = False
         self._shim_handle = None
         if self._persistent:

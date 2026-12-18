@@ -369,6 +369,8 @@ class ShmCoverage:
     def __init__(
         self, size: int = SHM_MAP_SIZE, touched_bitmap: bool = False, touched_scan: bool = False
     ):
+        self._ptr = None  # cleanup() is safe if __init__ raises
+        self.shm_id = -1
         # size = number of entries (AFL_MAP_SIZE convention)
         self.num_entries = size
         self.table_bytes = size * SIZEOF_ENTRY
@@ -1962,6 +1964,8 @@ class DistanceTableShm:
             node_of: optional {key: ICFG node index} for the node-visit
                 bitmap channel; unmapped keys get NODE_IDX_NONE.
         """
+        self._ptr = None  # cleanup() is safe if __init__ raises
+        self.shm_id = -1
         scaled = {key: max(0, round(dist * 100)) for key, dist in entries.items() if key != 0}
         self.num_entries = len(scaled)
         entry_bytes = 16  # {u64 key, u32 dist, u32 node_idx}
@@ -2061,6 +2065,8 @@ class DistHitsShm:
     """
 
     def __init__(self, table: DistanceTableShm):
+        self._ptr = None  # cleanup() is safe if __init__ raises
+        self.shm_id = -1
         self.slots = table.capacity
         self._keys = table.slot_keys()
         self._idx = np.fromiter(self._keys, dtype=np.int64, count=len(self._keys))
@@ -2121,6 +2127,8 @@ class NodeBitmapShm:
     """
 
     def __init__(self, num_nodes: int):
+        self._ptr = None  # cleanup() is safe if __init__ raises
+        self.shm_id = -1
         self.num_nodes = num_nodes
         self.size_bytes = max(1, (num_nodes + 7) // 8)
         self.shm_bytes = 4 + self.size_bytes
@@ -2180,6 +2188,8 @@ class BlockBitmapShm:
     """
 
     def __init__(self, num_bits: int):
+        self._ptr = None  # cleanup() is safe if __init__ raises
+        self.shm_id = -1
         self.size_bytes = max(1, (num_bits + 7) // 8)
         self.shm_bytes = _BLOCK_HEAD_BYTES + self.size_bytes
 
