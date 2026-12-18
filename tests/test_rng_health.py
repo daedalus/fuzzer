@@ -221,6 +221,62 @@ def test_regression_entropy_test_calibrated():
     assert ks_uniform([shannon_entropy_test(d) for d in streams]) > 0.001
 
 
+# ── b9-derived structural tests (ported from the GetRandom suite) ──────
+
+
+def test_b9_pvalues_reported():
+    r = quick_health_check(RandPool(seed=3))
+    assert {"serial_corr", "lag_xor", "autocorr", "min_entropy"} <= r.pvalues.keys()
+
+
+def test_b9_pvalues_clean_on_healthy_pool():
+    """Falsification: the new measures must not reject a healthy stream."""
+    r = quick_health_check(RandPool(seed=3))
+    for name in ("serial_corr", "lag_xor", "autocorr"):
+        assert r.pvalues[name] >= _ALPHA, f"{name}={r.pvalues[name]}"
+
+
+def test_serial_corr_flags_walk_stream():
+    """Adversarial: the deterministic walk has byte serial correlation ~0.98."""
+    assert quick_health_check(_CompressibleRng()).pvalues["serial_corr"] < _ALPHA
+
+
+def test_lag_xor_flags_alternating_stream():
+    """Adversarial: XOR of a 0/255 alternation is always 255 -> all-ones bits."""
+    assert quick_health_check(_StickyRng()).pvalues["lag_xor"] < _ALPHA
+
+
+def test_autocorr_flags_walk_stream():
+    """Adversarial: the walk is autocorrelated at short lags by construction."""
+    assert quick_health_check(_CompressibleRng()).pvalues["autocorr"] < _ALPHA
+
+
+def test_min_entropy_reported():
+    """Falsification (high) and adversarial (low): a value, not a p-value."""
+    assert quick_health_check(RandPool(seed=1)).pvalues["min_entropy"] > 6.0
+    assert quick_health_check(_LowEntropyRng()).pvalues["min_entropy"] < 1.0
+    assert "min_entropy" in _REDUNDANT  # same histogram as byte_chisq
+
+
+def test_block_duplicates_flag_repeated_stream():
+    """Adversarial: a constant stream is 256 copies of one 16-byte block."""
+    r = quick_health_check(_ConstRng())
+    assert any("duplicate" in w for w in r.warnings)
+
+
+def test_block_delta_flags_counter_stream():
+    """Adversarial: the walk advances by a fixed delta per block."""
+    r = quick_health_check(_CompressibleRng())
+    assert any("delta" in w for w in r.warnings)
+
+
+def test_block_checks_clean_on_healthy_pool():
+    """Falsification: a repeated 128-bit block or delta has p ~ 2**-128."""
+    for seed in range(20):
+        r = quick_health_check(RandPool(seed=seed))
+        assert not any("block" in w for w in r.warnings), (seed, r.warnings)
+
+
 # ── structure_check: exact checks the byte battery cannot see ──────────
 
 _STRUCT_SEED = 42
