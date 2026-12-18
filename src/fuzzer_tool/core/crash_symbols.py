@@ -103,14 +103,15 @@ class CrashSymbol:
 
 def sidecar_pcs(shim_symbol: dict) -> tuple[int, ...] | None:
     """:func:`crash_pcs` of a record saved by ``CrashSymbol.to_dict``."""
+    rows = shim_symbol.get("frames")
     frames = [
         SymFrame(pc=_int(str(fr.get("pc", "0")), 16), module=str(fr.get("module", "")))
-        for fr in shim_symbol.get("frames", ())
+        for fr in (rows if isinstance(rows, list) else ())
         if isinstance(fr, dict)
     ]
-    if not frames:
-        return None
-    return crash_pcs(CrashSymbol(signal=0, pc=frames[0].pc, frames=frames))
+    # No frames: the record's own pc, as crash_pcs keys it live.
+    pc = _int(str(shim_symbol.get("pc", "0")), 16)
+    return crash_pcs(CrashSymbol(signal=0, pc=pc, frames=frames))
 
 
 def _int(text: str, base: int = 10) -> int:
@@ -120,8 +121,21 @@ def _int(text: str, base: int = 10) -> int:
         return 0
 
 
+def _hex(text: str) -> int:
+    """Unsigned hex: int() takes "-0x1", which to_dict saves as unreadable "0x-1"."""
+    value = int(text, 16)
+    if value < 0:
+        raise ValueError(text)
+    return value
+
+
 def _parse_frame(pc: int, text: str) -> SymFrame | None:
     parts = text.split("|")
+    if len(parts) > 5:
+        # '|' in a name ("operator|"): line, module, offset are the last three.
+        head, *tail = text.rsplit("|", 3)
+        fn, _, path = head.rpartition("|")
+        parts = [fn, path, *tail]
     parts += [""] * (5 - len(parts))
     fn, path, line, module, off = (p.strip() for p in parts[:5])
     if fn in _UNKNOWN and path in _UNKNOWN and not module:
@@ -144,8 +158,8 @@ def parse_line(line: str) -> CrashSymbol | None:
     try:
         sym = CrashSymbol(
             signal=int(fields[1]),
-            pc=int(fields[2], 16),
-            fault_addr=int(fields[3], 16),
+            pc=_hex(fields[2]),
+            fault_addr=_hex(fields[3]),
         )
     except ValueError:
         return None
@@ -155,7 +169,7 @@ def parse_line(line: str) -> CrashSymbol | None:
         if not sep:
             return None
         try:
-            pc = int(pc_text, 16)
+            pc = _hex(pc_text)
         except ValueError:
             return None
         if not text or text == "-":
@@ -185,10 +199,14 @@ class CrashSymbolSink:
             fd, path = tempfile.mkstemp(prefix="fuzzer_crashsym_", suffix=".log")
             os.close(fd)
         self.path = path
+        self._exported = False
+        self._prior: str | None = None  # $ENV_VAR before enable()
 
     def enable(self) -> None:
         """Export the path; the shim reads it at crash time, so any target
         started (or already running in-process) from here on will report."""
+        if not self._exported:
+            self._prior, self._exported = os.environ.get(ENV_VAR), True
         os.environ[ENV_VAR] = self.path
 
     def drain(self) -> CrashSymbol | None:
@@ -211,13 +229,25 @@ class CrashSymbolSink:
                     fh.truncate(0)
         except OSError:
             return None
-        for line in reversed(raw.splitlines()):
-            sym = parse_line(line)
+
+        # '\n' only (splitlines() also breaks on '\r', '\x0c', U+0085 in a
+        # path); the last piece is empty or a torn write, never a record.
+        for line in reversed(raw.split("\n")[:-1]):
+            # A torn write glued in front: "SYM 11 0x4SYM 11 0x401136 ..."
+            at = line.rfind("SYM ")
+            sym = parse_line(line[at:]) if at >= 0 else None
             if sym is not None:
                 return sym
         return None
 
     def close(self) -> None:
+        """Hand $ENV_VAR back (a later crash must not recreate the file), then unlink."""
+        if self._exported and os.environ.get(ENV_VAR) == self.path:
+            if self._prior is None:
+                os.environ.pop(ENV_VAR, None)
+            else:
+                os.environ[ENV_VAR] = self._prior
+        self._exported = False
         if self._owned:
             with contextlib.suppress(OSError):
                 os.unlink(self.path)

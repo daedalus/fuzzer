@@ -3996,8 +3996,18 @@ def _build_git_worktree() -> Model:
     return Model(*tla_git_worktree.emit(*tla_git_worktree.explore()))
 
 
+def _build_crash_symbols() -> Model:
+    """TLA+ from real shim-record parses and sink op sequences (tools/tla_crash_symbols.py)."""
+    import tla_crash_symbols
+    import tla_parsers
+
+    states = tla_crash_symbols.explore()
+    return Model(*tla_parsers.emit(states, "CrashSymbols", tla_crash_symbols.INVARIANTS))
+
+
 PY_MACHINES: dict[str, Callable[[], Model]] = {
     "elf": _build_elf,
+    "crash_symbols": _build_crash_symbols,
     "exif": _build_exif,
     "tiff": _build_tiff,
     "magicyuv": _build_magicyuv,
@@ -4014,6 +4024,7 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
 PY_SOURCES: dict[str, tuple[str, ...]] = {
     "elf": ("core.elf",),
+    "crash_symbols": ("core.crash_symbols",),
     "magicyuv": ("core.mutations.magicyuv",),
     "tiff": ("core.mutations.tiff",),
     "exif": ("core.mutations.exif",),
