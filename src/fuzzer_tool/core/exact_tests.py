@@ -1,5 +1,7 @@
 """Exact paired tests, no scipy (Hard Rule 51): McNemar, Fisher, Wilcoxon signed-rank, plus an e-value diagnostic.
 
+Also the stratified Cochran-Mantel-Haenszel test (asymptotic, chi-square 1 df).
+
 Single home for the statistics ``tools/lib/bench_paired.py`` promotes on.
 Exact rather than asymptotic because paired benchmark matrices are small:
 the discordant count is routinely under 25, where chi-square is anticonservative.
@@ -18,6 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from enum import Enum
+from typing import NamedTuple
 
 import numpy as np
 
@@ -145,6 +148,55 @@ def fisher_exact(a: int, b: int, c: int, d: int) -> float:
     probs = [math.comb(row, x) * math.comb(c + d, col - x) / denom for x in range(lo, hi + 1)]
     cut = probs[a - lo] * (1 + _FISHER_SLACK)
     return min(1.0, sum(p for p in probs if p <= cut))
+
+
+class Cmh(NamedTuple):
+    """CMH statistic, its chi-square(1) p-value, and the sign of the excess."""
+
+    stat: float
+    p: float
+    sign: int
+
+
+def chi2_1_sf(x: float) -> float:
+    """P(X >= x) for chi-square with 1 df: P(|Z| >= sqrt(x)) = erfc(sqrt(x / 2))."""
+    return math.erfc(math.sqrt(x / 2.0)) if x > 0 else 1.0
+
+
+def cmh_test(tables: Sequence[tuple[int, int, int, int]]) -> Cmh:
+    """Cochran-Mantel-Haenszel test over 2x2 strata ``(a, b, c, d)`` = [[a, b], [c, d]].
+
+    Sums each stratum's excess of *a* over its hypergeometric mean, so a
+    stratum with odds ratio 1 adds nothing: a pooled association that is only
+    a mixture of strata (Simpson) gives stat 0. Ported from hiv_research.
+
+        [(1, 9, 9, 81), (81, 9, 9, 1)]  ->  (0.0, 1.0, 0)   # pooled Fisher p < 1e-10
+
+    Strata with n < 2 or a constant margin carry no variance and are skipped.
+    sign > 0: *a* exceeds its expectation (row 1 carries column 1 more).
+
+    Raises:
+        ValueError: on a negative cell.
+    """
+    delta = 0.0
+    var = 0.0
+    for a, b, c, d in tables:
+        if min(a, b, c, d) < 0:
+            raise ValueError(f"negative cell in [[{a}, {b}], [{c}, {d}]]")
+        n = a + b + c + d
+        if n < 2:
+            continue
+
+        # Hypergeometric mean and variance of a given the margins.
+        r1, c1 = a + b, a + c
+        delta += a - r1 * c1 / n
+        var += r1 * c1 * (n - r1) * (n - c1) / (n * n * (n - 1))
+
+    if var <= 0:
+        return Cmh(0.0, 1.0, 0)
+    stat = delta * delta / var
+    sign = (delta > 0) - (delta < 0)
+    return Cmh(stat, chi2_1_sf(stat), sign)
 
 
 def wilcoxon_signed_rank(deltas: Sequence[float]) -> tuple[float, float]:

@@ -56,6 +56,8 @@ ALPHA = 0.05
 # The permutation null must sit around a coin flip, or the AUC is miscomputed.
 NULL_MEDIAN_TOL = 0.1
 _NULL_Q = (0.05, 0.95)
+# Label-mask cells per null-AUC matmul block (8 MiB of pointers): bounds memory.
+_NULL_CHUNK_CELLS = 1 << 20
 
 
 @dataclass
@@ -172,10 +174,7 @@ def attribution(
     shuffled = list(labels)
     for name, column in features.items():
         observed = rank_auc(np.asarray(column), np.asarray(labels))
-        null: list[float] = []
-        for _ in range(perms):
-            rng.shuffle(shuffled)
-            null.append(rank_auc(np.asarray(column), np.asarray(shuffled)))
+        null = _null_aucs(np.asarray(column, dtype=np.float64), shuffled, perms, rng)
         rows.append(
             Row(
                 name=name,
@@ -186,6 +185,45 @@ def attribution(
         )
     _apply_bh(rows)
     return rows
+
+
+def _null_aucs(column: np.ndarray, shuffled: list[int], perms: int, rng: RandPool) -> list[float]:
+    """AUC of *column* under *perms* label shuffles; *shuffled* is shuffled in place.
+
+    Ranks depend on the scores only, so they are computed once and each
+    shuffle costs a rank sum over its positives (one matmul for all of them)
+    instead of a re-sort. Half-integer rank sums are exact in float64, so the
+    values equal per-shuffle ``rank_auc`` bit for bit. Ported from
+    hiv_research ``permutation_auc_p``.
+    """
+    n1 = sum(1 for v in shuffled if v)
+    n0 = len(shuffled) - n1
+    ranks = average_ranks(column) if n1 and n0 else None
+
+    # Shuffles go through a (chunk, n) mask block, one matmul per block:
+    # matmul speed with memory capped at _NULL_CHUNK_CELLS, not perms * n.
+    chunk = max(1, _NULL_CHUNK_CELLS // max(1, len(shuffled)))
+    sums: list[float] = []
+    block: list[list[int]] = []
+    for _ in range(perms):
+        rng.shuffle(shuffled)
+        block.append(list(shuffled))
+        if len(block) == chunk:
+            sums.extend(_rank_sums(block, ranks))
+            block = []
+    sums.extend(_rank_sums(block, ranks))
+    if ranks is None:
+        return [float("nan")] * perms
+
+    # U = positives' 0-based rank sum less its minimum n1 (n1 - 1) / 2.
+    return ((np.asarray(sums) - n1 * (n1 - 1) / 2.0) / (n1 * n0)).tolist()
+
+
+def _rank_sums(block: list[list[int]], ranks: np.ndarray | None) -> list[float]:
+    """Positives' rank sum per shuffled label row; nothing when there is no rank."""
+    if not block or ranks is None:
+        return []
+    return (np.asarray(block, dtype=bool) @ ranks).tolist()
 
 
 def _perm_p(observed: float, null: list[float]) -> float:

@@ -2035,6 +2035,11 @@ def _operator_diversity(f) -> str:
 
 
 _FAMILY_LINES_MAX = 10  # report rows before "... N more"
+# Shuffled-family null for escape resilience: draws, floor below which the
+# smallest p (1/(1+perms) = 0.05 at 19) cannot reach alpha, and edge-op work cap.
+_RESILIENCE_NULL_PERMS = 99
+_RESILIENCE_NULL_MIN_PERMS = 19
+_RESILIENCE_NULL_WORK = 5_000_000
 _FAMILY_MEMBERS_MAX = 8  # names per row; tiny targets make families of hundreds
 
 
@@ -2122,7 +2127,28 @@ def _operator_resilience(f) -> str:
     fragile = covered - resilient
     if fragile:
         lines.append(f"  {fragile} fragile: held by a single family")
+    lines.append(_resilience_null_line(f._shapley, resilient))
     return "\n".join(lines)
+
+
+def _resilience_null_line(sa, observed: int) -> str:
+    """Observed count against shuffled family labels (hiv_research Track 3b check).
+
+    Families group duplicates, so the observed count should sit *below* the
+    null; inside it, the grouping carries no information. Shuffles are capped
+    by _RESILIENCE_NULL_WORK edge-op incidences so the report stays bounded.
+    """
+    null = sorted(sa.resilience_null(_RESILIENCE_NULL_PERMS, max_work=_RESILIENCE_NULL_WORK))
+    perms = len(null)
+    if perms < _RESILIENCE_NULL_MIN_PERMS:
+        return "  shuffled-family null: skipped (edge-op pairs over the work budget)"
+
+    below = sum(1 for v in null if v <= observed)
+    p = (1 + below) / (1 + perms)
+    return (
+        f"  shuffled-family null: median {null[perms // 2]} (range {null[0]}-{null[-1]}, "
+        f"{perms} perms); P(null <= observed) = {p:.3g}"
+    )
 
 
 def _family_row(fam: list[str]) -> str:

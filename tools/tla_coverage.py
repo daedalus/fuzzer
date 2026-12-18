@@ -38,6 +38,35 @@ def _sources() -> list[str]:
     )
 
 
+def _header(text: str) -> str:
+    """Leading comment block of a spec, up to its first declaration.
+
+    A file named deeper in the spec (an example, a contrast) is not modeled
+    by it. Ported from hiv_research ``7725ac2``.
+    """
+    kept: list[str] = []
+    in_block = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if in_block:
+            kept.append(line)
+            in_block = "*)" not in stripped
+            continue
+
+        # Blank lines, comments, the MODULE line and ---- rules are header.
+        header = (
+            not stripped
+            or stripped.startswith(("\\*", "(*"))
+            or "MODULE" in stripped
+            or set(stripped) <= {"-"}
+        )
+        if not header:
+            break
+        kept.append(line)
+        in_block = "(*" in stripped and "*)" not in stripped
+    return "\n".join(kept)
+
+
 def modeled(
     machines: dict[str, str], py_sources: dict[str, tuple[str, ...]]
 ) -> dict[str, set[str]]:
@@ -63,7 +92,7 @@ def modeled(
     for spec_file in sorted((ROOT / "formal" / "tla").glob("*.tla")):
         if spec_file.stem == "Syscalls":
             continue
-        comments = " ".join(_TLA_COMMENT.findall(spec_file.read_text()))
+        comments = " ".join(_TLA_COMMENT.findall(_header(spec_file.read_text())))
         for named in _NAMED_FILE.findall(comments):
             for path in known:
                 if path == named or path.endswith(f"/{named}"):
