@@ -60,7 +60,7 @@ def _run_new(chunks, cap, monkeypatch):
     c = CmplogCollector()
     c._fifo = _Fifo(chunks)
     seen = []
-    c._parse_lines = lambda lines, table=(): seen.append(lines) or []
+    c._parse_lines = lambda lines, table=(), probe=False: seen.append(lines) or []
     out = []
     for _ in chunks:
         before = len(seen)
@@ -114,7 +114,7 @@ def test_dropped_tail_not_copied(monkeypatch):
     big = b"".join(b"line %d\n" % i for i in range(20_000))
     c = CmplogCollector()
     c._fifo = _Fifo([b"head-", big])
-    c._parse_lines = lambda lines, table=(): []
+    c._parse_lines = lambda lines, table=(), probe=False: []
     c._collect_tokens_fifo([])  # carries b"head-"
 
     tracemalloc.start()

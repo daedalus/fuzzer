@@ -447,7 +447,12 @@ def _probe_ticks(tmp: Path) -> dict[str, int]:
     )
     ticks = [int(ln.split()[1]) for ln in out.stdout.splitlines()]
     return dict(
-        zip(_ALLOCATOR_NRS + (_FUTEX_WAIT_NR, _FUTEX_WAKE_NR) + _BLOCKING_NRS, ticks, strict=True)
+        # _PROBE's print order: allocator, FUTEX_WAIT, blocking, FUTEX_WAKE last.
+        zip(
+            _ALLOCATOR_NRS + (_FUTEX_WAIT_NR,) + _BLOCKING_NRS + (_FUTEX_WAKE_NR,),
+            ticks,
+            strict=True,
+        )
     )
 
 

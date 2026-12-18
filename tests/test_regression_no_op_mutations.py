@@ -801,6 +801,8 @@ class TestStateGatedOperatorsAreNotNoOps:
         f.hlx_digest_at = None
         # sha1_collide: offered only when a prefix width is set.
         f.sha1_collide_bits = 4
+        # reverse_hash: offered only with a target word (--rhx-target-word).
+        f.rhx_target_word = 0xFEEDFACE
         # bit_cross / arith_mid / geo_mid / power_mid / lineage_step: gated on parent_key, which seed_meta records only
         # under --lineage.
         f._use_lineage = True

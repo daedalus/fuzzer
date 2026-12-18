@@ -352,19 +352,18 @@ static int blocked_in_syscall(void *uc, uintptr_t pc, uintptr_t lo) {
     const uint8_t *p = (const uint8_t *)pc;   /* syscall = 0f 05 */
     long ret = (long)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RAX];
     if (p[0] == 0x0f && p[1] == 0x05) return parks(uc, ret);
-    /* Just past a syscall returning -EINTR: the number is gone (RAX holds
-     * the return value), so a parking wait cannot be told from a fast
-     * runtime call (FUTEX_WAKE interrupted) that still holds a lock. Jumping
-     * there recreated the wedge the allowlist exists to prevent (PR #568
-     * review); defer instead, capped by LIBC_DEFER_TICKS. */
-    return 0;
+    /* Just past a syscall returning -EINTR: the number is gone, but only an
+     * interruptible wait returns -EINTR. Fast calls (mmap, madvise,
+     * FUTEX_WAKE) never do, so this is a parked wait: jump. Deferring here
+     * let an interrupted usleep() return before the deadline cut it. */
+    return pc - 2 >= lo && p[-2] == 0x0f && p[-1] == 0x05 && ret == -EINTR;
 #elif defined(__aarch64__)
     const uint32_t *p = (const uint32_t *)pc; /* svc #0 = d4000001 */
     long ret = (long)((ucontext_t *)uc)->uc_mcontext.regs[0];
     if (p[0] == 0xd4000001u) return parks(uc, (long)((ucontext_t *)uc)->uc_mcontext.regs[8]);
     /* x8 keeps the syscall number after return: the allowlist applies. */
     return pc - 4 >= lo && p[-1] == 0xd4000001u && ret == -EINTR
-           && parks((long)((ucontext_t *)uc)->uc_mcontext.regs[8]);
+           && parks(uc, (long)((ucontext_t *)uc)->uc_mcontext.regs[8]);
 #else
     (void)uc;
     (void)pc;

@@ -307,7 +307,9 @@ class RandPool:
         """
         clone = self.__class__.__new__(self.__class__)
         memo[id(self)] = clone
-        for slot in self.__slots__:
+        # RandPool's slots, not self.__slots__: a subclass declaring
+        # `__slots__ = ()` would shadow them and copy nothing.
+        for slot in RandPool.__slots__:
             value = getattr(self, slot)
             if slot == "_shared_lock":
                 value = threading.Lock() if value is not None else None

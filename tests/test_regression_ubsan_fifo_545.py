@@ -124,7 +124,7 @@ def _drive(tmp_path, chunks):
     c = cmplog.CmplogCollector(workdir=str(tmp_path))
     c._fifo = _Fifo(chunks)
     seen = []
-    c._parse_lines = lambda lines, table=(): seen.append(lines) or []
+    c._parse_lines = lambda lines, table=(), probe=False: seen.append(lines) or []
     for _ in chunks:
         c._collect_tokens_fifo([])
     return seen, c
