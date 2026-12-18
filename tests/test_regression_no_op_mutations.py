@@ -35,6 +35,7 @@ to reach it fails there rather than silently reopening the blind spot.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import random
@@ -396,6 +397,10 @@ def _png_idat() -> bytes:
     )
 
 
+# Short enough for one SHA-256 block once padded (<= 55 bytes).
+_SHA_MSG = b"user=guest&role=viewer"
+
+
 def _battery() -> list[bytes]:
     """Fixed input battery: random inputs of several lengths (deterministic via
     a local seed) plus magic-prefixed samples so format-aware operators become
@@ -586,6 +591,8 @@ def _battery() -> list[bytes]:
         + b"\xb8\x01",
         # MagicYUV (BMH5 at offset 8): reached before only by the 2% trickle.
         bytes(8) + b"BMH5" + bytes(40),
+        # reverse_hash / hash_len_ext: <= 55-byte message + its SHA-256 digest.
+        _SHA_MSG + hashlib.sha256(_SHA_MSG).digest(),
     ]
     return inputs
 
@@ -801,6 +808,10 @@ class TestStateGatedOperatorsAreNotNoOps:
         f.hlx_algo = "sha256"
         f.hlx_key_len = 16
         f.hlx_digest_at = None
+        # reverse_hash: offered only when a target word is set (--rhx-target-word).
+        f.rhx_round = 0
+        f.rhx_target_word = 0xDEADBEEF
+        f.rhx_digest_at = None
         # sha1_collide: offered only when a prefix width is set.
         f.sha1_collide_bits = 4
         # bit_cross / arith_mid / geo_mid / power_mid / lineage_step: gated on parent_key, which seed_meta records only
