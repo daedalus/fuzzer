@@ -184,7 +184,7 @@ Revisit only if a corpus-policy question actually needs an A/B.
 | DMS tolerance | `ByteSensitivityTracker` (`core/analyzers/analyzer_sensitivity.py`), `--value-profile` |
 | Fisher exact | `core/exact_tests.py::fisher_exact` |
 | Benjamini-Hochberg / Holm | `core/multiple_testing.py` |
-| Honest negatives | `AB_LEDGER.md`, `HYPOTHESES.csv` equivalent |
+| Honest negatives | `AB_LEDGER.md` (runs); claims ledger `docs/HYPOTHESES.csv` added 2026-12-18 (none existed before) |
 | Control-against-itself | AGENTS.md Hard Rule 46 |
 | TLA+ spec of coverage logic | `formal/tla/` + `tools/tla_extract.py` |
 

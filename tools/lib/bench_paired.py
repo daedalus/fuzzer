@@ -56,6 +56,8 @@ from child_rusage import LOWER_IS_BETTER, run_timed  # noqa: E402
 from eval_set import DEFAULT_ITERS, SEED_DIRS, SEEDS, TARGET_SETS, cells  # noqa: E402
 
 from fuzzer_tool.core.exact_tests import (  # noqa: E402
+    Cmh,
+    cmh_test,
     fisher_exact,
     mcnemar_exact,
     mixture_e_value,
@@ -1190,6 +1192,20 @@ def _target_results(base: list, loaded: dict, metric: str) -> list[tuple[str, st
     return out
 
 
+def _target_cmh(results: list[tuple[str, str, dict]]) -> dict[str, Cmh]:
+    """Per arm, CMH over its per-target Fisher tables [[W, T+L], [L, T+W]].
+
+    The pooled Fisher row mixes targets; stratifying by target asks whether
+    the arm wins *within* targets, so one target's large effect cannot pass
+    as a cross-target result (AB_LEDGER cluster rule).
+    """
+    tables: dict[str, list[tuple[int, int, int, int]]] = {}
+    for arm, _tgt, r in results:
+        wins, losses, ties = r["wins"], r["losses"], r["ties"]
+        tables.setdefault(arm, []).append((wins, ties + losses, losses, ties + wins))
+    return {arm: cmh_test(ts) for arm, ts in tables.items()}
+
+
 def _print_by_target(baseline: str, results: list[tuple[str, str, dict]]) -> None:
     """Per-target breakdown, Holm-adjusted over all arm x target rows."""
     _add_holm([r for _, _, r in results])
@@ -1209,6 +1225,12 @@ def _print_by_target(baseline: str, results: list[tuple[str, str, dict]]) -> Non
             f"{r['losses']:>4} {r['ties']:>4} {r['mcnemar_p']:>9.3g} "
             f"{r['holm_p']:>9.3g} {r['wilcoxon_p']:>8.3g} {r['e_value']:>8.3g} {r['median_delta']:>+7.1f} "
             f"{r['median_spread']:>6.1f}"
+        )
+
+    # Stratified contrast to the pooled Fisher row; McNemar stays the test to read.
+    for arm, c in _target_cmh(results).items():
+        print(
+            f"\nCMH over targets: {arm} vs {baseline}: chi2 {c.stat:.3g} p {c.p:.3g} sign {c.sign:+d}"
         )
 
 

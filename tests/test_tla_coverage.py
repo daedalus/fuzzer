@@ -48,3 +48,39 @@ def test_cli_filter(capsys):
 def test_machine_still_required():
     with pytest.raises(SystemExit):
         tla_extract.main([])
+
+
+def _fake_tree(tmp_path, spec: str):
+    (tmp_path / "src" / "fuzzer_tool" / "core").mkdir(parents=True)
+    for name in ("alpha.py", "beta.py"):
+        (tmp_path / "src" / "fuzzer_tool" / "core" / name).write_text("")
+    (tmp_path / "formal" / "tla").mkdir(parents=True)
+    (tmp_path / "formal" / "tla" / "M.tla").write_text(spec)
+
+
+def test_regression_body_comment_does_not_count_as_coverage(tmp_path, monkeypatch):
+    # Ported from hiv_research 7725ac2: a file named in a spec's body (an
+    # example, a comparison) is not modeled by it; only the header counts.
+    spec = (
+        "\\* Models core/alpha.py\n"
+        "---- MODULE M ----\n"
+        "VARIABLE x\n"
+        "\\* unlike core/beta.py, which retries\n"
+        "Init == x = 0\n"
+        "====\n"
+    )
+    _fake_tree(tmp_path, spec)
+    monkeypatch.setattr(tla_coverage, "ROOT", tmp_path)
+
+    hits = tla_coverage.modeled({}, {})
+
+    # Positive header control first: the header mention must still count.
+    assert "src/fuzzer_tool/core/alpha.py" in hits
+    assert "src/fuzzer_tool/core/beta.py" not in hits
+
+
+def test_header_block_comment_counts(tmp_path, monkeypatch):
+    spec = "(* Models\n   core/beta.py *)\n---- MODULE M ----\nVARIABLE x\n====\n"
+    _fake_tree(tmp_path, spec)
+    monkeypatch.setattr(tla_coverage, "ROOT", tmp_path)
+    assert "src/fuzzer_tool/core/beta.py" in tla_coverage.modeled({}, {})

@@ -13,6 +13,7 @@ from fuzzer_tool.core.marginal_coverage import (
     marginal_rows,
     marginal_table,
 )
+from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
 try:
     import numpy as np
@@ -803,20 +804,67 @@ class ShapleyAttribution:
         Returns:
             ``(edges held by >= 2 classes, edges held by >= 1)``.
         """
-        edge_ops = self._operator_edges
-        if not edge_ops:
+        if not self._operator_edges:
             return 0, 0
+        return self._resilient(self._op_classes(threshold))
 
-        # Families are ints, ungrouped ops keep their name as class: the two
-        # kinds never compare equal, so a set holds one class per family.
-        class_of: dict[str, int | str] = {}
+    def resilience_null(
+        self,
+        perms: int,
+        rng: RandPool | None = None,
+        threshold: float = FAMILY_THRESHOLD,
+        max_work: int | None = None,
+    ) -> list[int]:
+        """Resilient-edge counts with the family labels shuffled across operators.
+
+        Family sizes are kept, membership is random. Real families should hold
+        *fewer* edges resilient than the null (they group duplicates); an
+        observed count inside the null means the grouping adds nothing - the
+        hiv_research Track 3b failure, where class labels did no better than
+        shuffled ones on triples.
+
+            DUPES (families {a,b,c}, {d,e}): observed 0, null draws > 0
+
+        Args:
+            perms: Number of shuffles; 0 gives [].
+            rng: Seeded pool; the process default when None.
+            threshold: Minimum Jaccard similarity for a near-duplicate pair.
+            max_work: Cap on shuffles x edge-op pairs; fewer draws come back
+                when it binds (each draw costs one pass over the pairs).
+        """
+        if max_work is not None:
+            pairs = sum(len(e) for e in self._operator_edges.values())
+            perms = min(perms, max_work // max(1, pairs))
+        if not self._operator_edges or perms <= 0:
+            return []
+        rng = rng or get_default_rand_pool()
+
+        # Shuffle the class column against the fixed, sorted operator column.
+        ops = sorted(self._operator_edges)
+        base = self._op_classes(threshold)
+        classes = [base[op] for op in ops]
+        out = []
+        for _ in range(perms):
+            rng.shuffle(classes)
+            out.append(self._resilient(dict(zip(ops, classes, strict=True)))[0])
+        return out
+
+    def _op_classes(self, threshold: float) -> dict[str, int | str]:
+        """Class per operator: its family index, or its own name when ungrouped.
+
+        Ints and names never compare equal, so a set holds one entry per class.
+        """
+        class_of: dict[str, int | str] = {op: op for op in self._operator_edges}
         for fid, fam in enumerate(self.operator_families(threshold)):
             for op in fam:
                 class_of[op] = fid
+        return class_of
 
+    def _resilient(self, class_of: dict[str, int | str]) -> tuple[int, int]:
+        """``(edges held by >= 2 classes, edges held by >= 1)`` under *class_of*."""
         holders: dict[int, set[int | str]] = {}
-        for op, edges in edge_ops.items():
-            cls = class_of.get(op, op)
+        for op, edges in self._operator_edges.items():
+            cls = class_of[op]
             for edge in edges:
                 holders.setdefault(edge, set()).add(cls)
 
