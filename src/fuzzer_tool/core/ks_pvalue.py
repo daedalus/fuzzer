@@ -67,10 +67,17 @@ def ks_exact_cdf(n: int, d: float) -> float:
                     hmat[i][j] /= g
     q = np.linalg.matrix_power(hmat, n)
     s = q[k - 1][k - 1]
+    # The 1e140 boosts keep the running product above double underflow;
+    # count them and divide the boost back out at return, otherwise the
+    # CDF comes back inflated by 10^140 per firing.
+    rescale = 0
     for i in range(1, n + 1):
         s = s * i / n
         if s < 1e-140:
             s *= 1e140
+            rescale += 1
+    for _ in range(rescale):
+        s /= 1e140
     return float(s)
 
 
