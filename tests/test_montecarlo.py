@@ -1070,9 +1070,9 @@ class TestReplicatorScheduler:
         # Run many updates with only "a" succeeding
         for _ in range(50):
             rs.record("a", success=True)
-        # Both should have at least mutation_rate
+        # Both should have at least the floor mutation_rate/n = 0.05
         for p in rs.population:
-            assert p >= 0.1 - 0.001  # floating point tolerance
+            assert p >= 0.05 - 0.001  # floating point tolerance
 
     def test_history_tracking(self):
         from fuzzer_tool.core.schedulers import ReplicatorScheduler

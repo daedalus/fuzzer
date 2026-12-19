@@ -28,7 +28,10 @@ class ReplicatorScheduler:
     Args:
         window_size: Executions per fitness evaluation.
         learning_rate: Replicator step size (eta). Smaller = smoother.
-        mutation_rate: Minimum probability floor (exploration guarantee).
+        mutation_rate: Exploration floor as a fraction of the uniform share:
+            every operator stays >= mutation_rate / n (same convention as
+            op_mopt/op_cmaes). An absolute per-arm floor exceeds the whole
+            simplex at registry scale and pins the population at uniform.
         marginal_cost_stop_multiplier: Optional extra shrink applied to an
             operator whose marginal cost (executions spent per new
             discovery, MC_i = Δexecs/Δdiscoveries between the last two
@@ -168,12 +171,17 @@ class ReplicatorScheduler:
         return fitness, has_data
 
     def _replicator_normalize_with_floor(self, new_pop: list[float], n: int) -> list[float]:
-        """Normalize to simplex, enforce mutation floor iteratively."""
+        """Normalize to simplex, enforce the mutation floor iteratively."""
         total = sum(new_pop)
         new_pop = [x / total for x in new_pop] if total > 0 else [1.0 / n] * n
+        # Fraction of uniform, not an absolute constant: at registry scale
+        # (408 ops) 0.02 * n is 8x the whole simplex, so floor-then-
+        # renormalize returned uniform and silently disabled the dynamics --
+        # the op_mopt PSO production incident, missed here.
+        floor = self.mutation_rate / n
         for _ in range(3):
             for i in range(n):
-                new_pop[i] = max(new_pop[i], self.mutation_rate)
+                new_pop[i] = max(new_pop[i], floor)
             total = sum(new_pop)
             if total > 0:
                 new_pop = [x / total for x in new_pop]

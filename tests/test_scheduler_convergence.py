@@ -423,11 +423,12 @@ def test_mopt_swarm_is_not_degenerate():
 def test_replicator_identifies_best_arm_but_concentrates_weakly():
     """Replicator is slow, not broken -- assert what it actually guarantees.
 
-    It reaches the correct ``dominant_operator()`` and beats uniform by ~5x,
-    but plateaus near 0.42 population share rather than concentrating. That is
-    a defensible design point (the mutation_rate floor guarantees exploration),
-    so it is asserted as-is rather than xfailed. It needs the full 20k rounds:
-    with window_size=200 it only gets 30 replicator updates in 6k.
+    It reaches the correct ``dominant_operator()`` and beats uniform by ~4.7x,
+    plateauing near 0.46 population share rather than fully concentrating.
+    That is a defensible design point (the scale-aware mutation_rate/n floor
+    keeps 12 exploration shares alive), so it is asserted as-is rather than
+    xfailed. It needs the full 20k rounds: with window_size=200 it only gets
+    30 replicator updates in 6k.
     """
     env = StationaryBernoulli.build()
     sched = ReplicatorScheduler()

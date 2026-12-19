@@ -226,9 +226,9 @@ class TestReplicatorScheduler:
         for _ in range(20):
             r.record("a", success=True)
             r.record("b", success=False)
-        # Even b should have at least mutation_rate (with numerical tolerance)
+        # Even b should have at least the floor mutation_rate/n = 0.025
         dist = r.population_distribution()
-        assert dist["b"] >= 0.04  # mutation_rate is 0.05, allow small numerical drift
+        assert dist["b"] >= 0.025 - 0.005  # allow small numerical drift
 
     def test_bandit_stats_compatibility(self):
         r = ReplicatorScheduler()
