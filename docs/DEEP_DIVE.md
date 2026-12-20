@@ -691,6 +691,7 @@ Off by default (loading is not: see below). New full seeds (`seeds/`, `irreplace
 - **Blocklist/allowlist** (`--crash-blocklist`/`--crash-allowlist`): skip known crash stack hashes or override blocklist for specific crashes. Sidecars record `stack_hash`; lists carry `# stack-hash v2` (`sanitizer.STACK_HASH_TAG`), an untagged or other-version list warns (its entries match nothing)
 - **Signature blacklist** (`--crash-blacklist FILE`, default `<corpus>/crash-blacklist.txt` when present): crash signatures to ignore, one per line (`#` comments; a trailing ` (72x)` summary count is stripped). Matching is exact on the crash signature or the signature it dedups into (fuzzy match), so a near variant of a blacklisted bug is ignored too while a near miss is not. A matching crash is still detected and counted in `crash_count`, but skipped before crashing-seed preservation, dedup bookkeeping, enrichment and saving (and before the ptrace triage re-run when its signature is known without a fault address); the status line shows `blacklisted: N` next to `crashes:` and the run summary repeats it. Unlike `--crash-blocklist` (stack/func hashes, rebuild-stable), this keys on the readable signature. Tests: `tests/test_regression_crash_blacklist.py`
 - **Stack filter + `func_hash`** (`--stack-ignore FILE`, OneFuzz port): one regex per line strips extra frames (project allocator wrappers, e.g. `^av_(free|malloc)`) from signatures and `func_hash`; bad regex fails at parse as `FILE:LINE`. `func_hash` = XXH64 of NUL-joined symbolized target frames (runtime/user-ignored skipped, harness-cut, ≤14), rebuild- and ASLR-stable unlike PC-based `stack_hash`. Sidecars record it; `--crash-blocklist`/`--crash-allowlist` match either hash (`# func-hash v1`). Memoized per frame tuple (≤4096, reset on rebind): +1.2 µs/classification with a blocklist, 0 without. `configure_stack_ignore()` binds once (`core/sanitizer.py`); `fuzz` only
+- **ASAN allocator errors** (`--asan-alloc-error`): ASAN treats allocation-size-too-big (`malloc(-2)`) as fatal whatever `halt_on_error` says, so one input ends an in-process run (rc=1, nothing saved). `null` sets `allocator_may_return_null=1` (malloc returns NULL; any finding is whatever the target does next). `report` also turns ASAN's one-line `WARNING: AddressSanitizer failed to allocate 0x… bytes` into `AddressSanitizer:allocation-size-too-big` (no stack, one signature). `ldpreload_wrapper` sets the option before exec (ASAN reads it at start); user `ASAN_OPTIONS` keys win. A longjmp out of `Die()` was measured and rejected: the report lock and error slot stay set, and the next report kills the host (`nested bug`, then allocator CHECKs). Tests: `tests/test_regression_asan_alloc_error.py`.
 - **Crash email** (`--send-email-on-crash EMAIL`): mails each novel crash with its sidecars, via SMTP (`--send-mail-smtp-server`) or system sendmail. `--send-mail-test` sends one probe mail with the same settings and exits (0 sent, 1 failed, 2 bad config); no fuzzing.
 - **Crash push** (`--push-on-crash URL`, repeatable, or whitespace-separated `$FUZZER_PUSH_URL`): one short alert per novel crash (target, crash name, signal, sanitizer `SUMMARY` line; no crash bytes). Scheme picks the service: `https://HOST/TOPIC` ntfy (JSON publish, `user:pass@` → Basic), `gotify://HOST/TOKEN` (`gotify+http://` for HTTP; token in `X-Gotify-Key`), `pushover://USER_KEY@APP_TOKEN`, `json+https://HOST/PATH` (JSON with `text`/`content`, Slack/Discord-shaped). Each alert is sent by a child process (`python -I services/push.py`, stdlib only), so `save_crash` never blocks on the network and the fuzzer stays single-threaded for its `os.fork()` paths. At most 4 senders in flight; a burst beyond that is counted and noted in the next alert. `run()` teardown waits up to 5 s for in-flight alerts. Errors name service and host, never the token. `--push-test` sends one probe to each target and exits (0 sent, 1 failed, 2 bad config). Startup calibration (seed replay, `--calibrate`, seed calibration) saves crashes without push or email. The fuzzer also pushes a "started" alert when `run()` begins (target, corpus, host) and a "starting fuzzing" alert after startup ends and before the first mutation exec (target, corpus, seed count, host).
 - **SARIF export** (`sarif` subcommand, `fuzz --sarif FILE`; `core/sarif.py`, `services/sarif_export.py`): crash `.json` sidecars as a SARIF 2.1.0 log for GitHub code scanning / SARIF viewers. One result per cluster id (`partialFingerprints.crashCluster/v1`), most severe first, capped at 5,000 (GitHub's per-run limit). Rule = `sanitizer/error_type`; level and `security-severity` from the exploitability tier (CRITICAL/HIGH `error`, MEDIUM `warning`, LOW `note`). Frames are re-parsed from `raw_stderr` with file:line:col (`sanitizer.crash_frames` / `report_stacks`; the dedup signature still uses names only). Alert site = first frame under `--src-root` / `--sarif-src-root`, else first non-runtime frame with a file (`__asan*`, `__interceptor_*`, compiler-rt skipped), else the target binary, file-level. Under the root: relative URI + `uriBaseId: SRCROOT`; outside (after `..` normalization) or no root: absolute `file://`, which GitHub does not anchor. `codeFlows` = crash stack outermost first; `stacks` = crash/free/alloc. Example: `fuzzer-tool sarif crashes/ -o fuzz.sarif --src-root ~/src/libpng`. Hostile crash dirs: non-regular sidecars (FIFOs) and over-nested JSON are skipped; an output path naming a `crash_*.json` sidecar in the crash dir is rejected. Memory: sidecars stream (`iter_crash_sidecars`) and `_top_clusters` keeps at most 2x the 5,000 cap live. Tests: `tests/test_sarif.py` (validated against the OASIS 2.1.0 schema by hand), `tests/test_regression_sarif_hardening.py`.
@@ -1137,6 +1138,7 @@ fuzzer-tool rank ./target -d corpus -n 10 --dump top_seeds
 | `--crash-blocklist FILE` | Skip crashes matching these stack or function hashes |
 | `--crash-blacklist FILE` | Ignore crashes whose signature matches a line: counted, not triaged or saved (`blacklisted: N` on the status line); defaults to `<corpus>/crash-blacklist.txt` if present |
 | `--stack-ignore FILE` | Extra frame regexes stripped from signatures and `func_hash` |
+| `--asan-alloc-error {die,null,report}` | In-process ASAN allocator errors: `die` (default), `null` (`allocator_may_return_null=1`), `report` (null + finding) |
 | `--crash-allowlist FILE` | Override blocklist for specific crash hashes |
 | `--send-mail-test` | Send one test mail with the `--send-email-on-crash` settings, then exit |
 | `--push-on-crash URL` | Push alert per novel crash: ntfy `https://`, `gotify://`, `pushover://`, `json+https://` webhook (repeatable; default `$FUZZER_PUSH_URL`) |
@@ -2546,6 +2548,36 @@ of the 256 stream seeds, and a one-byte input over-read must be an ASAN
 report (control first each time, Hard Rule 46). The codec the CPU lacks is never forced
 (`__builtin_cpu_supports` gate), since forcing one is SIGILL rather than a
 mismatch.
+
+### Vendored DVCP target (dvcp_read)
+
+`targets/dvcp_read.c` wraps hardik05/Damn_Vulnerable_C_Program
+(`tools/vendor_dvcp.sh` → `$FUZZ_VENDOR_ROOT/dvcp/`, pinned `8dcbd20`; upstream
+has no tags). Input: 24-byte `struct Image` records `{header[4], int width,
+int height, data[10]}`, little-endian; fewer than 24 bytes runs nothing.
+Seed: `echo IMG`.
+
+`compile_dvcp_object` builds `dvcp.c` without the shim (fuzzgoat split) with
+`DVCP_CFLAGS`:
+
+| flag | why |
+|---|---|
+| `-Dfopen=dvcp_fopen` | `ProcessImage(filename)` reads the fuzz buffer via `fmemopen`; no disk I/O per exec |
+| `-Dprintf=dvcp_printf` | per-record output formatted into a scratch buffer and dropped; ASAN's `vsnprintf` interceptor still checks `%s` |
+| `-Dmain=dvcp_main` | the wrapper owns `main` |
+| `-fno-builtin` | clang 18 -O2 folds malloc/memcpy/free; every record then crashes as stack-overflow |
+
+Planted bugs, all reached by the ASAN exe in 5k execs (8 signatures):
+heap overflow, double free, UAF, `/0` (SIGFPE), allocation-size-too-big,
+header `%s` over-read, bad free, SEGV. Stack exhaustion needs the no-ASAN
+build (ASAN stops every path earlier); heap exhaustion is unreachable.
+
+In-process (`dvcp_read_asan.so`): use `--asan-alloc-error report`. With
+`die`, the first allocation-size-too-big ends the run with nothing saved.
+With `report`, 3 seeds × 20k execs saved 8 signatures each, allocation-size-too-big
+included. Every mode still ends on `CHECK failed: asan_allocator.cpp:239`:
+recover mode lets the wild `buff4[size3]` write land and corrupt ASAN chunk headers
+(TODO). For full campaigns, use the exe. Tests: `tests/test_regression_dvcp_target.py`.
 
 ### Cmplog record table (`--cmplog-records shm`)
 

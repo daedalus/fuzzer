@@ -2,6 +2,7 @@
 
 import re
 from array import array
+from enum import Enum
 from typing import NamedTuple
 
 from fuzzer_tool.core.glibc_version import little_chunk_exposure, version_note
@@ -209,6 +210,46 @@ def configure_stack_ignore(patterns: list[str]) -> None:
         return _is_builtin_runtime(frame) or match(frame) is not None
 
     _is_runtime = _user_runtime
+
+
+class AllocErrorMode(Enum):
+    """``--asan-alloc-error``: what an ASAN allocator error does in-process.
+
+    ASAN's allocation-size-too-big is fatal whatever halt_on_error says, so
+    one ``malloc(-2)`` in a direct_lite .so ends the whole fuzzer.
+    """
+
+    DIE = "die"  # ASAN default: report, then exit the process
+    NULL = "null"  # allocator_may_return_null=1: NULL back, no finding
+    REPORT = "report"  # as NULL, and ASAN's one-line warning is a finding
+
+
+# Printed instead of the fatal report under allocator_may_return_null=1.
+# No stack: the finding signs as the error type alone.
+_ALLOC_FAIL_RE = re.compile(
+    r"^==\d+==WARNING: AddressSanitizer failed to allocate 0x[0-9a-f]+ bytes$",
+    re.MULTILINE,
+)
+_ALLOC_FAIL_TYPE = "allocation-size-too-big"
+
+
+def _no_alloc_fail(stderr: str) -> "SanitizerReport | None":
+    return None
+
+
+def _alloc_fail_report(stderr: str) -> "SanitizerReport | None":
+    if not _ALLOC_FAIL_RE.search(stderr):
+        return None
+    return SanitizerReport("AddressSanitizer", _ALLOC_FAIL_TYPE, "", [], stderr)
+
+
+_alloc_fail = _no_alloc_fail
+
+
+def configure_alloc_error(mode: AllocErrorMode) -> None:
+    """Bind the warning parser once (ifs up); only REPORT turns it on."""
+    global _alloc_fail
+    _alloc_fail = _alloc_fail_report if mode is AllocErrorMode.REPORT else _no_alloc_fail
 
 
 def signature_frames(frames: list[str]) -> list[str]:
@@ -716,7 +757,7 @@ class SanitizerReport:
         m = SANITIZER_ERROR_LINE_RE.search(stderr)
         u = _UBSAN_RUNTIME_RE.search(stderr) if _UBSAN_RUNTIME_MARK in stderr else None
         if not m and not u:
-            return None
+            return _alloc_fail(stderr)
 
         if _use_ubsan(m, u):
             stack = _crash_stack(stderr, u.start())

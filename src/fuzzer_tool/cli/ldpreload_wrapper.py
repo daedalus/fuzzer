@@ -15,6 +15,7 @@ targets compiled with -fsanitize=undefined leave as unresolved imports.
 import os
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 
 from fuzzer_tool.adapters import sanitizer_env
 from fuzzer_tool.adapters.sanitizer_env import (
@@ -24,6 +25,9 @@ from fuzzer_tool.adapters.sanitizer_env import (
     ASAN_STRICT_DEFAULTS,
     ASAN_STRICT_FILL_MAX,  # noqa: F401 - re-exported for callers of the wrapper
 )
+
+if TYPE_CHECKING:
+    from fuzzer_tool.core.sanitizer import AllocErrorMode
 
 
 def _has_undefined_symbol(target: str, name: bytes) -> bool:
@@ -187,6 +191,30 @@ def _fuzz_target(args: list[str]) -> str | None:
     return _parsed_target(args)
 
 
+_ALLOC_ERROR_FLAG = "--asan-alloc-error"
+
+
+def _alloc_error_value(args: list[str]) -> str | None:
+    """Raw ``--asan-alloc-error`` value from argv (``X`` or ``=X`` form)."""
+    for i, a in enumerate(args):
+        if a.startswith(_ALLOC_ERROR_FLAG + "="):
+            return a.split("=", 1)[1]
+        if a == _ALLOC_ERROR_FLAG:
+            return args[i + 1] if i + 1 < len(args) else None
+    return None
+
+
+def _alloc_error_mode(args: list[str]) -> "AllocErrorMode":
+    """``--asan-alloc-error`` mode; DIE when absent or invalid (the CLI reports it)."""
+    from fuzzer_tool.core.sanitizer import AllocErrorMode
+
+    value = _alloc_error_value(args)
+    try:
+        return AllocErrorMode(value)
+    except ValueError:
+        return AllocErrorMode.DIE
+
+
 def _merge_opts(var: str, defaults: tuple[str, ...]) -> None:
     """Append *defaults* to env *var* (colon list), keeping user-set keys."""
     cur = os.environ.get(var, "")
@@ -214,6 +242,11 @@ def main() -> None:
                 "ASAN_OPTIONS",
                 _ASAN_DEFAULTS + (ASAN_STRICT_DEFAULTS if asan_strict_enabled() else ()),
             )
+            # ASAN reads options at start, so the mode is applied before exec.
+            # Gated on the raw flag: the enum import costs ~158 ms.
+            if _alloc_error_value(sys.argv[1:]) is not None:
+                mode = _alloc_error_mode(sys.argv[1:])
+                _merge_opts("ASAN_OPTIONS", sanitizer_env.alloc_error_opts(mode))
 
         if _detect_ubsan(target):
             libubsan = _resolve_ubsan()
