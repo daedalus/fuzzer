@@ -2573,6 +2573,24 @@ heap overflow, double free, UAF, `/0` (SIGFPE), allocation-size-too-big,
 header `%s` over-read, bad free, SEGV. Stack exhaustion needs the no-ASAN
 build (ASAN stops every path earlier); heap exhaustion is unreachable.
 
+Signature to line mapping (`dvcp.c`; campaign 2,525 crashes / 3,283 execs):
+
+| signature | line | trigger |
+|---|---|---|
+| heap-buffer-overflow | 58 | `size1 = width + height < 10`, then `memcpy(..., 10)` |
+| double-free | 62 | second `free(buff1)` when `size1` is even |
+| heap-use-after-free | 67 | `buff1[0]='a'` after the free when `size1` is odd and `%3==0` |
+| allocation-size-too-big | 76 | `size2 = width - height + 100` underflows |
+| FPE | 82 | `width / height` with `height = 0` |
+| stack-buffer-overflow | 48 | `%s` over-reads non-terminated `header[4]` / `data[10]` |
+| bad-free, SEGV | 62, 67 | the double free / UAF on a huge `size1`: ASAN unmaps the allocation on the first free, so the second free or write faults instead of being classified |
+
+The `bad-free`/`SEGV` pair is therefore not a separate bug from
+`double-free`/`heap-use-after-free`; the signature split is an ASAN
+classification artifact of large allocations. Cmplog stays silent on the seed
+set: every seed dies in the first record before the first instrumented
+comparison (`size3 > 10`, line 97).
+
 In-process (`dvcp_read_asan.so`): use `--asan-alloc-error report`. With
 `die`, the first allocation-size-too-big ends the run with nothing saved.
 Recovered ASAN store reports now end the guarded call before the store

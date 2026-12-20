@@ -278,7 +278,7 @@ What the counters buy:
 | `secp256k1_read` | libsecp256k1 | |
 | `brainflayer_read` | brainflayer `bloom.c` | differential: sliced bloom filter slicing vs reference, scalar vs AVX2 lookups |
 | `grep_read`, `fgrep_read` | GNU grep, fgrep | |
-| `fuzzgoat_read`, `unrar_read`, `tailslayer_read` | third-party | |
+| `fuzzgoat_read`, `unrar_read`, `tailslayer_read`, `dvcp_read` | third-party | `dvcp_read` wraps DVCP, a deliberately vulnerable program: its planted crash surface is mapped in `docs/FINDINGS/dvcp/` |
 | `test_target`, `nop_target`, `heap_oob_target`, `asan_target`, `ubsan_target`, `tracecmp_target` | synthetic | fixtures with known-planted bugs, used by the test suite |
 
 ### Static Target Analysis (`TargetProfiler`)
