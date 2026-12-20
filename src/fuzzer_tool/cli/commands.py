@@ -61,7 +61,12 @@ from fuzzer_tool.core.run_mode import (
     StateRestore,
     Switch,
 )
-from fuzzer_tool.core.sanitizer import FUNC_HASH_TAG, STACK_HASH_TAG, STACK_HASH_VERSION
+from fuzzer_tool.core.sanitizer import (
+    FUNC_HASH_TAG,
+    STACK_HASH_TAG,
+    STACK_HASH_VERSION,
+    AllocErrorMode,
+)
 from fuzzer_tool.core.schedulers.op_consolidated_v1 import PriorMode
 from fuzzer_tool.core.schedulers.seed_fess import FESS_RANDOM_EVERY, FessMode
 from fuzzer_tool.core.schedulers.seed_frontier import DEFAULT_P_FRONTIER
@@ -780,6 +785,14 @@ def cmd_fuzz(args):
 
         configure_stack_ignore(_stack_ignore)
         print(f"[*] stack ignore: {len(_stack_ignore)} pattern(s)")
+
+    # ASAN allocator errors: the runtime option is set by ldpreload_wrapper.
+    _alloc_mode = AllocErrorMode(getattr(args, "asan_alloc_error", AllocErrorMode.DIE.value))
+    if _alloc_mode is not AllocErrorMode.DIE:
+        from fuzzer_tool.core.sanitizer import configure_alloc_error
+
+        configure_alloc_error(_alloc_mode)
+        print(f"[*] ASAN allocator errors: {_alloc_mode.value}")
 
     # Phase 1 / B1 — Floyd sampling.
     if getattr(args, "rand_floyd_sample", False):
@@ -8390,6 +8403,17 @@ def _build_parser() -> _Parsers:
         help=(
             "Regexes (one per line) of extra frames to strip from crash signatures "
             "and func_hash, e.g. '^av_(free|malloc)' for project allocator wrappers"
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--asan-alloc-error",
+        choices=[m.value for m in AllocErrorMode],
+        default=AllocErrorMode.DIE.value,
+        help=(
+            "ASAN allocator errors (malloc(-2)) are fatal even with halt_on_error=0 and "
+            "end an in-process run. die: ASAN default; null: allocator_may_return_null=1, "
+            "malloc returns NULL; report: as null, and ASAN's warning is recorded as an "
+            "allocation-size-too-big crash"
         ),
     )
     fuzz_parser.add_argument(

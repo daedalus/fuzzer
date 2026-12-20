@@ -5,6 +5,10 @@ these options, ``services/fuzzer.py`` applies them to in-process runs.
 """
 
 import os
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fuzzer_tool.core.sanitizer import AllocErrorMode
 
 # ASAN never returns freed memory to the OS by default. In-process, that
 # pinned ~870 MB the Katz ICFG build had already freed (ffmpeg). 1000 ms
@@ -47,6 +51,18 @@ ASAN_STRICT_DEFAULTS = (
     f"max_malloc_fill_size={ASAN_STRICT_FILL_MAX}",
     "detect_stack_use_after_return=1",
 )
+
+
+# --asan-alloc-error null/report: malloc(-2) returns NULL instead of Die().
+ASAN_MAY_RETURN_NULL = "allocator_may_return_null=1"
+
+
+def alloc_error_opts(mode: "AllocErrorMode") -> tuple[str, ...]:
+    """ASAN_OPTIONS entries for *mode*; DIE keeps ASAN's default."""
+    # Lazy: core/__init__ costs ~158 ms, paid by every wrapper start otherwise.
+    from fuzzer_tool.core.sanitizer import AllocErrorMode
+
+    return () if mode is AllocErrorMode.DIE else (ASAN_MAY_RETURN_NULL,)
 
 
 def asan_strict_enabled() -> bool:
