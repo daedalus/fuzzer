@@ -2550,6 +2550,33 @@ report (control first each time, Hard Rule 46). The codec the CPU lacks is never
 (`__builtin_cpu_supports` gate), since forcing one is SIGILL rather than a
 mismatch.
 
+### Vendored Fuzzgoat target (fuzzgoat_read)
+
+`targets/fuzzgoat_read.c` wraps Fuzzgoat (`tools/vendor_fuzzgoat.sh` →
+`$FUZZ_VENDOR_ROOT/fuzzgoat/`), a JSON parser carrying four planted bugs, each
+marked `WARNING: Fuzzgoat Vulnerability` in `fuzzgoat.c`. Input: JSON bytes;
+an optional 2-byte trailer (`"\0" F`) selects `json_parse_ex` settings
+(comments, max_memory, error buffer, forced allocation failure).
+
+Campaign (ASAN exe, 100k execs: 302 crashes, 9 signatures). Planted bugs:
+
+| input | site | manifestation (clusters) |
+|---|---|---|
+| `[]` | `137` `free(*top)` on an empty array, later read at `643` | heap-use-after-free (`7e540d5f`) |
+| object | `258` `values[length--]` reads one past the array | heap-buffer-overflow (`c61b02df`, `c7985ffa`) |
+| `""` | `279` `string.ptr--` before the free | bad-free / SEGV in the allocator (`24b02789`, `dba7aadc`) |
+| `"A"` | `298` NULL dereference for one-byte strings | SEGV (`51fd3e3c`, `87256ab1`) |
+
+Incidental bugs, present in `fuzzgoatNoVulns.c` too (base parser code):
+
+- `717` the `true` literal guard reserves 3 bytes but reads 3 bytes after
+  `'t'`: one-byte over-read past the input, reported as `use-after-poison`
+  because the harness poisons the input tail (`9071a410`, input `tru`).
+- `1057-1065` `e_failed` frees the whole allocation chain, then calls
+  `json_value_free_ex(root)` on the same tree: SEGV (`b8c540f6`).
+
+Details and crash inputs: `docs/FINDINGS/fuzzgoat/`.
+
 ### Vendored DVCP target (dvcp_read)
 
 `targets/dvcp_read.c` wraps hardik05/Damn_Vulnerable_C_Program
