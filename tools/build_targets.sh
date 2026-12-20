@@ -25,6 +25,7 @@
 # build warns and skips when the tree is absent):
 #   tools/vendor_lz4.sh       -> $FUZZ_VENDOR_ROOT/lz4        (lz4_read / lz4_read.so)
 #   tools/vendor_libbase64.sh -> $FUZZ_VENDOR_ROOT/libbase64  (libbase64_read / libbase64_read.so)
+#   tools/vendor_dvcp.sh      -> $FUZZ_VENDOR_ROOT/dvcp       (dvcp_read / dvcp_read.so)
 #   tools/vendor_grep.sh      -> $FUZZ_VENDOR_ROOT/grep
 #   tools/vendor_ffmpeg.sh    -> $FUZZ_VENDOR_ROOT/ffmpeg
 #   tools/vendor_ffmpeg.sh --top=3 -> $FUZZ_VENDOR_ROOT/ffmpeg-<ver>  (ffmpeg_read_<ver>_{asan,noasan,ubsan,ng2,ng3}{,.so})
@@ -278,6 +279,8 @@ HAS_FGREP=0
 [ -d "$FGREP/src" ] && HAS_FGREP=1
 HAS_FUZZGOAT=0
 [ -f "$VENDOR/fuzzgoat/fuzzgoat.c" ] && HAS_FUZZGOAT=1
+HAS_DVCP=0
+[ -f "$VENDOR/dvcp/dvcp.c" ] && HAS_DVCP=1
 WITH_CMPLOG=1  # default: cmplog linked into .so targets
 WITH_TRACECMP=1  # default: compiler-IR comparison tracing (needs clang)
 
@@ -1450,6 +1453,23 @@ compile_fuzzgoat_object() {
         -c "$VENDOR/fuzzgoat/fuzzgoat.c" -o "/tmp/fuzzgoat${suffix}.o" 2>>"$BUILD_LOG"
 }
 
+# ── Compile DVCP library object ────────────────────────────────────
+# Same split as fuzzgoat: dvcp.c without the shim, linked into dvcp_read.c.
+# The renames let the wrapper feed ProcessImage(filename) from memory and
+# swallow its per-record printf (targets/dvcp_read.c header).
+# -fno-builtin: at plain -O2 (clang 18) malloc/memcpy/free fold away and
+# every record crashes as stack-overflow; with it, heap overflow, double
+# free, UAF, /0 and the header over-read each report as themselves.
+DVCP_CFLAGS="-Dmain=dvcp_main -Dfopen=dvcp_fopen -Dprintf=dvcp_printf -fno-builtin"
+compile_dvcp_object() {
+    local suffix="$1" flags="$2" cc="${3:-$DEFAULT_CC}" extra_cflags="${4:-}"
+    [ -f "$VENDOR/dvcp/dvcp.c" ] || return 0
+    local cov_flag
+    cov_flag="$(cov_flag_for_cc "$cc")"
+    $cc $flags $cov_flag -O2 $DVCP_CFLAGS $DEBUG_CFLAGS $extra_cflags \
+        -c "$VENDOR/dvcp/dvcp.c" -o "/tmp/dvcp${suffix}.o" 2>>"$BUILD_LOG"
+}
+
 # ── Build a target ────────────────────────────────────────────────
 # Should build_target add the shim's cmplog layer for these compiler flags?
 # MSAN/TSAN executables stay excluded by default (the in-TU layer was never
@@ -1676,6 +1696,10 @@ build_simple_targets() {
         compile_fuzzgoat_object "$1" "$flags" "$cc" "$extra_cflags"
         build_target "${TARGETS_SRC:-$TARGETS}/fuzzgoat_read.c" "$TARGETS/fuzzgoat_read${out_suffix}" "/tmp/fuzzgoat${1}.o -lm" "$flags" "$cc" "$extra_cflags -I$VENDOR/fuzzgoat"
     fi
+    if [ "$HAS_DVCP" -eq 1 ]; then
+        compile_dvcp_object "$1" "$flags" "$cc" "$extra_cflags"
+        build_target "${TARGETS_SRC:-$TARGETS}/dvcp_read.c" "$TARGETS/dvcp_read${out_suffix}" "/tmp/dvcp${1}.o" "$flags" "$cc" "$extra_cflags"
+    fi
 }
 
 # ── MSAN / TSAN standalone executables ─────────────────────────
@@ -1716,6 +1740,10 @@ build_sanitizer_targets() {
     if [ "$HAS_FUZZGOAT" -eq 1 ]; then
         compile_fuzzgoat_object "$1" "$common" "clang" "-I$VENDOR/fuzzgoat"
         build_target "${TARGETS_SRC:-$TARGETS}/fuzzgoat_read.c" "$TARGETS/fuzzgoat_read${suffix}" "/tmp/fuzzgoat${1}.o -lm" "$common" "clang" "-I$VENDOR/fuzzgoat"
+    fi
+    if [ "$HAS_DVCP" -eq 1 ]; then
+        compile_dvcp_object "$1" "$common" "clang"
+        build_target "${TARGETS_SRC:-$TARGETS}/dvcp_read.c" "$TARGETS/dvcp_read${suffix}" "/tmp/dvcp${1}.o" "$common" "clang"
     fi
     # Targets linking uninstrumented system libraries (libpng/libz/libjpeg)
     # are intentionally omitted for MSAN: without an instrumented build of
@@ -2301,6 +2329,13 @@ build_simple_so_targets() {
         local ph_flag="-D__AFL_PRIVATE_HEAP=1"
         [[ "$flags" == *-fsanitize=* ]] && ph_flag=""
         build_so_target "${TARGETS_SRC:-$TARGETS}/fuzzgoat_read.c" "$TARGETS/fuzzgoat_read${out_suffix}.so" "/tmp/fuzzgoat${1}.o -lm" "$flags" "$cc" "$extra_cflags $ph_flag -I$VENDOR/fuzzgoat"
+    fi
+    if [ "$HAS_DVCP" -eq 1 ]; then
+        compile_dvcp_object "$1" "$flags" "$cc" "$extra_cflags"
+        # Planted heap bugs: same private-heap rule as fuzzgoat above.
+        local dvcp_ph="-D__AFL_PRIVATE_HEAP=1"
+        [[ "$flags" == *-fsanitize=* ]] && dvcp_ph=""
+        build_so_target "${TARGETS_SRC:-$TARGETS}/dvcp_read.c" "$TARGETS/dvcp_read${out_suffix}.so" "/tmp/dvcp${1}.o" "$flags" "$cc" "$extra_cflags $dvcp_ph"
     fi
 }
 
@@ -3509,6 +3544,8 @@ print_feature_matrix() {
     printf '  %-20s %-12s %s\n' "libbase64_read" "$state" "$([ -f "$LIBBASE64/lib/lib.c" ] && echo "found at $LIBBASE64" || echo "not vendored — run tools/vendor_libbase64.sh")"
     state=$([ "$HAS_FUZZGOAT" -eq 1 ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "fuzzgoat_read" "$state" "$([ "$HAS_FUZZGOAT" -eq 1 ] && echo "found at $VENDOR/fuzzgoat" || echo "not vendored — run tools/vendor_fuzzgoat.sh")"
+    state=$([ "$HAS_DVCP" -eq 1 ] && echo "BUILD" || echo "SKIP")
+    printf '  %-20s %-12s %s\n' "dvcp_read" "$state" "$([ "$HAS_DVCP" -eq 1 ] && echo "found at $VENDOR/dvcp" || echo "not vendored — run tools/vendor_dvcp.sh")"
     state=$([ -d "$SECP256K1/src" ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "secp256k1_read" "$state" "$([ -d "$SECP256K1/src" ] && echo "found at $SECP256K1" || echo "not vendored — run tools/vendor_secp256k1.sh")"
     state=$([ -f "$SQLITE/sqlite3.c" ] && echo "BUILD" || echo "SKIP")

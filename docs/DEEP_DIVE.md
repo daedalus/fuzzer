@@ -2547,6 +2547,33 @@ report (control first each time, Hard Rule 46). The codec the CPU lacks is never
 (`__builtin_cpu_supports` gate), since forcing one is SIGILL rather than a
 mismatch.
 
+### Vendored DVCP target (dvcp_read)
+
+`targets/dvcp_read.c` wraps hardik05/Damn_Vulnerable_C_Program
+(`tools/vendor_dvcp.sh` → `$FUZZ_VENDOR_ROOT/dvcp/`, pinned `8dcbd20`; upstream
+has no tags). Input: 24-byte `struct Image` records `{header[4], int width,
+int height, data[10]}`, little-endian; fewer than 24 bytes runs nothing.
+Seed: `echo IMG`.
+
+`compile_dvcp_object` builds `dvcp.c` without the shim (fuzzgoat split) with
+`DVCP_CFLAGS`:
+
+| flag | why |
+|---|---|
+| `-Dfopen=dvcp_fopen` | `ProcessImage(filename)` reads the fuzz buffer via `fmemopen`; no disk I/O per exec |
+| `-Dprintf=dvcp_printf` | per-record output formatted into a scratch buffer and dropped; ASAN's `vsnprintf` interceptor still checks `%s` |
+| `-Dmain=dvcp_main` | the wrapper owns `main` |
+| `-fno-builtin` | clang 18 -O2 folds malloc/memcpy/free; every record then crashes as stack-overflow |
+
+Planted bugs, all reached by the ASAN exe in 5k execs (8 signatures):
+heap overflow, double free, UAF, `/0` (SIGFPE), allocation-size-too-big,
+header `%s` over-read, bad free, SEGV. Stack exhaustion needs the no-ASAN
+build (ASAN stops every path earlier); heap exhaustion is unreachable.
+
+In-process (`dvcp_read_asan.so`) dies on the first allocation-size-too-big:
+ASAN allocator errors call `Die()` regardless of `halt_on_error=0` (TODO).
+Use the exe until fixed. Tests: `tests/test_regression_dvcp_target.py`.
+
 ### Cmplog record table (`--cmplog-records shm`)
 
 CMP records as binary operands in a SysV segment (`$_CMPLOG_RECORDS_SHM`, `adapters/cmplog_rec_shm.py`; afl_shim.c "Record table") instead of hex lines on the FIFO. Removes shim formatting, `write(2)`, FIFO `EAGAIN` drops and the Python text parse; DIV/GEP records stay on text, and a shim without the table keeps writing text, which is still read.
