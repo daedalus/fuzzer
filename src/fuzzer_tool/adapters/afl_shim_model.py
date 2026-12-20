@@ -166,6 +166,22 @@ class ShimGuard:
             self._land()
 
     @tla.entry(tla.Phase.CALL, requires="self._in_entry")
+    def store_report(self) -> None:
+        """__afl_store_abandon after a recovered ASAN store report returned.
+
+        Owner: SIGABRT into the guard (the handler's jump branch, inlined: the
+        owner is fixed per thread). Worker: the exit hand-off, as abort().
+        """
+        if self._on_owner() and self._jmp:
+            try:
+                self._timed = False
+                raise _Jump()
+            except _Jump:
+                self._land()
+            return
+        self._worker_jump()
+
+    @tla.entry(tla.Phase.CALL, requires="self._in_entry")
     def exit_call(self) -> None:
         """exit()/_exit() inside the entry."""
         try:
