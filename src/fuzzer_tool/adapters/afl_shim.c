@@ -9164,6 +9164,75 @@ __AFL_GCC_NO_COV __attribute__((unused)) static void __afl_shim_abort(void) {
     if (__afl_abort_is_crash()) raise(SIGABRT);   /* returns only if SIGABRT is blocked */
     __afl_health[__AFL_HEALTH_ABORTS_INTERCEPTED]++;
 }
+
+/* ── Recovered ASAN store reports end the guarded call ────────────────
+ * In-process ASAN runs in recover mode: __asan_report_store*_noabort
+ * prints and returns, then the bad store runs. A wild one (DVCP's
+ * buff4[size3] = 'c') wrote into ASAN's chunk headers; a later free died
+ * on CHECK asan_allocator.cpp:239 and took the host with it.
+ *
+ *   store check fails -> wrapper -> real report (returns, ASAN state clean)
+ *                     -> guarded? SIGABRT into the guard: store never runs
+ *
+ * A longjmp out of Die() leaves ASAN's report lock set; the real report
+ * returning first does not. Hidden: the target's own references bind
+ * here, dlsym(RTLD_DEFAULT) still finds the runtime's. Shared objects
+ * only: an executable's static runtime defines the same names. Reads and
+ * unguarded stores keep recover-mode behaviour. */
+#if defined(__PIC__) && !defined(__PIE__)
+#  if defined(__SANITIZE_ADDRESS__)
+#    define __AFL_STORE_ABANDON 1
+#  elif defined(__has_feature)
+#    if __has_feature(address_sanitizer)
+#      define __AFL_STORE_ABANDON 1
+#    endif
+#  endif
+#endif
+
+#ifdef __AFL_STORE_ABANDON
+typedef void (*__afl_store_rep_t)(uintptr_t);
+typedef void (*__afl_store_rep_n_t)(uintptr_t, uintptr_t);
+
+/* The runtime's entry for *name*, resolved once into *slot. */
+__AFL_GCC_NO_COV static void *__afl_real_store_rep(const char *name, void **slot) {
+    void *p = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if (p) return p;
+    p = dlsym(RTLD_DEFAULT, name);
+    __atomic_store_n(slot, p, __ATOMIC_RELAXED);
+    return p;
+}
+
+/* After the report: leave through the guard, as a guarded abort() does. */
+__AFL_GCC_NO_COV static void __afl_store_abandon(void) {
+    if (__afl_abort_guarded()) __afl_abort_to_guard();
+    __afl_worker_jump(SIGABRT);   /* returns only when no guard runs */
+}
+
+#define __AFL_STORE_WRAP(w)                                                   \
+    __attribute__((visibility("hidden"))) __AFL_GCC_NO_COV                    \
+    void __asan_report_store##w##_noabort(uintptr_t addr) {                   \
+        static void *real;                                                    \
+        __afl_store_rep_t f = (__afl_store_rep_t)__afl_real_store_rep(        \
+            "__asan_report_store" #w "_noabort", &real);                      \
+        if (f) f(addr);                                                       \
+        __afl_store_abandon();                                                \
+    }
+__AFL_STORE_WRAP(1)
+__AFL_STORE_WRAP(2)
+__AFL_STORE_WRAP(4)
+__AFL_STORE_WRAP(8)
+__AFL_STORE_WRAP(16)
+#undef __AFL_STORE_WRAP
+
+__attribute__((visibility("hidden"))) __AFL_GCC_NO_COV
+void __asan_report_store_n_noabort(uintptr_t addr, uintptr_t size) {
+    static void *real;
+    __afl_store_rep_n_t f = (__afl_store_rep_n_t)__afl_real_store_rep(
+        "__asan_report_store_n_noabort", &real);
+    if (f) f(addr, size);
+    __afl_store_abandon();
+}
+#endif /* __AFL_STORE_ABANDON */
 #define abort() __afl_shim_abort()
 
 /* ── Forkserver ───────────────────────────────────────────────────────
