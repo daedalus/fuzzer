@@ -29,4 +29,5 @@ check ShimTable_no_reclaim   ShimTable     "Invariant NoDup is violated"        
 check ShimTable_no_wipe      ShimTable     "Invariant NoGhost is violated"       "negative control: no wipe on tag wrap"
 check ShimTableRace_cas      ShimTableRace "No error has been found"             "pass: CAS claim, the current code"
 check ShimTableRace_plain    ShimTableRace "Invariant LiveComplete is violated"  "negative control: pre-fix plain claim loses an edge"
+check ShimTableRace_giveup   ShimTableRace "Invariant DropMeansFull is violated" "negative control: SIMD probe drops an edge with slots free"
 exit $rc

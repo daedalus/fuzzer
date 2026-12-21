@@ -91,6 +91,18 @@ def check_c(parsed) -> list[str]:
                         "a store outside the CAS brings back the claim race"
                     )
 
+    # ShimTableRace.tla GiveUp: a lost claim goes on to the next slot. Returning the slot's
+    # result as the run's result ends the run there.
+    runs = fns.get("__afl_probe_run", [])
+    if not runs:
+        bad.append("__afl_probe_run not found")
+    for f in runs:
+        if re.search(r"\breturn\s+__afl_probe_slot\s*\(", parsed.text(f)):
+            bad.append(
+                "__afl_probe_run returns __afl_probe_slot's result: the code is ShimTableRace "
+                "GiveUp=TRUE (a lost claim drops the edge with slots free)"
+            )
+
     # ShimTable.tla Gens: the tag is 8 bits.
     if not re.search(
         r"#define\s+__AFL_GEN_MASK\s+0x[fF]{2}u?\b", parsed.src.decode("utf-8", "replace")

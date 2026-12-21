@@ -56,7 +56,7 @@ uint32_t ijon_hashstack(void);
  * they stay out of line and their branches became target edges (+3 guard
  * sites per IJON_SET, and hit counts that grow with call count). Own macro,
  * not the shim's __AFL_NO_COV: library TUs include this without the shim.
- * No-op at -O1+: the helpers fold away, code is byte-identical. */
+ * No-op at -O1+: the helpers fold away (_IJON_SITE handles long paths). */
 #if defined(__has_attribute)
 #if __has_attribute(no_sanitize_coverage)
 #define _IJON_NO_COV __attribute__((no_sanitize_coverage))
@@ -76,7 +76,19 @@ _IJON_NO_COV static inline uint32_t _ijon_site(uint32_t line, const char *file) 
     return h ^ (line * 0x9E3779B1u);
 }
 
-#define _IJON_SITE _ijon_site(__LINE__, __FILE__)
+/* Same id, never inlined. clang folds the loop above for up to 100
+ * characters; past that it was inlined as a loop, and sancov, which runs
+ * after inlining, gave the target +2 guards per annotation. */
+#define _IJON_FOLD_MAX 96
+
+_IJON_NO_COV __attribute__((noinline, unused)) static uint32_t
+_ijon_site_far(uint32_t line, const char *file) {
+    return _ijon_site(line, file);
+}
+
+#define _IJON_SITE                                                        \
+    (sizeof(__FILE__) - 1 <= _IJON_FOLD_MAX ? _ijon_site(__LINE__, __FILE__) \
+                                            : _ijon_site_far(__LINE__, __FILE__))
 #define _IJON_CONCAT2(x, y) x##y
 #define _IJON_CONCAT(x, y) _IJON_CONCAT2(x, y)
 #define _IJON_UNIQ_NAME() _IJON_CONCAT(_ijon_tmp_, __LINE__)

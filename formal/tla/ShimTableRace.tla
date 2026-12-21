@@ -8,12 +8,16 @@
 \*                claim that landed in between is overwritten and that edge vanishes with
 \*                the dropped counter at 0. TLC finds this in a few steps; the schedule was
 \*                replayed on the compiled shim (tests/test_shim_claim_race.py).
+\*   GiveUp = TRUE  __afl_probe_run's SSE2/AVX2 loop before 2026-12-21 (negative control):
+\*                a claim lost to another edge ended the run, a drop with slots still free.
+\*                `dropped` used to be one flag that excused any lost edge, so LiveComplete
+\*                could not see it; DropMeansFull does.
 \* tools/shim_table_drift.py checks the C still has the CAS. Counts are a plain
 \* read-modify-write in both; a lost bump is benign and not an invariant here.
 \* Single generation, no wipe: the race needs neither.
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Size, Window, NEdges, CMax, Home, Cas, Threads
+CONSTANTS Size, Window, NEdges, CMax, Home, Cas, GiveUp, Threads
 Edges == 1..NEdges
 \* cfg override: e1 and e2 collide at slot 3 (window wraps to 0); e3 homes at 0
 HomeDef == [e \in 1..3 |-> IF e = 3 THEN 0 ELSE 3]
@@ -48,7 +52,11 @@ Act(t) ==
          e == edge[t]
          sn == snap[t]
          moved == Cas /\ tab[s] # sn
-     IN IF moved
+     IN IF moved /\ GiveUp /\ tab[s].e \notin {0, e}
+          THEN /\ dropped' = dropped \cup {e}
+               /\ Done(t)
+               /\ UNCHANGED <<tab, fired, edge, idx, snap>>
+          ELSE IF moved
           THEN /\ pc' = [pc EXCEPT ![t] = "load"]            \* retry the same slot
                /\ UNCHANGED <<tab, fired, dropped, edge, idx, snap>>
           ELSE IF sn.e = 0 \/ sn.e = e
@@ -56,7 +64,7 @@ Act(t) ==
                  /\ Done(t)
                  /\ UNCHANGED <<fired, dropped, edge, idx, snap>>
             ELSE IF idx[t] + 1 = Window
-              THEN /\ dropped' = TRUE
+              THEN /\ dropped' = dropped \cup {e}
                    /\ Done(t)
                    /\ UNCHANGED <<tab, fired, edge, idx, snap>>
               ELSE /\ idx' = [idx EXCEPT ![t] = idx[t] + 1]
@@ -65,7 +73,7 @@ Act(t) ==
 
 Init == /\ tab = [s \in Slots |-> Empty]
         /\ fired = {}
-        /\ dropped = FALSE
+        /\ dropped = {}
         /\ pc = [t \in Threads |-> "idle"]
         /\ edge = [t \in Threads |-> 1]
         /\ idx = [t \in Threads |-> 0]
@@ -76,7 +84,9 @@ Spec == Init /\ [][Next]_vars
 
 \* Checked once every thread is between fires: an edge that fired is in the table or counted.
 Quiescent == \A t \in Threads : pc[t] = "idle"
-LiveComplete == Quiescent => \A e \in fired : dropped \/ \E s \in Slots : tab[s].e = e
+LiveComplete == Quiescent => \A e \in fired : e \in dropped \/ \E s \in Slots : tab[s].e = e
+\* Slots never empty within a generation, so a justified drop leaves its window full for good.
+DropMeansFull == \A e \in dropped : \A i \in 0..(Window - 1) : tab[(Home[e] + i) % Size].e # 0
 NoDup == \A s1, s2 \in Slots : (s1 # s2 /\ tab[s1].e # 0) => tab[s1].e # tab[s2].e
 
 \* Reachability witnesses (ShimTableRaceReach.cfg): each must be VIOLATED.
@@ -86,5 +96,7 @@ NoDup == \A s1, s2 \in Slots : (s1 # s2 /\ tab[s1].e # 0) => tab[s1].e # tab[s2]
 Reach_QuiescentFired    == ~(Quiescent /\ fired # {})
 Reach_QuiescentCollided == ~(Quiescent /\ \E e1, e2 \in fired : e1 # e2 /\ Home[e1] = Home[e2])
 Reach_TwoOccupied       == ~(\E s1, s2 \in Slots : s1 # s2 /\ tab[s1].e # 0 /\ tab[s2].e # 0)
+\*   DropMeansFull -> Reach_Dropped
+Reach_Dropped           == dropped = {}
 Reach_CasRetry          == ~(\E t \in Threads : pc[t] = "act" /\ tab[Slot(t)] # snap[t])
 ====
