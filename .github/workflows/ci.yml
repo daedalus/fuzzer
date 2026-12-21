@@ -6,9 +6,10 @@ on:
   pull_request:
     branches: [master]
 
-# A newer push to the same branch supersedes the running checks.
+# A newer push to a PR supersedes its checks. Each master commit gets its own
+# group: in a shared one, even a waiting run is cancelled by the next merge.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
