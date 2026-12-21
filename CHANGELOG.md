@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SIMD probe speed** (`afl_shim.c`, opt-in `__AFL_PROBE_ISA`): the lost-claim fix cost 5-13% on deep probes; the retry now redoes the run out of line, back at the earlier speed (ledger #228-#229). Default build unchanged.
 - **`afl_shim.c` / `ijon.h` review:** `strncmp`/`strncasecmp`/`wcsncmp` cmplog records stop at the first NUL; bytes after it made every call a new record. `ijon_disable_feedback()` also mutes the synthetic edges (compcov, value profile, dataflow, indirect call, alloc size). The opt-in SIMD probe no longer drops an edge after losing a claim race. IJON annotations in files with paths over 100 characters add no guards. Rebuild targets. Tests: `tests/test_regression_shim_review_2026_12_21.py`; TLA+: `ShimTableRace_giveup.cfg`.
 - **Leftover `fuzzer_crashsym_*.log`** (`core/crash_symbols.py`): a dropped `Fuzzer` removes its log at once, not at exit; sinks closed out of order no longer export an unlinked path; a forked child keeps its parent's file.
 - **`tools/nonce_audit.py`:** ECDSA digests longer than `n` are truncated, not reduced; bad records no longer hide findings or pass as clean (exit 2); keyless SM2 reuse and bias behind low-s signers are detected; `(r, n - s)` twins are not reuse. The nonce oracle's corpus now has valid signatures for mode `0x01`.

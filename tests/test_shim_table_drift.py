@@ -45,7 +45,7 @@ _MUTANTS = {
         lambda s: _in_fn(
             s,
             _RUN,
-            "if (__builtin_expect(__afl_probe_slot(area, start + at, edge_id, tag), 1)) return 1;",
+            "if (__afl_probe_slot(area, start + at, edge_id, tag)) return 1;",
             "return __afl_probe_slot(area, start + at, edge_id, tag);",
         ),
         "GiveUp=TRUE",

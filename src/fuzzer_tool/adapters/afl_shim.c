@@ -2216,10 +2216,12 @@ static inline int __afl_probe_vec(const struct __afl_entry *e, __m128i id, __m12
 #endif
 
 #if __AFL_PROBE_MODE != __AFL_PROBE_SCALAR
-/* Scalar walk of the n slots after a vector hit whose claim another thread
- * won: rare, and out of line to keep the vector loop small. */
-__AFL_NO_COV __attribute__((noinline, cold))
-static int __afl_probe_rest(struct __afl_entry *area, uint32_t start,
+/* Scalar redo of a whole run after another thread won a vector hit's claim.
+ * Slots never empty, so a redo settles where a resume would; resuming at the
+ * lost slot made clang carry its index through the vector loop (+5-13%).
+ * Not `cold`: that moved hot blocks too (+5-12% at load 0.13-0.50). */
+__AFL_NO_COV __attribute__((noinline))
+static int __afl_probe_redo(struct __afl_entry *area, uint32_t start,
                             uint32_t n, uint32_t edge_id, uint32_t tag) {
     for (uint32_t i = 0; i < n; i++)
         if (__afl_probe_slot(area, start + i, edge_id, tag)) return 1;
@@ -2253,8 +2255,8 @@ static inline int __afl_probe_run(struct __afl_entry *area, uint32_t start,
         if (!m) continue;
 
         uint32_t at = i + (uint32_t)(__builtin_ctz(m) >> 1);
-        if (__builtin_expect(__afl_probe_slot(area, start + at, edge_id, tag), 1)) return 1;
-        return __afl_probe_rest(area, start + at + 1, n - at - 1, edge_id, tag);
+        if (__afl_probe_slot(area, start + at, edge_id, tag)) return 1;
+        return __afl_probe_redo(area, start, n, edge_id, tag);
     }
 
     for (; i < n; i++)
