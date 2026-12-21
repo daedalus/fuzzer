@@ -1774,6 +1774,8 @@ Stdlib replacement for the `sympy.ntheory` subset (Hard Rule 51); deterministic,
 
 Above ~3.3e24 `is_prime` also runs a strong Lucas test (Selfridge method A, `_strong_lucas`), so the large-n path is Baillie-PSW plus the fixed extra bases; no BPSW counterexample is known. `jacobi`/`kronecker` use the reciprocity loop (no factoring); `nthroot_mod` needs a prime modulus and inherits `discrete_log`'s limits when `gcd(k, p-1) > 1`.
 
+`solve_kabc(k, a, b, c, n)` solves `k ≡ a + b·c (mod n)` for whichever of `k, a, b, c` is `None`; returns `(x0, step)` (solutions `x0 + j·step` in `[0, n)`) or `None`. `k`/`a`: one residue. `b`/`c`: `lin_cong` (`g = gcd(coef, n)`, none unless `g | rhs`, `g` solutions). `core/affine_mod.solve` calls `lin_cong` directly: through `solve_kabc` the `match` dispatch cost ~35% on that function. Unknown `n` not covered. Not vectorized: scalar big-int.
+
 `prime_inject` (regularity) writes boundary primes, Carmichael numbers, strong pseudoprimes, Mersenne/Fermat primes, prime squares and semiprimes into an aligned 1/2/4/8-byte slot. Table built once per width from `numtheory`. No A/B yet; no existing module calls `numtheory` besides the operator.
 
 ### Poly1305 tag repair (`core/mutations/poly1305_fix.py`, `--poly1305-key`)

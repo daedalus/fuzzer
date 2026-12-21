@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from enum import Enum
 from math import gcd
 
-from fuzzer_tool.core.numtheory import modinv
+from fuzzer_tool.core.numtheory import lin_cong
 
 # x -> operand ``v`` read from one run with the field set to x; None when
 # the compare was not reached.
@@ -304,12 +304,9 @@ def solve(model: AffineMod | Ramp, target: int, width_bits: int, near: int = 0) 
     if not 0 <= target < m:
         return []
 
-    a = model.a % m
-    g = gcd(a, m)
-    rhs = (target - model.b) % m
-    if rhs % g:
+    sol = lin_cong(model.a, target - model.b, m)
+    if sol is None:
         return []
 
-    period = m // g
-    x0 = (rhs // g) * modinv(a // g, period) % period if period > 1 else 0
+    x0, period = sol
     return _class_members(x0, period, top, near)
