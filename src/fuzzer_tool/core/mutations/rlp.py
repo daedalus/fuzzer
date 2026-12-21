@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from fuzzer_tool.core.mutations.generic import MAX_NEST_DEPTH, _swap_pair
-from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
+from fuzzer_tool.core.rand_pool import RandPool
 
 STRING_HEADER_BYTE = 0x80
 LIST_HEADER_BYTE = 0xC0
@@ -44,8 +44,10 @@ EDGE_BYTES = (0x00, 0x01, 0x02, 0x03, 0x7F, 0x80, 0x81, 0xB7, 0xB8, 0xBF, 0xC0, 
 RANDOM_DEPTH_MAX = 4
 RANDOM_CHILDREN_MAX = 8
 RANDOM_LEAF_MAX = 16
-LIST_PROB = 0.6
-CONTINUE_PROB = 0.7
+# Odds as (K, N), drawn as randint(0, N - 1) < K: a bounded draw keeps the
+# operator enumerable, random() < p does not.
+LIST_ODDS = (3, 5)
+CONTINUE_ODDS = (7, 10)
 
 
 @dataclass
@@ -268,6 +270,12 @@ def _slots(stream: RLPStream) -> Iterator[tuple[list[RLPNode], int]]:
             pending.extend((children, i) for i in range(len(children)))
 
 
+def _hit(rng: RandPool, odds: tuple[int, int]) -> bool:
+    """True K times in N for *odds* = (K, N)."""
+    hits, sides = odds
+    return rng.randint(0, sides - 1) < hits
+
+
 def _payload_len(node: RLPNode) -> int:
     if node.children is None:
         return len(node.payload or b"")
@@ -314,7 +322,9 @@ class RlpMutator:
     )
 
     def __init__(self, seed: int | None = None) -> None:
-        self._rng = get_default_rand_pool() if seed is None else RandPool(seed=seed)
+        # One pool per mutator, as in the sibling formats; a caller's ``rng=``
+        # wins for that call.
+        self._rng = RandPool(seed=seed)
 
     def mutate(self, data: bytes, max_len: int = 4096, rng: RandPool | None = None) -> bytes:
         self._rng = rng if rng is not None else self._rng
@@ -334,14 +344,14 @@ class RlpMutator:
         raw = bytearray(leaf.payload or b"")
         if not raw:
             raw.extend(self._rng.randbytes(self._rng.randint(1, 8)))
-        elif self._rng.random() < 0.5:
+        elif self._rng.randint(0, 1) == 0:
             raw[self._rng.randint(0, len(raw) - 1)] = cast("int", self._rng.choice(EDGE_BYTES))
-        elif self._rng.random() < 0.5:
+        elif self._rng.randint(0, 1) == 0:
             del raw[self._rng.randint(0, len(raw) - 1)]
         else:
             raw.insert(self._rng.randint(0, len(raw)), self._rng.randint(0, 0xFF))
         leaf.payload = bytes(raw)
-        if self._rng.random() < 0.5:
+        if self._rng.randint(0, 1) == 0:
             _repair(leaf)  # ancestors may keep a stale length: on purpose
         return serialize_rlp(stream)
 
@@ -351,7 +361,7 @@ class RlpMutator:
         if not nodes:
             return serialize_rlp(stream)
         node = cast("RLPNode", self._rng.choice(nodes))
-        if self._rng.random() < 0.5:
+        if self._rng.randint(0, 1) == 0:
             node.header = _make_header(_payload_len(node), node.is_list, node.payload)
         else:
             headers = LIST_HEADERS if node.is_list else STRING_HEADERS
@@ -365,7 +375,7 @@ class RlpMutator:
             return serialize_rlp(stream)
         leaf = cast("RLPNode", self._rng.choice(leaves))
         raw = leaf.payload or b""
-        if raw and self._rng.random() < 0.5:
+        if raw and self._rng.randint(0, 1) == 0:
             raw = raw[: self._rng.randint(0, len(raw))]
         else:
             raw += self._rng.randbytes(self._rng.randint(1, RANDOM_LEAF_MAX))
@@ -410,7 +420,7 @@ class RlpMutator:
         container, index, children = cast(
             "tuple[list[RLPNode], int, list[RLPNode]]", self._rng.choice(slots)
         )
-        if self._rng.random() < 0.5:
+        if self._rng.randint(0, 1) == 0:
             container[index] = children[self._rng.randint(0, len(children) - 1)]
         else:
             container[index : index + 1] = children
@@ -431,7 +441,7 @@ class RlpMutator:
 
     def _random_node(self, depth: int, budget: int) -> RLPNode:
         rng = self._rng
-        if depth >= RANDOM_DEPTH_MAX or budget <= 1 or rng.random() >= LIST_PROB:
+        if depth >= RANDOM_DEPTH_MAX or budget <= 1 or not _hit(rng, LIST_ODDS):
             size = rng.randint(0, min(RANDOM_LEAF_MAX, max(0, budget - 1)))
             payload = rng.randbytes(size)
             return RLPNode(_make_header(size, False, payload), payload=payload)
@@ -439,7 +449,7 @@ class RlpMutator:
         children: list[RLPNode] = []
         remaining = budget - 1
         while remaining > 0 and len(children) < RANDOM_CHILDREN_MAX:
-            if children and rng.random() >= CONTINUE_PROB:
+            if children and not _hit(rng, CONTINUE_ODDS):
                 break
             child = self._random_node(depth + 1, remaining)
             size = len(_serialize_node(child))
