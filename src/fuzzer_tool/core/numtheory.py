@@ -4,6 +4,7 @@ Hard Rule 51: no sympy/gmpy.  Everything is integer-only and deterministic
 (no RNG: Pollard-rho restarts walk ``c = 1, 2, 3, ...``).
 
     egcd / modinv / crt           Bezout, inverses, Chinese remainder
+    lin_cong / solve_kabc         b*x == r (mod n); k == a + b*c (mod n), any one unknown
     euclid_steps                  gcd division count (Lame: Fibonacci pairs worst)
     is_prime / next_prime / ...   Miller-Rabin, fixed bases (+ strong Lucas, BPSW, above 3.3e24)
     jacobi / legendre / kronecker symbols; quadratic_residues
@@ -99,6 +100,45 @@ def crt(mods: Sequence[int], rems: Sequence[int]) -> tuple[int, int] | None:
         x = (x + m * ((ri - x) // g * p % (mi // g))) % lcm
         m = lcm
     return x, m
+
+
+def lin_cong(coef: int, rhs: int, n: int) -> tuple[int, int] | None:
+    """Solve ``coef * x == rhs (mod n)`` as ``(x0, step)``: x = x0 + j*step, or None.
+
+    Example: ``4x == 2 (mod 6)`` -> ``(2, 3)``; ``4x == 1 (mod 6)`` -> None.
+    """
+    g = math.gcd(coef % n, n)
+    if rhs % g:
+        return None
+
+    step = n // g
+    return (rhs // g) * modinv(coef // g, step) % step, step
+
+
+def solve_kabc(
+    k: int | None, a: int | None, b: int | None, c: int | None, n: int
+) -> tuple[int, int] | None:
+    """Solve ``k == a + b*c (mod n)`` for the one argument passed as None.
+
+    Returns ``(x0, step)``: the solutions in ``[0, n)`` are ``x0, x0 + step, ...``
+    (``n // step`` of them), or None when there are none. Operands may be
+    negative or unreduced. Example: ``solve_kabc(2, 0, 4, None, 6)`` -> ``(2, 3)``.
+    """
+    if n < 1:
+        raise ValueError(f"modulus must be positive, got {n}")
+
+    # k and a are additive: one residue. b and c multiply: a linear congruence.
+    match (k, a, b, c):
+        case (None, int() as a_, int() as b_, int() as c_):
+            return (a_ + b_ * c_) % n, n
+        case (int() as k_, None, int() as b_, int() as c_):
+            return (k_ - b_ * c_) % n, n
+        case (int() as k_, int() as a_, None, int() as c_):
+            return lin_cong(c_, k_ - a_, n)
+        case (int() as k_, int() as a_, int() as b_, None):
+            return lin_cong(b_, k_ - a_, n)
+
+    raise ValueError("exactly one of k, a, b, c must be None")
 
 
 def _mr_witness(n: int, d: int, s: int, a: int) -> bool:
