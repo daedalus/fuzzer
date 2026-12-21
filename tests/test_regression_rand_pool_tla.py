@@ -9,6 +9,7 @@ Controls:
 * each invariant fails on a planted bad ``Init`` state (non-vacuity);
 * mutated ASTs of the real methods fail a named invariant, and an identity
   mutation (parse -> unparse -> parse) does not (Hard Rule 46);
+* dropping any one lock fails an invariant under a single preemption;
 * the token shim leaves control flow unchanged: a real-numpy replay walks the
   same abstract cursor states.
 """
@@ -132,6 +133,8 @@ def test_explored_graph_is_clean_and_reaches_every_phase():
     assert {s["owner"] for s in states} >= {"none", "t1", "t2"}
     assert any(s["used"] == frozenset(range(trp.N)) for s in states), "batch fully drained"
     assert all(edges[k] for k in seen), "every state has a successor"
+    assert {s["safe"] for s in states} == {True, False}
+    assert {s["owner"] for s in states if s["safe"]} == {"none"}, "a shared pool has no owner"
 
 
 def test_exploration_is_deterministic():
@@ -168,6 +171,7 @@ _MUTANTS = {
     "OwnerRefills": lambda: _bad(foreign=True),
     "NoUncaught": lambda: _bad(crash=True),
     "NoClone": lambda: _bad(clone=True),
+    "SharedServes": lambda: _bad(refused=True),
 }
 
 
@@ -191,18 +195,24 @@ def test_identity_mutation_is_clean(monkeypatch, name):
     assert _violations_with(monkeypatch, name, _identity) == set()
 
 
+@pytest.mark.parametrize("name", ["_reseed_locked", "_inject_locked", "__deepcopy__", "_draw"])
+def test_identity_locked_bodies_clean(monkeypatch, name):
+    """Control for the lock and preemption mutants."""
+    assert _violations_with(monkeypatch, name, _identity) == set()
+
+
 def test_reseed_keeping_cursor_serves_old_stream(monkeypatch):
-    got = _violations_with(monkeypatch, "reseed", _drop("self._idx = _POOL_ENTRIES"))
+    got = _violations_with(monkeypatch, "_reseed_locked", _drop("self._idx = _POOL_ENTRIES"))
     assert "NoStaleDraw" in got
 
 
 def test_reseed_keeping_mirror_lies_to_readers(monkeypatch):
-    got = _violations_with(monkeypatch, "reseed", _drop("self._pool_l = []"))
+    got = _violations_with(monkeypatch, "_reseed_locked", _drop("self._pool_l = []"))
     assert {"ReaderContract", "FreshBatch"} <= got
 
 
 def test_inject_keeping_cursor_serves_old_stream(monkeypatch):
-    got = _violations_with(monkeypatch, "inject_entropy", _drop("self._idx = _POOL_ENTRIES"))
+    got = _violations_with(monkeypatch, "_inject_locked", _drop("self._idx = _POOL_ENTRIES"))
     assert "NoStaleDraw" in got
 
 
@@ -239,6 +249,60 @@ def test_refill_without_owner_check_lets_threads_refill(monkeypatch):
 def test_starved_retry_keeping_mirror_lies_to_readers(monkeypatch):
     got = _violations_with(monkeypatch, "_refill", _drop("self._pool_l = []"))
     assert "ReaderContract" in got
+
+
+# ── preemption: one mutant per lock ─────────────────────────────────
+
+
+def _unlocked(node):
+    """Inline every ``with lock:`` body: the call runs unguarded."""
+
+    def edit(stmts):
+        return [t for s in stmts for t in (s.body if isinstance(s, ast.With) else [s])]
+
+    return _Body(edit).visit(node)
+
+
+@pytest.mark.parametrize(
+    ("name", "invariant"),
+    [
+        ("reseed", "NoUncaught"),  # the 2026-12-21 bug: IndexError on the cleared mirror
+        ("inject_entropy", "NoUncaught"),
+        ("__deepcopy__", "NoClone"),  # torn copy
+        ("_draw", "NoReuse"),
+        ("_take", "NoReuse"),
+        ("randbytes", "NoReuse"),
+    ],
+)
+def test_regression_unlocked_call_races(monkeypatch, name, invariant):
+    assert invariant in _violations_with(monkeypatch, name, _unlocked)
+
+
+def test_regression_owner_check_refuses_shared_pool(monkeypatch):
+    """The 2026-12-21 bug: ``python -X dev`` broke the pool built for sharing."""
+    old = "if _THREAD_CHECK and self._shared_lock is None:\n    self._check_owner()"
+    fix = _replace(old, "if _THREAD_CHECK:\n    self._check_owner()")
+    assert "SharedServes" in _violations_with(monkeypatch, "_refill", fix)
+
+
+def test_nested_lock_is_a_deadlock(monkeypatch):
+    """Adversarial: a locked body calling a public method hangs a real Lock."""
+    fix = _replace("self._pool_l = []", "self.reseed(seed)")
+    assert "NoUncaught" in _violations_with(monkeypatch, "_reseed_locked", fix)
+
+
+def test_races_block_and_overtake(monkeypatch):
+    """Control: rivals both hit held locks and run between sections."""
+    outcomes = set()
+    next_at = trp._Race.next_at
+
+    def spy(race):
+        outcomes.add(race.blocked)
+        return next_at(race)
+
+    monkeypatch.setattr(trp._Race, "next_at", spy)
+    trp.explore()
+    assert outcomes == {True, False}
 
 
 # ── real code replay ────────────────────────────────────────────────

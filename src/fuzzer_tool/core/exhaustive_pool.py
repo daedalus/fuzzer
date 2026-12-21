@@ -97,7 +97,10 @@ census in ``tests/test_exhaustive_pool.py``.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Sequence
+
+from fuzzer_tool.core.rand_pool import _SEQUENCE_TYPES, _shannon_entropy
 
 #: Default cap on the number of bounded draws in a single run. A run that
 #: needs more is reported rather than truncated, since a truncated path is
@@ -491,6 +494,8 @@ class ExhaustivePool:
         n = len(seq)
         if n == 0:
             raise IndexError("cannot choose from empty sequence")
+        if not math.isfinite(sum(weights)):
+            raise ValueError("weighted_choice: weights must sum to a finite total")
         reachable = [i for i in range(n) if i >= len(weights) or weights[i] > 0]
         if not reachable:
             raise IndexError("every weight is zero; no element is reachable")
@@ -517,7 +522,7 @@ class ExhaustivePool:
         Sequential draws without replacement -- bounds n, n-1, ..., so the
         tree is n!/(n-k)! wide rather than n**k.
         """
-        is_seq = isinstance(population, list | tuple | bytes | bytearray | range)
+        is_seq = isinstance(population, _SEQUENCE_TYPES)
         n = len(population) if is_seq else population
         if k > n:
             k = n
@@ -575,8 +580,6 @@ class ExhaustivePool:
         """
         if data is None:
             raise RuntimeError("ExhaustivePool never refills; pass bytes to measure")
-        from fuzzer_tool.core.rand_pool import _shannon_entropy
-
         return _shannon_entropy(data)
 
     # ── Bulk draws: finite, but combinatorial ────────────────────────
