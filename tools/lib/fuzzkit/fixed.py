@@ -19,6 +19,7 @@ E_SHNUM = 0x3C
 E_SHSTRNDX = 0x3E
 TRUNCATE_POINTS = 8
 HUGE_LINE = 1 << 20
+SHENTSIZE_SHORT = 40  # sh_link (+40) falls outside the entry
 
 
 def _run(cases: list[tuple[str, str, bytes]]) -> list[corpus.Failure]:
@@ -49,6 +50,7 @@ def _elf_cases() -> list[tuple[str, bytes]]:
             (f"{name}_shoff_end", _patched(base, E_SHOFF, "<Q", len(base))),
             (f"{name}_shnum_max", _patched(base, E_SHNUM, "<H", 0xFFFF)),
             (f"{name}_shentsize_0", _patched(base, E_SHENTSIZE, "<H", 0)),
+            (f"{name}_shentsize_40", _patched(base, E_SHENTSIZE, "<H", SHENTSIZE_SHORT)),
             (f"{name}_shstrndx_oob", _patched(base, E_SHSTRNDX, "<H", 0xFFFE)),
         ]
 

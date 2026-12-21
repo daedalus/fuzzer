@@ -78,6 +78,16 @@ class TestTargets:
     def test_garbage_elf_is_handled(self):
         assert targets.run_target("elf_bytes", b"\x7fELF" + b"\xff" * 200) is None
 
+    @pytest.mark.parametrize("reader", ["plt_map", "needed_libs", "trace_pc_call_sites"])
+    def test_falsify_elf_suite_reaches_reader(self, reader, monkeypatch):
+        # A reader the suite never calls hides its crashes.
+        monkeypatch.setattr(targets.elf, reader, _raise(struct.error))
+        data = corpus.elf_seeds()[0]
+
+        found = [targets.run_target(t, data) for t in ("elf_bytes", "elf_path")]
+
+        assert any(d and "reintroduced" in d for d in found)
+
     def test_state_load_never_raises(self):
         assert targets.run_target("state", b"not a pickle") is None
 
@@ -237,6 +247,39 @@ def _break_delta(mp):
     mp.setattr(regress, "apply_delta_v2", _raise(ValueError))
 
 
+def _break_nest_cap(mp):
+    for mod in (regress.webm, regress.isobmff, regress.avif, regress.webp):
+        mp.setattr(mod, "MAX_NEST_DEPTH", 1 << 30)
+
+
+def _break_tiff_endian(mp):
+    parse = regress.parse_tiff
+    mp.setattr(regress, "parse_tiff", lambda d: None if d[:2] == b"MM" else parse(d))
+
+
+def _break_ks_rescale(mp):
+    cdf = regress.ks_exact_cdf
+    mp.setattr(regress, "ks_exact_cdf", lambda n, d: cdf(n, d) * 1e140)
+
+
+class _AbsoluteFloor(regress.ReplicatorScheduler):
+    """Per-arm floor of `rate`, not `rate / n` (the original bug)."""
+
+    @property
+    def mutation_rate(self) -> float:
+        return self._rate * len(self.operators)
+
+    @mutation_rate.setter
+    def mutation_rate(self, rate: float) -> None:
+        self._rate = rate
+
+
+def _split_frame(pc: int, text: str):
+    """`operator|` shifts every later field by one (the original bug)."""
+    fn, path, line, module, off = text.split("|")[:5]
+    return regress.crash_symbols.SymFrame(pc, fn, path, int(line or 0), module, 0)
+
+
 # One breaker per mutator: patch the fixed code back into a failing shape.
 _BREAKERS = {
     "rp_batch": lambda mp: mp.setattr(RandPool, "random_list", lambda _s, _n: []),
@@ -331,6 +374,30 @@ _BREAKERS = {
     "state_allowlist": lambda mp: mp.setattr(
         regress.state_store, "allowed_global", lambda _m, _n, extra=frozenset(): True
     ),
+    "nest_depth": _break_nest_cap,
+    "avi_roundtrip": lambda mp: mp.setattr(
+        regress.magicyuv.AviChunk,
+        "to_bytes",
+        lambda c: c.fourcc + c.chunk_size.to_bytes(4, "little") + c.data,
+    ),
+    "tiff_endian": _break_tiff_endian,
+    "comp_algo": lambda mp: mp.setattr(
+        regress.mkv_codec_cfg,
+        "_comp_algo_positions",
+        lambda e: [i for i in range(len(e.data) - 1) if e.data[i : i + 2] == b"\x42\x54"],
+    ),
+    "elf_shdr": lambda mp: mp.setattr(targets.elf, "_SHDR_FULL", targets.elf._ELF64_SHDR_MIN),
+    "ks_rescale": _break_ks_rescale,
+    "replicator_floor": lambda mp: mp.setattr(regress, "ReplicatorScheduler", _AbsoluteFloor),
+    "crash_record": lambda mp: mp.setattr(regress.crash_symbols, "_parse_frame", _split_frame),
+    "rp_gamma": lambda mp: mp.setattr(
+        RandPool, "gammavariate_array", lambda s, a, b: s._rng.gamma(a) / regress.np.asarray(b)
+    ),
+    "rp_nonfinite": lambda mp: mp.setattr(RandPool, "weighted_choice", lambda _s, q, _w: q[-1]),
+    "rp_int64": lambda mp: mp.setattr(
+        RandPool, "randint_list", lambda s, a, b, n: [s.randint(a, b) - (1 << 64) for _ in range(n)]
+    ),
+    "rp_clone": lambda mp: mp.setattr(RandPool, "__deepcopy__", _raise(TypeError)),
 }
 
 

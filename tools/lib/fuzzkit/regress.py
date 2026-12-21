@@ -112,10 +112,35 @@ pinned unit-test case, is caught.
 |              |   (test_regression_stderr_crash_spoof.py)                     |
 | state_allowlist | crafted --resume pickle ran attacker code                  |
 |              |   (test_regression_pickle_load_rce.py)                        |
+| nest_depth   | deep boxes recursed past the limit; cap must stay lossless    |
+|              |   (test_regression_deep_nesting.py)                           |
+| avi_roundtrip | AVI pads / tail lost; short vprp header raised                |
+|              |   (test_regression_magicyuv_bounds.py)                        |
+| tiff_endian  | big-endian TIFF never parsed                                  |
+|              |   (test_regression_tiff_big_endian.py)                        |
+| comp_algo    | ContentCompAlgo id cut at the leaf end raised IndexError      |
+|              |   (test_regression_deep_nesting.py)                           |
+| elf_shdr     | 40-63 B section entries / hostile payloads raised             |
+|              |   (test_regression_elf_tla.py)                                |
+| ks_rescale   | exact KS CDF inflated by 1e140 per underflow rescale          |
+|              |   (test_regression_ks_exact_cdf_rescale.py)                   |
+| replicator_floor | absolute floor pinned the population at uniform               |
+|              |   (test_regression_op_replicator_floor.py)                    |
+| crash_record | torn / glued SYM records, `operator|` field shift             |
+|              |   (test_regression_crash_symbols_tla.py)                      |
+| rp_gamma     | scalar shape drawn once for every rate                        |
+|              |   (test_regression_rand_pool_review_2026_12_21.py)            |
+| rp_nonfinite | NaN / inf weights always picked the last element              |
+|              |   (test_regression_rand_pool_review_2026_12_21.py)            |
+| rp_int64     | randint_list wrapped past int64                               |
+|              |   (test_regression_rand_pool_review_2026_12_21.py)            |
+| rp_clone     | deepcopy raised on the lock / dropped base slots              |
+|              |   (test_rand_pool.py)                                         |
 """
 
 from __future__ import annotations
 
+import copy
 import functools
 import gzip
 import inspect
@@ -139,6 +164,7 @@ from fuzzer_tool.adapters.process import CRASH_STDERR_MARKERS
 from fuzzer_tool.adapters.track_parser import cond_tuples_from_cmplog_text
 from fuzzer_tool.core import (
     colorization,
+    crash_symbols,
     crc_engine,
     edge_tracker,
     gf2_common,
@@ -177,8 +203,21 @@ from fuzzer_tool.core.grammar import _SIMPLE_ESCAPES as GRAMMAR_SIMPLE
 from fuzzer_tool.core.grammar import decode_quoted_literal
 from fuzzer_tool.core.hash_inverse import xxh64_collide
 from fuzzer_tool.core.int_checksum_solver import _modal_value
+from fuzzer_tool.core.ks_pvalue import ks_exact_cdf
 from fuzzer_tool.core.lineage import LineageTree
-from fuzzer_tool.core.mutations import generic, lz4, murmur3, parity, structured
+from fuzzer_tool.core.mutations import (
+    avif,
+    generic,
+    isobmff,
+    lz4,
+    magicyuv,
+    mkv_codec_cfg,
+    murmur3,
+    parity,
+    structured,
+    webm,
+    webp,
+)
 from fuzzer_tool.core.mutations.generic import parse_dict_line
 from fuzzer_tool.core.mutations.hackers_delight import snoob, snoob_prev
 from fuzzer_tool.core.mutations.tiff import TiffMutator, parse_tiff
@@ -189,6 +228,7 @@ from fuzzer_tool.core.mutations.vu64 import (
 )
 from fuzzer_tool.core.percolation import CoverageRegime
 from fuzzer_tool.core.rand_pool import _POOL_ENTRIES, RandPool
+from fuzzer_tool.core.schedulers.op_replicator import ReplicatorScheduler
 from fuzzer_tool.core.set_cover import min_cover
 from fuzzer_tool.core.similarity import (
     _levenshtein_align_numpy,
@@ -202,11 +242,59 @@ from fuzzer_tool.services.corpus_manager import CorpusManager
 from fuzzer_tool.services.import_corpus import import_from_libfuzzer
 from fuzzer_tool.services.operators import _fold_bits
 
+from . import targets
 from .corpus import err
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+
+# Captured at import so a patched cap is caught, not followed.
+NEST_CAP = generic.MAX_NEST_DEPTH
+NEST_MAX = 1500  # past the interpreter's recursion limit
+NEST_SHALLOW = 8
+AVI_CHUNKS_MAX = 6
+AVI_BODY_MAX = 40
+AVI_TAIL_MAX = 7  # a chunk header is 8 bytes
+VPRP_MAX = 32
+TIFF_ENTRIES_MAX = 20
+U16_MAX = 0xFFFF
+COMP_ALGO_ID = b"\x42\x54"
+COMP_ALGO_LEN = 4  # id (2), size (1), value (1)
+# ELF64 section header: 64 B; sh_link at +40, sh_entsize at +56.
+SHDR_SHORT = 40
+SHDR_FULL = 64
+SHDR_TYPES = (1, 2, 3, 4, 6, 7, 11, 0x6FFFFFFE)
+SHDR_NAMES = (
+    b".text",
+    b".plt",
+    b".rela.plt",
+    b".dynsym",
+    b".dynstr",
+    b".symtab",
+    b".gnu.version_r",
+)
+SHF_ALLOC_EXEC = 0x6
+EM_X86_64 = 62
+# KS: the rescale guard fires below 1e-140; 1e-300 is near underflow.
+KS_N_MIN = 100
+KS_N_MAX = 140
+KS_EXP_PLAIN = (100, 135)
+KS_EXP_RESCALED = (145, 290)
+KS_TOL = 1e-9
+REPL_OPS_MIN = 50
+REPL_OPS_MAX = 450
+REPL_WINDOW = 10
+REPL_WINDOWS = 100
+REPL_RATE = 0.02
+SYM_TOKEN = "abcXYZ_~<> \r\x0c\x85"  # splitlines() breaks on the last three
+SYM_FRAMES_MAX = 6
+GAMMA_MAX = 40
+BAD_WEIGHTS = (float("nan"), float("inf"))
+OVERFLOW_WEIGHT = 1e308  # two of them sum to inf
+INT_EDGES = (-(1 << 64), -(1 << 63), 1 << 63, 1 << 64)
+INT_WIDTHS = (2, 20, 256, 257, 1000)
+CLONE_BYTES = 64
 
 # Mirror of `_predict_effect`'s confidence gate; the oracle re-derives it.
 PREDICT_CONFIDENCE = 0.3
@@ -2274,6 +2362,385 @@ def _reg_state_allowlist(rng: RandPool, workdir: Path) -> str | None:
     return None
 
 
+# ── parsers, stats and pools fixed 2026-12-14 .. 2026-12-21 ──────────────────
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I", 8 + len(payload)) + kind + payload
+
+
+def _nest_boxes(kind: bytes, levels: int) -> bytes:
+    data = _box(b"free", b"x")
+    for _ in range(levels):
+        data = _box(kind, data)
+    return data
+
+
+def _nest_webm(levels: int) -> bytes:
+    """EBML header, then a Segment of nested TrackEntry elements."""
+    body = b""
+    for _ in range(levels):
+        body = b"\xae" + webm._encode_size_vint(len(body)) + body
+    segment = b"\x18\x53\x80\x67" + webm._encode_size_vint(len(body))
+    return b"\x1a\x45\xdf\xa3\x80" + segment + body
+
+
+def _nest_webp(levels: int) -> bytes:
+    data = b""
+    for _ in range(levels):
+        payload = bytes(16) + data  # ANMF: 16 bytes of frame header
+        data = b"ANMF" + struct.pack("<I", len(payload)) + payload
+    return b"RIFF" + struct.pack("<I", 4 + len(data)) + b"WEBP" + data
+
+
+# (name, parse, serialize, build(levels))
+_NESTED = (
+    ("webm", webm.parse_webm, webm.serialize_webm, _nest_webm),
+    (
+        "isobmff",
+        isobmff.parse_boxes,
+        isobmff.serialize_boxes,
+        functools.partial(_nest_boxes, b"moov"),
+    ),
+    (
+        "avif",
+        lambda d: avif._parse_boxes(d, 0, len(d)),
+        isobmff.serialize_boxes,
+        functools.partial(_nest_boxes, b"iprp"),
+    ),
+    ("webp", webp.parse_webp, webp.serialize_webp, _nest_webp),
+)
+
+
+def _tree_depth(nodes) -> int:
+    best, stack = 0, [(n, 1) for n in nodes]
+    while stack:
+        node, level = stack.pop()
+        best = max(best, level)
+        stack.extend((c, level + 1) for c in node.children)
+    return best
+
+
+def _reg_nest_depth(rng: RandPool, _workdir: Path) -> str | None:
+    """Nesting past the cap stays bounded and lossless; ordinary nesting is kept."""
+    name, parse, serialize, build = rng.choice(_NESTED)
+    data = build(rng.randint(NEST_CAP + 2, NEST_MAX))
+    nodes = parse(data)
+
+    depth = _tree_depth(nodes)
+    if depth > NEST_CAP + 1:
+        return f"{name} parsed {depth} levels, cap {NEST_CAP}"
+    if bytes(serialize(nodes)) != data:
+        return f"{name} round-trip changed the bytes"
+
+    shallow = rng.randint(1, NEST_SHALLOW)
+    if _tree_depth(parse(build(shallow))) < shallow:
+        return f"{name} truncated {shallow} ordinary levels"
+    return None
+
+
+def _riff_avi(body: bytes) -> bytes:
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"AVI " + body
+
+
+def _avi_chunk(rng: RandPool, declared_extra: int = 0) -> bytes:
+    """One chunk with a random pad byte after an odd body."""
+    data = rng.randbytes(rng.randint(0, AVI_BODY_MAX))
+    pad = rng.randbytes(len(data) % 2)
+    size = struct.pack("<I", len(data) + declared_extra)
+    return rng.choice((b"vprp", b"strh", b"JUNK")) + size + data + pad
+
+
+def _reg_avi_roundtrip(rng: RandPool, _workdir: Path) -> str | None:
+    """AVI chunks round-trip byte for byte; short vprp headers are left alone."""
+    chunks = b"".join(_avi_chunk(rng) for _ in range(rng.randint(1, AVI_CHUNKS_MAX)))
+    tail = rng.randbytes(rng.randint(1, AVI_TAIL_MAX))
+    overlong = _avi_chunk(rng, declared_extra=rng.randint(1, U16_MAX))
+    for label, body in (("tail", chunks + tail), ("overlong", chunks + overlong)):
+        raw = _riff_avi(body)
+        parsed = magicyuv.parse_avi_chunks(raw)
+        if parsed is None or magicyuv.serialize_avi_chunks(*parsed) != raw:
+            return f"{label}: round-trip changed the bytes"
+
+    size = rng.randint(0, VPRP_MAX)
+    op = rng.choice(("_mutate_width", "_mutate_height", "_mutate_stride"))
+    chunk = magicyuv.AviChunk(b"vprp", size, bytes(size))
+    getattr(magicyuv.MagicYUVMutator(seed=1), op)(b"AVI ", [chunk], FORMAT_MAX_LEN)
+    if len(chunk.data) != size:
+        return f"{op} resized a {size}-byte header to {len(chunk.data)}"
+    return None
+
+
+def _reg_tiff_endian(rng: RandPool, _workdir: Path) -> str | None:
+    """One IFD packed in both byte orders parses to the same entries."""
+    rows = [
+        (
+            rng.randint(0, U16_MAX),
+            rng.randint(0, U16_MAX),
+            rng.randrange(U32_SPAN),
+            rng.randrange(U32_SPAN),
+        )
+        for _ in range(rng.randint(1, TIFF_ENTRIES_MAX))
+    ]
+    for mark, end, other in ((b"II", "<", ">"), (b"MM", ">", "<")):
+        ifd = struct.pack(f"{end}H", len(rows)) + b"".join(
+            struct.pack(f"{end}HHII", *row) for row in rows
+        )
+        header = parse_tiff(mark + struct.pack(f"{end}HI", TIFF_MAGIC, 8) + ifd)
+        if header is None:
+            return f"{mark.decode()} rejected"
+        if [(e.tag, e.type_num, e.count, e.value_offset) for e in header.ifd_entries] != rows:
+            return f"{mark.decode()} entries differ from the packed ones"
+        if parse_tiff(mark + struct.pack(f"{other}HI", TIFF_MAGIC, 8) + ifd) is not None:
+            return f"{mark.decode()} accepted the other order's magic"
+    return None
+
+
+def _reg_comp_algo(rng: RandPool, _workdir: Path) -> str | None:
+    """Only ContentCompAlgo entries that fit whole in the leaf are offered."""
+    body = b"".join(
+        rng.choice((COMP_ALGO_ID, COMP_ALGO_ID + b"\x81\x00", rng.randbytes(1)))
+        for _ in range(rng.randint(0, AVI_BODY_MAX))
+    )
+    data = body + COMP_ALGO_ID + rng.randbytes(rng.randint(0, 1))  # cut at the end
+    leaf = webm.Element(0x6D80, b"\x6d\x80", b"", 0, data)
+
+    want = [
+        i
+        for i in range(len(data))
+        if data.startswith(COMP_ALGO_ID, i) and i + COMP_ALGO_LEN <= len(data)
+    ]
+    got = mkv_codec_cfg._comp_algo_positions(leaf)
+    return None if got == want else f"positions {got}, want {want}"
+
+
+def _short_shdr_elf(rng: RandPool, ent: int, last: tuple[int, bytes]) -> bytes:
+    """ELF64 whose *ent*-byte section entries end exactly at the image end.
+
+    ehdr | names | payload | null, random sections.., .shstrtab, *last*
+    """
+    names = b"\x00" + b"\x00".join((*SHDR_NAMES, b".shstrtab")) + b"\x00"
+    payload = rng.randbytes(rng.randint(0, SHDR_FULL * 2))
+    shoff = ELF_HEADER_LEN + len(names) + len(payload)
+    hostile = (0, ELF_HEADER_LEN, shoff, shoff - 1, 1 << 63, M64)
+
+    def row(kind: int, name: bytes, off: int, size: int) -> bytes:
+        at = names.index(b"\x00" + name + b"\x00") + 1
+        link = rng.randint(0, 4)
+        raw = struct.pack("<IIQQQQIIQQ", at, kind, SHF_ALLOC_EXEC, 0, off, size, link, 0, 8, 24)
+        return raw[:ent]
+
+    rows = [bytes(ent)]
+    for _ in range(rng.randint(0, 4)):
+        kind, name = rng.choice(SHDR_TYPES), rng.choice(SHDR_NAMES)
+        rows.append(row(kind, name, rng.choice(hostile), rng.choice(hostile)))
+    strndx = len(rows)
+    rows.append(row(3, b".shstrtab", ELF_HEADER_LEN, len(names)))
+    rows.append(row(*last, ELF_HEADER_LEN, len(names)))
+
+    ehdr = ELF_MAGIC + b"\x02\x01\x01" + bytes(9)
+    ehdr += struct.pack("<HHIQQQI", 3, EM_X86_64, 1, 0, 0, shoff, 0)
+    ehdr += struct.pack("<HHHHHH", ELF_HEADER_LEN, ELF_PHDR_SIZE, 0, ent, len(rows), strndx)
+    return ehdr + names + payload + b"".join(rows)
+
+
+def _reg_elf_shdr(rng: RandPool, _workdir: Path) -> str | None:
+    """Short last entries and hostile payload ranges are declined, never raised."""
+    # A 40-byte .text entry is the shape whose sh_link read left the image.
+    sizes = (SHDR_SHORT, rng.randint(SHDR_SHORT, SHDR_FULL))
+    lasts = ((1, b".text"), (rng.choice(SHDR_TYPES), rng.choice(SHDR_NAMES)))
+    for ent, last in zip(sizes, lasts, strict=True):
+        image = _short_shdr_elf(rng, ent, last)
+        for target in ("elf_bytes", "elf_path"):
+            detail = targets.run_target(target, image)
+            if detail is not None:
+                return f"{target}, {ent}-byte entries: {detail}"
+    return None
+
+
+def _reg_ks_rescale(rng: RandPool, _workdir: Path) -> str | None:
+    """Exact KS CDF == n! (2d - 1/n)^n, its closed form on 1/2n <= d <= 1/n."""
+    n = rng.randint(KS_N_MIN, KS_N_MAX)
+    log_base = math.lgamma(n + 1) - n * math.log(n)
+    for lo, hi in (KS_EXP_PLAIN, KS_EXP_RESCALED):  # guard idle, guard fired
+        # Pick the CDF's exponent, solve (n!/n^n) * x^n = 10^-exp for x = 2nd - 1.
+        exp = rng.randint(lo, hi)
+        x = math.exp((-exp * math.log(10) - log_base) / n)
+        d = (1.0 + x) / (2 * n)
+
+        x = 2 * (n * d) - 1  # as rounded in d
+        want = math.exp(log_base + n * math.log(x))
+        got = ks_exact_cdf(n, d)
+        if not math.isclose(got, want, rel_tol=KS_TOL):
+            return f"ks_exact_cdf({n}, {d!r}) = {got:.6e}, want {want:.6e}"
+    return None
+
+
+def _reg_replicator_floor(rng: RandPool, _workdir: Path) -> str | None:
+    """The one fit operator dominates at any arm count; losers keep rate/n."""
+    n = rng.randint(REPL_OPS_MIN, REPL_OPS_MAX)
+    ops = [f"op_{i}" for i in range(n)]
+    sched = ReplicatorScheduler(
+        window_size=REPL_WINDOW, learning_rate=0.3, mutation_rate=REPL_RATE, rng=_fresh_pool(rng)
+    )
+    for op in ops:
+        sched.init_arm(op)
+
+    # Every window: the fit operator plus the next losers in turn.
+    best = rng.choice(ops)
+    losers = [op for op in ops if op != best]
+    at = 0
+    for _ in range(REPL_WINDOWS):
+        sched.record(best, True, 1.0)
+        for _ in range(REPL_WINDOW - 1):
+            sched.record(losers[at % len(losers)], False, 1.0)
+            at += 1
+
+    dist = sched.population_distribution()
+    if dist[best] <= 0.5:
+        return f"fit operator stuck at {dist[best]:.4f} of {n} arms"
+    if min(dist.values()) < 0.9 * REPL_RATE / n:
+        return f"floor lost: {min(dist.values()):.2e} over {n} arms"
+    return None
+
+
+def _sym_text(rng: RandPool) -> str:
+    """Name with separators inside, none at the ends (the parser strips)."""
+    return "f" + "".join(rng.choice(SYM_TOKEN) for _ in range(rng.randint(0, TOKEN_MAX))) + "g"
+
+
+def _sym_record(rng: RandPool) -> tuple[str, crash_symbols.CrashSymbol]:
+    """A shim ``SYM`` line and the record it must parse to."""
+    frames = []
+    for i in range(rng.randint(1, SYM_FRAMES_MAX)):
+        frames.append(
+            crash_symbols.SymFrame(
+                pc=rng.randint(1, (1 << ASAN_PC_BITS) - 1),
+                function="operator|" if i == 0 else _sym_text(rng),
+                file=_sym_text(rng),
+                line=rng.randint(1, U16_MAX),
+                module=_sym_text(rng),
+                offset=rng.randint(1, U32_SPAN - 1),
+            )
+        )
+    sym = crash_symbols.CrashSymbol(
+        signal=rng.randint(1, 31),
+        pc=frames[0].pc,
+        fault_addr=rng.randrange(U64_SPAN),
+        symbolized=True,
+        resolver=crash_symbols.Resolver.RUNTIME,
+        frames=frames,
+    )
+    body = "@".join(
+        f"0x{f.pc:x}:{f.function}|{f.file}|{f.line}|{f.module}|0x{f.offset:x}" for f in frames
+    )
+    return f"SYM {sym.signal} 0x{sym.pc:x} 0x{sym.fault_addr:x} {body}", sym
+
+
+def _reg_crash_record(rng: RandPool, workdir: Path) -> str | None:
+    """The newest whole record wins over torn writes glued around it."""
+    line, want = _sym_record(rng)
+    older, _ = _sym_record(rng)
+    torn = "SYM 11 0x4"  # cut mid-write: no newline
+    text = f"{older}\n{rng.choice(('', torn))}{line}\n{rng.choice(('', torn, line[:-1]))}"
+    with tempfile.TemporaryDirectory(dir=workdir) as tmp:
+        path = Path(tmp) / "sym.log"
+        path.write_bytes(text.encode())
+        sink = crash_symbols.CrashSymbolSink(str(path))
+        peeked, drained, again = sink.peek(), sink.drain(), sink.drain()
+
+    if peeked != want or drained != want:
+        return f"record misread: {drained}"
+    if again is not None:
+        return "drain left the record in place"
+    if crash_symbols.sidecar_pcs(want.to_dict()) != crash_symbols.crash_pcs(want):
+        return "sidecar PCs differ from the live record"
+    return None
+
+
+def _reg_rp_gamma(rng: RandPool, _workdir: Path) -> str | None:
+    """A scalar shape draws once per rate, as the spelled-out shapes do."""
+    seed = rng.randrange(SUBSEED_RANGE)
+    n = rng.randint(2, GAMMA_MAX)
+    alpha = rng.randint(1, 20) / 2
+    rates = [float(rng.randint(1, 9)) for _ in range(n)]
+
+    got = RandPool(seed).gammavariate_array(alpha, rates)
+    if got.tolist() != RandPool(seed).gammavariate_array([alpha] * n, rates).tolist():
+        return f"scalar shape differs from {n} equal shapes"
+
+    unit = RandPool(seed).gammavariate_array(alpha, [1.0] * n)
+    if len(set(unit.tolist())) != n:
+        return f"{n} rates share {len(set(unit.tolist()))} draws"
+
+    rates[rng.randrange(n)] = rng.choice((0.0, -1.0))
+    dead = RandPool(seed).gammavariate_array(alpha, rates)
+    if any(v != 0.0 for v, r in zip(dead.tolist(), rates, strict=True) if r <= 0):
+        return "rate <= 0 did not give 0.0"
+    return None
+
+
+def _reg_rp_nonfinite(rng: RandPool, _workdir: Path) -> str | None:
+    """Weights with a NaN / inf total raise ValueError and consume no draw."""
+    n = rng.randint(2, KEY_MAX)
+    weights = [float(rng.randint(1, 9)) for _ in range(n)]
+    if rng.random() < 0.3:
+        weights[0] = weights[-1] = OVERFLOW_WEIGHT  # finite, but the total is not
+    else:
+        weights[rng.randrange(n)] = rng.choice(BAD_WEIGHTS)
+
+    seed = rng.randrange(SUBSEED_RANGE)
+    pool = RandPool(seed)
+    calls = (
+        lambda: pool.weighted_choice(range(n), weights),
+        lambda: pool.weighted_choice_list(range(n), weights, 4),
+    )
+    for name, call in zip(("weighted_choice", "weighted_choice_list"), calls, strict=True):
+        try:
+            picked = call()
+        except ValueError:
+            continue
+        return f"{name} picked {picked} from {weights}"
+
+    if pool.random() != RandPool(seed).random():
+        return "a rejected call consumed a draw"
+    return None
+
+
+def _reg_rp_int64(rng: RandPool, _workdir: Path) -> str | None:
+    """randint_list == scalar randint for ranges around the 64-bit edges."""
+    width = rng.choice(INT_WIDTHS)
+    a = rng.choice(INT_EDGES) - rng.randint(0, width)
+    b = a + width - 1
+    seed = rng.randrange(SUBSEED_RANGE)
+    scalar = RandPool(seed)
+
+    want = [scalar.randint(a, b) for _ in range(CHOICE_DRAWS)]
+    got = RandPool(seed).randint_list(a, b, CHOICE_DRAWS)
+    if any(not a <= v <= b for v in got):
+        return f"value outside [{a}, {b}]"
+    return None if got == want else f"batch differs from scalar draws on [{a}, {b}]"
+
+
+class _SlotlessPool(RandPool):
+    """Subclass with no slots of its own: the clone copied nothing."""
+
+    __slots__ = ()
+
+
+def _reg_rp_clone(rng: RandPool, _workdir: Path) -> str | None:
+    """A deepcopy replays the live stream without advancing it."""
+    cls = rng.choice((RandPool, _SlotlessPool))
+    pool = cls(rng.randrange(SUBSEED_RANGE), thread_safe=rng.random() < 0.5)
+    pool.randbytes(rng.randint(1, _POOL_ENTRIES))
+
+    clone = copy.deepcopy(pool)
+    if type(clone) is not cls:
+        return f"clone is a {type(clone).__name__}"
+    ahead = clone.randbytes(CLONE_BYTES)
+    return None if pool.randbytes(CLONE_BYTES) == ahead else "clone and live stream diverge"
+
+
 REGRESSION_MUTATORS: dict[str, Callable[[RandPool, Path], str | None]] = {
     "none_offset": _reg_none_offset,
     "mg_flood": _reg_mg_flood,
@@ -2328,6 +2795,18 @@ REGRESSION_MUTATORS: dict[str, Callable[[RandPool, Path], str | None]] = {
     "hang_dedup": _reg_hang_dedup,
     "stderr_spoof": _reg_stderr_spoof,
     "state_allowlist": _reg_state_allowlist,
+    "nest_depth": _reg_nest_depth,
+    "avi_roundtrip": _reg_avi_roundtrip,
+    "tiff_endian": _reg_tiff_endian,
+    "comp_algo": _reg_comp_algo,
+    "elf_shdr": _reg_elf_shdr,
+    "ks_rescale": _reg_ks_rescale,
+    "replicator_floor": _reg_replicator_floor,
+    "crash_record": _reg_crash_record,
+    "rp_gamma": _reg_rp_gamma,
+    "rp_nonfinite": _reg_rp_nonfinite,
+    "rp_int64": _reg_rp_int64,
+    "rp_clone": _reg_rp_clone,
 }
 
 

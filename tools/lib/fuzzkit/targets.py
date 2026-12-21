@@ -91,6 +91,10 @@ def _run_elf_bytes(data: bytes) -> None:
     elf.data_ranges(data)
     elf.word_section_spans(data)
     elf.find_load_segment(data, ELF_PROBE_VADDR)
+    elf.machine_arch(data)
+    elf.plt_map(data)
+    list(elf._iter_exec_sections(data))  # gadget sweep
+    elf.needed_libs(data)
 
 
 def _with_file(data: bytes, fn: Callable[[str], Any]) -> None:
@@ -105,6 +109,13 @@ def _elf_path_probe(path: str) -> None:
     elf.is_elf_executable(path)
     elf.detect_elf_type(path)
     elf.build_id(path)
+    elf.exported_names(path)
+    elf.glibc_build_version(path)
+    elf.trace_pc_call_sites(path)
+    elf.trace_cmp_call_sites(path)
+    elf.sancov_guard_status(path)
+    elf.parse_sancov_guard_count(path)
+    elf.detect_shm_layout(path)
 
 
 def _run_elf_path(data: bytes) -> None:
