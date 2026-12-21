@@ -104,7 +104,7 @@ def _constant(v: Sequence[float] | np.ndarray, mean: float, ss: float) -> bool:
     return ss <= len(v) * noise * noise and min(v) == max(v)
 
 
-def _pearson_py(x: Sequence[float], y: Sequence[float]) -> float:
+def _pearson_py(x: Sequence[float] | np.ndarray, y: Sequence[float] | np.ndarray) -> float:
     if not (all(map(math.isfinite, x)) and all(map(math.isfinite, y))):
         raise ValueError("non-finite value in correlation input")
     n = len(x)
