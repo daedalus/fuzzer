@@ -2435,6 +2435,18 @@ build_standalone_so_targets() {
         warn "secp256k1_read${out_suffix}.so: vendor/secp256k1 not found, skipping (run tools/vendor_secp256k1.sh)"
     fi
 
+    # ecdsa_nonce_oracle — ECDSA nonce recovery checked against the library
+    # verifier, the signer's nonce hygiene and synthesized signatures. Shares
+    # the vendored libsecp256k1 objects above; compiled separately so the
+    # target still builds when secp256k1_read.c is absent.
+    if [ -f "${TARGETS_SRC:-$TARGETS}/ecdsa_nonce_oracle.c" ]; then
+        if compile_secp256k1_objects "$suffix" "$flags" "$DEFAULT_CC"; then
+            build_so_target "${TARGETS_SRC:-$TARGETS}/ecdsa_nonce_oracle.c" "$TARGETS/ecdsa_nonce_oracle${out_suffix}.so" "$SECP256K1_OBJS -Wl,--export-dynamic" "$flags $SECP256K1_INC"
+        else
+            warn "ecdsa_nonce_oracle${out_suffix}.so: vendor/secp256k1 not found, skipping (run tools/vendor_secp256k1.sh)"
+        fi
+    fi
+
     # ec_pubkey_diff — brainflayer's precomputed-table pubkey derivation vs
     # the reference libsecp256k1 (tools/vendor_brainflayer.sh -> vendor/
     # brainflayer). Same object discipline as secp256k1_read: the fast path,
@@ -3548,6 +3560,7 @@ print_feature_matrix() {
     printf '  %-20s %-12s %s\n' "dvcp_read" "$state" "$([ "$HAS_DVCP" -eq 1 ] && echo "found at $VENDOR/dvcp" || echo "not vendored — run tools/vendor_dvcp.sh")"
     state=$([ -d "$SECP256K1/src" ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "secp256k1_read" "$state" "$([ -d "$SECP256K1/src" ] && echo "found at $SECP256K1" || echo "not vendored — run tools/vendor_secp256k1.sh")"
+    printf '  %-20s %-12s %s\n' "ecdsa_nonce_oracle" "$state" "$([ -d "$SECP256K1/src" ] && echo "nonce recovery vs verifier + signer hygiene" || echo "not vendored — run tools/vendor_secp256k1.sh")"
     state=$([ -f "$SQLITE/sqlite3.c" ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "sqlite_read" "$state" "$([ -f "$SQLITE/sqlite3.c" ] && echo "found at $SQLITE" || echo "not vendored — run tools/vendor_sqlite.sh")"
     state=$([ -f "$OPENSSL/Configure" ] && echo "BUILD" || echo "SKIP")

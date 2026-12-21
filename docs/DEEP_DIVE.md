@@ -2337,6 +2337,43 @@ the wrapper must keep the last *successful* parse in a separate object and never
 touch the loop-scratch object afterwards. Verified: 52 edges / ~79% map saturation
 on a 5k-exec campaign with zero crashes.
 
+### ECDSA nonce oracle target (ecdsa_nonce_oracle) + `tools/nonce_audit.py`
+
+`targets/ecdsa_nonce_oracle.so` links the same vendored libsecp256k1 objects as
+`secp256k1_read` (see above) but uses the internal scalar API (`int128_impl.h`,
+`scalar_impl.h`, compiled into the wrapper TU) to invert the signing equation:
+`k = s^-1 (e + r x) mod n`. It is an *oracle* target: the interesting event is a
+violated invariant, reported as SIGABRT, not a memory error.
+
+Input: `[mode][x][e][r][s][k]`, 32-byte big-endian fields, capped at 512 bytes;
+short fields are right-aligned and zero-padded. Mode bits:
+
+- `0x01` differential: for arbitrary `(r, s, e)` the library verifier accepts the
+  signature for `Q = xG` iff the recovered `k` satisfies `kG.x == r (mod n)`.
+  Both sides are computed independently, and the input need not come from a
+  signer, so the fuzzer explores malformed and boundary signatures.
+- `0x02` signer hygiene: signing one message twice recovers the same nonce
+  (deterministic RFC 6979), and two different messages never recover the same
+  nonce -- nonce reuse leaks the key.
+- `0x04` synthesis: a nonce chosen by the fuzzer builds a valid signature the
+  verifier must accept, and recovery must return the chosen nonce (also from
+  the high-s form).
+
+The context is created once (`SECP256K1_CONTEXT_SIGN`) and reused: signing and
+pubkey creation need the ecmult_gen table, which `secp256k1_context_static`
+does not carry.
+
+`tools/nonce_audit.py` is the same math outside the fuzzer, for TPM-style
+signature batches. `compute_nonce` covers ECDSA, ECSchnorr, SM2 and ECDAA
+(SHA-256 over `r || e`, TPM byte length of `r`), with the NIST P-192/224/256/
+384/521, SM2 and secp256k1 orders built in (or any order as an int). `audit`
+flags repeated `r` (nonce reuse), repeated recovered nonces across digests,
+zero nonces and aggregate short-nonce bias. The TPM library spec `revision` is
+accepted, but no formula currently branches on it.
+
+Seeds: `tools/corpus_ecdsa.py` (`~/fuzzing/corpus_ecdsa/seeds`). Dictionary:
+`dictionaries/ecdsa.dict` (mode bytes and scalar boundaries).
+
 ### Vendored brainflayer bloom target (brainflayer_read)
 
 `targets/brainflayer_read.so` fuzzes brainflayer's sliced bloom filter (`bloom.c`)
