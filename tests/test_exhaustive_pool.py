@@ -790,6 +790,7 @@ class TestCoinFlipRewrite:
         "der_tlv_reorder",
         "rle",
         "kmer_starve",
+        "rlp_chunk_mutate",
     ]
 
     @pytest.mark.parametrize("name", NEWLY_REACHABLE)
