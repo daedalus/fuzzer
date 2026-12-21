@@ -682,6 +682,13 @@ static int __afl_fast = 0;
 static __thread uint32_t __ijon_state = 0;
 static __thread uint32_t __ijon_off = 0;
 static int __ijon_edges = 0;
+
+/* IJON_DISABLE in force on this thread? For the synthetic channels, which
+ * bypass __afl_map_loc_push. Global first: no TLS access without IJON. */
+__AFL_NO_COV __attribute__((always_inline))
+static inline int __afl_ijon_muted(void) {
+    return __builtin_expect(__ijon_edges, 0) && __ijon_off;
+}
 /* noinline: kept out of its callers' bodies, so its mode-dependent branches
  * never become edges should a caller be instrumented. */
 __AFL_NO_COV __attribute__((noinline)) static void __afl_fast_refresh(void);
@@ -2208,6 +2215,18 @@ static inline int __afl_probe_vec(const struct __afl_entry *e, __m128i id, __m12
 }
 #endif
 
+#if __AFL_PROBE_MODE != __AFL_PROBE_SCALAR
+/* Scalar walk of the n slots after a vector hit whose claim another thread
+ * won: rare, and out of line to keep the vector loop small. */
+__AFL_NO_COV __attribute__((noinline, cold))
+static int __afl_probe_rest(struct __afl_entry *area, uint32_t start,
+                            uint32_t n, uint32_t edge_id, uint32_t tag) {
+    for (uint32_t i = 0; i < n; i++)
+        if (__afl_probe_slot(area, start + i, edge_id, tag)) return 1;
+    return 0;
+}
+#endif
+
 __attribute__((always_inline))
 static inline int __afl_probe_run(struct __afl_entry *area, uint32_t start,
                                   uint32_t n, uint32_t edge_id, uint32_t tag) {
@@ -2232,7 +2251,10 @@ static inline int __afl_probe_run(struct __afl_entry *area, uint32_t start,
     for (; i + __AFL_PROBE_LANES <= n; i += __AFL_PROBE_LANES) {
         int m = __afl_probe_vec(&area[start + i], id, zero);
         if (!m) continue;
-        return __afl_probe_slot(area, start + i + (uint32_t)(__builtin_ctz(m) >> 1), edge_id, tag);
+
+        uint32_t at = i + (uint32_t)(__builtin_ctz(m) >> 1);
+        if (__builtin_expect(__afl_probe_slot(area, start + at, edge_id, tag), 1)) return 1;
+        return __afl_probe_rest(area, start + at + 1, n - at - 1, edge_id, tag);
     }
 
     for (; i < n; i++)
@@ -3276,7 +3298,7 @@ __AFL_NO_COV static inline void __afl_dataflow(void *addr, void *pc) {
     uintptr_t off = (uintptr_t)addr - __afl_data_lo;
     if (off >= __afl_data_hi - __afl_data_lo) return;  /* also lo == hi == 0 */
     if (__afl_is_shim_state((uintptr_t)addr)) return;
-    if (!__afl_area) return;
+    if (!__afl_area || __afl_ijon_muted()) return;
 
     uint64_t h = 1469598103934665603ULL; /* FNV-1a, as __afl_compcov_mark */
     h = (h ^ ((uintptr_t)pc - __afl_data_base)) * 1099511628211ULL;
@@ -3323,7 +3345,7 @@ __AFL_DATAFLOW_CB(__sanitizer_cov_store16)
 __attribute__((visibility("hidden"))) __AFL_NO_COV
 void __sanitizer_cov_trace_pc_indir(uintptr_t callee) {
     if (callee - __afl_img_lo >= __afl_img_hi - __afl_img_lo) return;  /* also lo == hi == 0 */
-    if (!__afl_area) return;
+    if (!__afl_area || __afl_ijon_muted()) return;
 
     uintptr_t site = (uintptr_t)__builtin_return_address(0);
     uint64_t h = 1469598103934665603ULL; /* FNV-1a, as __afl_dataflow */
@@ -3585,7 +3607,9 @@ __AFL_GCC_NO_COV static void __afl_map_c11_shm(void) {
  *                      beats the campaign max of any slot.
  *   ijon_xor_state     per-thread state xored into map_set/inc addresses
  *                      and every real edge id (ANY path; see __ijon_edges).
- *   ijon_disable_*     no edge or IJON write until ijon_enable_feedback.
+ *   ijon_disable_*     no edge, synthetic edge or IJON write from this thread
+ *                      until ijon_enable_feedback. Not covered: inline
+ *                      counters, which are process-wide and folded at the end.
  *
  * Max-map segment, owned by adapters/shm.py IjonMaxShm:
  *
@@ -4367,7 +4391,7 @@ __AFL_NO_COV static inline uint64_t __afl_compcov_site(void *pc) {
  * __sfuzz_state's hash, salted differently so the two synthetic-edge
  * channels do not structurally alias each other. */
 __AFL_NO_COV static inline void __afl_compcov_mark(uint64_t site, uint32_t tag) {
-    if (!__afl_area) return;
+    if (!__afl_area || __afl_ijon_muted()) return;
 
     uint64_t h = 1469598103934665603ULL; /* FNV-1a offset basis */
     h = (h ^ site) * 1099511628211ULL;
@@ -4499,7 +4523,7 @@ __AFL_NO_COV static inline void __afl_vp_mark(uint64_t site, uint64_t salt, uint
 
 /* a, b: an n-byte comparison's operands (n in {1,2,4,8}). */
 __AFL_NO_COV static inline void __afl_vp_ints(uint64_t a, uint64_t b, size_t n, void *pc) {
-    if (!__afl_vp_on || !*__afl_vp_on || !__afl_area) return;
+    if (!__afl_vp_on || !*__afl_vp_on || !__afl_area || __afl_ijon_muted()) return;
 
     uint64_t mask = n >= 8 ? ~0ULL : ((1ULL << (n * 8)) - 1);
     a &= mask;
@@ -5863,6 +5887,56 @@ static __thread int __afl_hook_mute;
         __afl_r;                                                    \
     })
 
+/* Bytes of an n-byte bounded string compare worth logging: through the first
+ * NUL of either side, as strcmp logs. What follows it was never compared;
+ * logged, it made every call a distinct record. 0 = an empty side.
+ *
+ *   strncmp("GET\0junk", "PUT\0junk", 8)  ->  4
+ *   strncmp("GETX", "PUTY", 4)             ->  4 (no NUL: n)
+ *
+ * w is the unit width (a constant: the masks fold); scans the readable,
+ * loggable prefix only, 8 bytes at a time. */
+__AFL_NO_COV __attribute__((always_inline))
+static inline size_t __afl_str_cut(const void *a, const void *b, size_t n, size_t w) {
+    size_t k = n > CMPLOG_MAX_OPERAND ? CMPLOG_MAX_OPERAND : n;
+    size_t ka = __afl_readable_len(a, k), kb = __afl_readable_len(b, k);
+    k = ka < kb ? ka : kb;
+
+    const uint64_t ones = ~0ULL / (~0ULL >> (64 - 8 * w));   /* 1 in every unit */
+    const uint64_t tops = ones << (8 * w - 1);
+    for (size_t i = 0; i < k; i += 8) {
+        /* Short last word: pad with ones, which are not a NUL. */
+        uint64_t x = ~0ULL, y = ~0ULL;
+        if (k - i >= 8) {
+            __builtin_memcpy(&x, (const char *)a + i, 8);
+            __builtin_memcpy(&y, (const char *)b + i, 8);
+        } else {
+            __builtin_memcpy(&x, (const char *)a + i, k - i);
+            __builtin_memcpy(&y, (const char *)b + i, k - i);
+        }
+
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        x = __builtin_bswap64(x);
+        y = __builtin_bswap64(y);
+#endif
+
+        /* Top bit of every zero unit; the lowest one set is exact. */
+        uint64_t nul = ((x - ones) & ~x & tops) | ((y - ones) & ~y & tops);
+        if (!nul) continue;
+        size_t at = i + ((size_t)__builtin_ctzll(nul) >> 3) / w * w;
+        return at ? at + w : 0;
+    }
+    return n;
+}
+
+/* __afl_cmplog_bytes for the bounded string compares. */
+__AFL_NO_COV __attribute__((always_inline))
+static inline void __afl_cmplog_strn(const void *a, const void *b, size_t n, size_t w,
+                                           int result) {
+    if (__afl_cmplog_skip(a, b, n, result)) return;
+    __afl_cmplog_bytes(a, b, __afl_str_cut(a, b, n, w), result);
+}
+
 /* Post-call recorders shared by the overrides and the weak hooks. pc is
  * the target's call site: the override's return address, or the hook's
  * called_pc. */
@@ -5887,7 +5961,7 @@ __AFL_NO_COV static inline void __afl_on_strncmp(const char *a, const char *b, s
                                                  int r, void *pc) {
     __AFL_CMP_COUNT_AT(__AFL_CMP_STRNCMP, r == 0, pc);
     if (n == 0) return;
-    __afl_cmplog_bytes(a, b, n, r);
+    __afl_cmplog_strn(a, b, n, 1, r);
     __afl_compcov_bytes(a, b, n, pc, COMPCOV_STR);
 }
 
@@ -5910,7 +5984,7 @@ __AFL_NO_COV static inline void __afl_on_strncasecmp(const char *a, const char *
                                                      int r, void *pc) {
     __AFL_CMP_COUNT_AT(__AFL_CMP_STRNCASECMP, r == 0, pc);
     if (n == 0) return;
-    __afl_cmplog_bytes(a, b, n, r);
+    __afl_cmplog_strn(a, b, n, 1, r);
     __afl_compcov_bytes(a, b, n, pc, COMPCOV_STR);
 }
 
@@ -6140,7 +6214,7 @@ __AFL_NO_COV int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n) {
         size_t k = n > CMPLOG_MAX_OPERAND / sizeof(wchar_t) ? CMPLOG_MAX_OPERAND
                                                              : n * sizeof(wchar_t);
         if (k > 0) {
-            __afl_cmplog_bytes(a, b, k, result);
+            __afl_cmplog_strn(a, b, k, sizeof(wchar_t), result);
             __afl_compcov_bytes(a, b, k, __builtin_return_address(0), COMPCOV_WSTR);
         }
     }
@@ -9697,7 +9771,7 @@ __AFL_NO_COV static inline int __afl_alloc_guarded(void) {
 
 __AFL_NO_COV static void __afl_alloc_hook(const volatile void *p, size_t n) {
     (void)p;
-    if (!__afl_area) return;
+    if (!__afl_area || __afl_ijon_muted()) return;
     if (!__afl_alloc_exe && !__afl_alloc_guarded()) return;   /* host, not target */
 
     unsigned cls = n ? 64u - (unsigned)__builtin_clzll((unsigned long long)n) : 0;

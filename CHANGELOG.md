@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`afl_shim.c` / `ijon.h` review:** `strncmp`/`strncasecmp`/`wcsncmp` cmplog records stop at the first NUL; bytes after it made every call a new record. `ijon_disable_feedback()` also mutes the synthetic edges (compcov, value profile, dataflow, indirect call, alloc size). The opt-in SIMD probe no longer drops an edge after losing a claim race. IJON annotations in files with paths over 100 characters add no guards. Rebuild targets. Tests: `tests/test_regression_shim_review_2026_12_21.py`; TLA+: `ShimTableRace_giveup.cfg`.
 - **`tools/nonce_audit.py`:** ECDSA digests longer than `n` are truncated, not reduced; bad records no longer hide findings or pass as clean (exit 2); keyless SM2 reuse and bias behind low-s signers are detected; `(r, n - s)` twins are not reuse. The nonce oracle's corpus now has valid signatures for mode `0x01`.
 - **`pearson_corr`:** two constant sides could return r = ±1, p = 0.
 - **TIFF:** big-endian (`MM`) files were never parsed (all fields read little-endian), and the byte-order mutator was a no-op on them. Modeled by the new TLA+ `tiff` machine. Tests: `tests/test_regression_tiff_big_endian.py`.

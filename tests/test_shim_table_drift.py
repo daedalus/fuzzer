@@ -39,7 +39,17 @@ def test_real_c_has_no_drift(tmp_path):
 
 
 _PROBE = "static inline int __afl_probe_slot"
+_RUN = "static inline int __afl_probe_run"
 _MUTANTS = {
+    "vector probe gives up on a lost claim": (
+        lambda s: _in_fn(
+            s,
+            _RUN,
+            "if (__builtin_expect(__afl_probe_slot(area, start + at, edge_id, tag), 1)) return 1;",
+            "return __afl_probe_slot(area, start + at, edge_id, tag);",
+        ),
+        "GiveUp=TRUE",
+    ),
     "claim is a plain store": (
         lambda s: s.replace("__atomic_compare_exchange_n", "__plain_exchange"),
         "not a compare-and-swap",

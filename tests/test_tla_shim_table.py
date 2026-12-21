@@ -42,6 +42,7 @@ def test_shim_table_configs_behave_as_expected():
         "ok   ShimTable_no_wipe (negative control: no wipe on tag wrap)",
         "ok   ShimTableRace_cas (pass: CAS claim, the current code)",
         "ok   ShimTableRace_plain (negative control: pre-fix plain claim loses an edge)",
+        "ok   ShimTableRace_giveup (negative control: SIMD probe drops an edge with slots free)",
     ):
         assert line in out, out
 
