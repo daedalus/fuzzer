@@ -13,6 +13,7 @@ from fuzzer_tool.core.mutations.structured import _lz_tokenize
 
 _MIN_MATCH = 3
 _SHIFT_RATIO_MAX = 2.2  # geometric mean of fixed (1.31) and shifting (3.73)
+_STALE_RATIO_MAX = 20.0  # geometric mean of fixed (~4.5) and stale walk (>= 93)
 
 
 def _naive(block: bytearray, min_match: int, max_match: int, window: int = 32768) -> list[tuple]:
@@ -142,9 +143,17 @@ def test_regression_lz_tokenize_window_edge_matches_naive(monkeypatch, name):
 
 
 def test_regression_lz_tokenize_past_window_is_fast():
-    """Adversarial: 128 KB of zeros walked every stale chain entry (~0.4 s)."""
-    block = bytearray(128 << 10)
-    assert _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 258)) < 0.1
+    """Adversarial: 128 KB of zeros walked every stale chain entry (~0.4 s).
+
+    Bounded as a ratio to one window (32 KB, nothing stale): runner speed and
+    the coverage tracer cancel. An absolute 0.1 s failed at 0.19 s on the CI
+    job that runs under --cov. Measured: fixed 4-5, stale walk 93-258.
+    """
+    window = bytearray(32 << 10)
+    past = bytearray(128 << 10)
+    control = _cpu_seconds(lambda: _lz_tokenize(window, _MIN_MATCH, 258))
+    long = _cpu_seconds(lambda: _lz_tokenize(past, _MIN_MATCH, 258))
+    assert long / control < _STALE_RATIO_MAX, (long, control)
 
 
 def test_regression_lz_short_match_stale_shift_is_fast():
