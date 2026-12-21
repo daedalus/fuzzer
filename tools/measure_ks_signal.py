@@ -26,20 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from fuzzer_tool.core.correlation import pearson_corr
 from fuzzer_tool.core.edge_tracker import EdgeTracker
-
-
-def _pearson(xs: list[float], ys: list[float]) -> float:
-    n = len(xs)
-    if n < 2:
-        return 0.0
-    mx = sum(xs) / n
-    my = sum(ys) / n
-    sx = sum((x - mx) ** 2 for x in xs)
-    sy = sum((y - my) ** 2 for y in ys)
-    if sx == 0.0 or sy == 0.0:
-        return 0.0
-    return sum((xs[i] - mx) * (ys[i] - my) for i in range(n)) / (sx * sy) ** 0.5
 
 
 def build_corpus(n_seeds: int, seed: int) -> EdgeTracker:
@@ -77,12 +65,13 @@ def main() -> int:
     print("-" * 44)
     for name, values in (("Wasserstein", wass), ("KS", ks)):
         print(
-            f"{name:<12} {_pearson(values, loopiness):>14.4f} {_pearson(values, edge_count):>14.4f}"
+            f"{name:<12} {pearson_corr(values, loopiness):>14.4f}"
+            f" {pearson_corr(values, edge_count):>14.4f}"
         )
 
     print()
-    print("Wasserstein vs KS correlation:", f"{_pearson(wass, ks):.4f}")
-    if abs(_pearson(wass, ks)) > 0.95:
+    print("Wasserstein vs KS correlation:", f"{pearson_corr(wass, ks):.4f}")
+    if abs(pearson_corr(wass, ks)) > 0.95:
         print("RESULT: KS is redundant with Wasserstein on this corpus -- do not wire")
         print("        it into compute_hitcount_diversity_weight yet.")
     else:
