@@ -8,11 +8,16 @@ emits every reached abstract state for TLC (``tla_extract.py rand_pool``)::
     refill   owner check -> generate -> gate (<= _GATE_RETRIES retries, then raise)
              -> mirrors -> idx = 0
     reseed / inject_entropy: new seed lineage, idx = N, _pool_l = []
+    race     (locked pool) thread 1 runs a call, thread 2 a whole one at some access:
+
+             t1  --read _idx--|--read _pool_l--|--write _idx-->
+             t2               ^ reseed: runs here, or blocks until t1 unlocks
     clone    deepcopy -> the clone must own an independent lock and continue
              the same stream (one draw from each must agree)
 
-The modeled pool is ``thread_safe=True`` like the process-wide default pool,
-so every step and every clone copies a pool that holds a lock.
+Two initial pools: ``safe`` (``thread_safe=True``, the process-wide default) is
+shared, so it must serve any thread and survive one preemption at every access
+to its stream state; the campaign pool is lock-free and owned by one thread.
 
 A generator shim tags every word: token = serial << 8 | low byte, the low byte
 ``code * N + pos`` (unique per batch in one transition) or ``_BAD_BYTE`` for a
@@ -20,7 +25,7 @@ batch scripted to fail the min-entropy gate. Any served value (word, float or
 low byte) then decodes to (lineage, batch, pos, gate verdict), so stale, reused
 and gate-bypassing draws are observed, not inferred from the cursor.
 
-Not modeled: generator-backed draws (no cursor), ``shuffle`` and other outputs
+Not modeled: more than one preemption per call, generator-backed draws (no cursor), ``shuffle`` and other outputs
 that do not keep the low byte, and the process-wide default-pool singleton.
 """
 
@@ -28,7 +33,6 @@ from __future__ import annotations
 
 import copy
 import math
-import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -49,6 +53,7 @@ _WORD = 1 << 32
 _LOW = 0xFF
 _CHILD_BASE = 1 << 40  # gate-retry seeds: above any literal seed the ops pass
 _OWNER = {None: "none", 1: "t1", 2: "t2"}
+_RESEEDED = -1  # _Harness.last: a new lineage, no batch installed since
 
 
 class _Word(NamedTuple):
@@ -67,7 +72,15 @@ class HarnessError(Exception):
 
 
 class _CloneViolation(Exception):
-    """A clone shared state with its original: the NoClone finding."""
+    """A clone shared state with its original, or is torn: the NoClone finding."""
+
+
+class _Blocked(Exception):
+    """The interloper hit a held lock: it runs once the holder is done."""
+
+
+class _Deadlock(Exception):
+    """A thread re-entered the lock it holds (NoUncaught finding)."""
 
 
 # ── generator shim ──────────────────────────────────────────────────
@@ -93,10 +106,14 @@ class _Harness:
         self.bad_left = bad
         self.tid = tid
         self.gens: list[tuple[int, int, bool]] = []  # (tid, batch, good)
+        self.last: int | None = None  # newest event: a batch id, _RESEEDED or None
+        self.refused = False
+        self.race: _Race | None = None
         self.low: dict[int, _Word] = {}
 
     def new_lineage(self) -> int:
         self.lineages += 1
+        self.last = _RESEEDED
         return self.lineages
 
     def child_seed(self, lineage: int) -> int:
@@ -132,6 +149,7 @@ class _Harness:
             out.append(token)
         self.lows[self.batches] = [t & _LOW for t in out]
         self.gens.append((self.tid, self.batches, good))
+        self.last = self.batches
         return np.array(out, dtype=np.uint32)
 
 
@@ -178,10 +196,27 @@ class _NpShim:
         return getattr(np, name)
 
 
-class _ThreadShim:
-    """``threading`` with ``get_ident`` scripted per transition."""
+class _Lock:
+    """Non-reentrant lock that reports contention instead of waiting."""
 
-    Lock = threading.Lock  # the modeled pool is thread-safe: a real lock
+    def __init__(self) -> None:
+        self.holder: int | None = None
+
+    def __enter__(self) -> None:
+        if self.holder == _H.tid:
+            raise _Deadlock
+        if self.holder is not None:
+            raise _Blocked
+        self.holder = _H.tid
+
+    def __exit__(self, *_exc) -> None:
+        self.holder = None
+
+
+class _ThreadShim:
+    """``threading`` with ``get_ident`` and lock contention scripted per transition."""
+
+    Lock = _Lock
 
     @staticmethod
     def get_ident() -> int:
@@ -201,6 +236,93 @@ def _patched(real: bool) -> Iterator[None]:
         yield
     finally:
         _rp._POOL_ENTRIES, _rp.np, _rp.threading, _rp._THREAD_CHECK = saved
+
+
+# ── preemption ──────────────────────────────────────────────────────
+
+# Every stream slot, plus the lock: its read precedes each critical section, so
+# a rival also runs between two sections of one call (randint wide: two draws).
+_SHARED = frozenset(
+    {"_pool", "_pool_l", "_m256", "_m256_l", "_idx", "_rng", "_aux_rng", "_shared_lock"}
+)
+
+
+class _Pool(_rp.RandPool):
+    """RandPool that offers a preemption point before each shared-state access."""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str):
+        if _H.race is not None and name in _SHARED:
+            _H.race.touch(self)
+        return object.__getattribute__(self, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        if _H.race is not None and name in _SHARED:
+            _H.race.touch(self)
+        object.__setattr__(self, name, value)
+
+
+class _Race:
+    """Runs *rival* as thread 2 at the *at*-th stream access of *pool*."""
+
+    def __init__(self, pool: _Pool, rival: Op, at: int) -> None:
+        self.pool, self.rival, self.at = pool, rival, at
+        self.count = 0
+        self.fired = self.blocked = False
+        self.resume: int | None = None  # first access after the blocking section
+        self.served: list[_Word] = []
+        self.status = _Status.OK
+
+    def touch(self, pool: _Pool) -> None:
+        if pool is not self.pool:
+            return
+        n, self.count = self.count, self.count + 1
+        if n == self.at:
+            self._preempt()
+        elif self.blocked and self.resume is None and _holder(pool) is None:
+            self.resume = n
+
+    def _preempt(self) -> None:
+        self.fired = True
+        with _paused():
+            before = _stream_ids(self.pool)
+            try:
+                self.run_rival()
+            except _Blocked:
+                self.blocked = True
+                if _stream_ids(self.pool) != before:
+                    raise HarnessError("rival changed the stream, then blocked") from None
+
+    def run_rival(self) -> None:
+        tid, _H.tid = _H.tid, _TIDS[1]
+        try:
+            self.served, self.status = _run(self.pool, self.rival)
+        finally:
+            _H.tid = tid
+
+    def next_at(self) -> int | None:
+        """Next distinct preemption point: blocked ones all resume alike."""
+        return self.resume if self.blocked else self.at + 1
+
+
+@contextmanager
+def _paused() -> Iterator[None]:
+    """No preemption points inside the rival or the harness's own reads."""
+    race, _H.race = _H.race, None
+    try:
+        yield
+    finally:
+        _H.race = race
+
+
+def _holder(pool: _Pool) -> int | None:
+    """Thread holding the pool's lock, read without a preemption point."""
+    return object.__getattribute__(pool, "_shared_lock").holder
+
+
+def _stream_ids(pool: _Pool) -> tuple:
+    return pool._idx, id(pool._pool_l), id(pool._rng), id(pool._aux_rng)
 
 
 # ── operations ──────────────────────────────────────────────────────
@@ -272,12 +394,29 @@ OPS: tuple[Op, ...] = (
     Op("clone", _clone, lambda v: [] if v is None else _lows([v])),
 )
 FIXED_OPS = tuple(op for op in OPS if op.fixed)
+
+
+def _snapshot(p: _rp.RandPool) -> None:
+    """Deep-copy *p* under preemption: the copy must be one moment of the stream."""
+    q = copy.deepcopy(p)
+    if not q._pool_l:
+        torn = q._idx != N
+    else:
+        torn = _H.info[q._pool_l[0]].lineage != q._rng.lineage or _desync(q)
+    if torn:
+        raise _CloneViolation("clone mixes two moments of the stream")
+
+
+# Preempted calls (``_clone`` draws from both sides, so it races as a snapshot)
+# and the calls that preempt them.
+RACED = (*(op for op in OPS if op.name != "clone"), Op("snapshot", _snapshot, lambda v: []))
+RIVALS = tuple(op for op in OPS if op.name in ("reseed", "inject", "random"))
 _INVALIDATE = frozenset({"reseed", "inject"})
 
 
 # ── abstract state ──────────────────────────────────────────────────
 
-_FLAGS = ("stale", "reused", "bypass", "lie", "desync", "foreign", "crash", "clone")
+_FLAGS = ("stale", "reused", "bypass", "lie", "desync", "foreign", "crash", "clone", "refused")
 
 
 def _batch_of(pool: _rp.RandPool) -> int | None:
@@ -297,6 +436,7 @@ def _abstract(pool: _rp.RandPool, used, ref: bool, ref_batch, flags: dict) -> di
         filled=bool(batch),
         fresh=fresh,
         owner=_OWNER[pool._owner_tid],
+        safe=pool._shared_lock is not None,
         used=frozenset(used),
         ref=ref,
         ref_batch=ref_batch,
@@ -306,12 +446,12 @@ def _abstract(pool: _rp.RandPool, used, ref: bool, ref_batch, flags: dict) -> di
 
 
 def _key(s: dict) -> tuple:
-    return (s["idx"], s["filled"], s["fresh"], s["owner"], s["used"], s["ref"]) + tuple(
+    return (s["idx"], s["filled"], s["fresh"], s["owner"], s["safe"], s["used"], s["ref"]) + tuple(
         s[f] for f in _FLAGS
     )
 
 
-def initial() -> dict:
+def initial(safe: bool = True) -> dict:
     """Abstract state of a fresh pool (no concrete pool attached)."""
     flags = dict.fromkeys(_FLAGS, False)
     return dict(
@@ -319,6 +459,7 @@ def initial() -> dict:
         filled=False,
         fresh=False,
         owner="none",
+        safe=safe,
         used=frozenset(),
         ref=False,
         ref_batch=None,
@@ -327,11 +468,10 @@ def initial() -> dict:
     )
 
 
-def _fresh_pool() -> dict:
-    # The process-wide default pool is thread-safe, and cloning it (rng
-    # health checks, entropy readers) is what the Clone action models: the
-    # lock is part of every state, so a copy that cannot carry it is caught.
-    pool = _rp.RandPool(seed=_SEED, min_hinf=_HINF_GATE, thread_safe=True)
+def _fresh_pool(safe: bool) -> dict:
+    # Cloning the locked default pool (rng health checks) is what the Clone
+    # action models: a copy that cannot carry the lock is caught.
+    pool = _Pool(seed=_SEED, min_hinf=_HINF_GATE, thread_safe=safe)
     return _abstract(pool, (), False, None, dict.fromkeys(_FLAGS, False))
 
 
@@ -373,7 +513,7 @@ def _run(pool: _rp.RandPool, op: Op) -> tuple[list[_Word], _Status]:
     """Call *op*; returns the words it served and how it ended."""
     try:
         out = op.run(pool)
-    except HarnessError:
+    except (HarnessError, _Blocked):
         raise
     except _CloneViolation:
         return [], _Status.CLONE
@@ -382,6 +522,7 @@ def _run(pool: _rp.RandPool, op: Op) -> tuple[list[_Word], _Status]:
         if kind is None:
             return [], _Status.CRASH
         _H.raised.add(kind)
+        _H.refused |= kind == "thread"
         return [], _Status.RAISED
     except Exception:  # noqa: BLE001 - any other escape is the NoUncaught finding
         return [], _Status.CRASH
@@ -446,6 +587,69 @@ def _ref_after(op: Op, status: _Status, ref: bool, ref_batch):
     return True, _H.gens[-1][1]
 
 
+def _findings(pool: _rp.RandPool, status: _Status) -> dict:
+    """Flags read off the pool and call status after a transition."""
+    safe = pool._shared_lock is not None
+    return {
+        "desync": _desync(pool),
+        "foreign": not safe and any(t != pool._owner_tid for t, _, _ in _H.gens),
+        "crash": status is _Status.CRASH,
+        "clone": status is _Status.CLONE,
+        "refused": safe and _H.refused,
+    }
+
+
+def _race_step(s: dict, op: Op, rival: Op, at: int) -> tuple[dict | None, int | None]:
+    """*rival* preempts *op* at access *at*: (state, next point); None once past the end."""
+    pool = copy.deepcopy(s["pool"])
+    _begin(pool, 0, _TIDS[0])
+    lineage, newest, prev_batch = pool._rng.lineage, _H.lineages, _batch_of(pool)
+
+    race = _H.race = _Race(pool, rival, at)
+    try:
+        served, status = _run(pool, op)
+    finally:
+        _H.race = None
+    if not race.fired:
+        return None, None
+    if race.blocked:
+        race.run_rival()
+    if race.status is not _Status.OK:
+        status = race.status
+
+    known = [*served, *race.served]
+    used, reused = _used_after(known, prev_batch, _batch_of(pool), s["used"])
+    # The newest event decides what readers see: a batch, a reseed, or no change.
+    ref, ref_batch = s["ref"], s["ref_batch"]
+    if _H.last is not None:
+        ref = _H.last != _RESEEDED
+        ref_batch = _H.last if ref else None
+
+    flags = {
+        # Either thread's lineage is legal: the calls overlap.
+        "stale": any(w.lineage != lineage and w.lineage <= newest for w in known),
+        "reused": reused,
+        "bypass": any(not w.good for w in known),
+        "lie": _reader_lies(pool, ref, ref_batch),
+        **_findings(pool, status),
+    }
+    flags = {f: s[f] or v for f, v in flags.items()}
+    return _abstract(pool, used, ref, ref_batch, flags), race.next_at()
+
+
+def _races(s: dict) -> Iterator[dict]:
+    """Every (call, rival, preemption point) from a locked state."""
+    if not s["safe"]:
+        return
+    for op in RACED:
+        for rival in RIVALS:
+            at: int | None = 0
+            while at is not None:
+                t, at = _race_step(s, op, rival, at)
+                if t is not None:
+                    yield t
+
+
 def _step(s: dict, op: Op, bad: int, tid: int) -> dict:
     pool = copy.deepcopy(s["pool"])
     _begin(pool, bad, tid)
@@ -461,10 +665,7 @@ def _step(s: dict, op: Op, bad: int, tid: int) -> dict:
         "reused": reused,
         "bypass": any(not w.good for w in served),
         "lie": _reader_lies(pool, ref, ref_batch),
-        "desync": _desync(pool),
-        "foreign": any(t != pool._owner_tid for t, _, _ in _H.gens),
-        "crash": status is _Status.CRASH,
-        "clone": status is _Status.CLONE,
+        **_findings(pool, status),
     }
     flags = {f: s[f] or v for f, v in flags.items()}
     return _abstract(pool, used, ref, ref_batch, flags)
@@ -501,10 +702,12 @@ def explore(cap: int = 4000):
     bads = range(_rp._GATE_RETRIES + 2)  # 0 .. retries+1 starved batches: pass .. raise
 
     def succ(s):
-        return [_step(s, op, b, t) for op in OPS for b in bads for t in _TIDS]
+        calls = [_step(s, op, b, t) for op in OPS for b in bads for t in _TIDS]
+        # Broken states: sequential calls only, racing them explodes the graph.
+        return calls if _violated(s) else [*calls, *_races(s)]
 
     with _patched(real=False):
-        seen, edges = _explore([_fresh_pool()], succ, _key, cap)
+        seen, edges = _explore([_fresh_pool(True), _fresh_pool(False)], succ, _key, cap)
         _RAISED.clear()
         _RAISED.update(_H.raised)
     # Concrete pools only seed successors: the graph is the abstract states.
@@ -547,6 +750,7 @@ _INV: dict[str, tuple[str, Callable[[dict], bool]]] = {
     "OwnerRefills": ("~w.foreign", lambda s: not s["foreign"]),
     "NoUncaught": ("~w.crash", lambda s: not s["crash"]),
     "NoClone": ("~w.clone", lambda s: not s["clone"]),
+    "SharedServes": ("~w.refused", lambda s: not s["refused"]),
 }
 INVARIANTS = tuple(_INV)
 
@@ -560,15 +764,21 @@ _DOC = {
     "NoGateBypass": "no word of a batch that failed the entropy gate is served",
     "ReaderContract": "entropy readers report the installed batch, or None/raise without one",
     "MirrorSync": "_pool_l / _m256_l mirror _pool / _m256",
-    "OwnerRefills": "with the thread check on, only the owner thread refills",
+    "OwnerRefills": "with the thread check on, only its owner refills a lock-free pool",
     "NoUncaught": "no exception other than starvation / foreign-thread RuntimeError",
-    "NoClone": "a clone owns an independent lock and continues the same stream",
+    "NoClone": "a clone owns an independent lock and is one moment of the same stream",
+    "SharedServes": "a locked pool never refuses a thread",
 }
+
+
+def _violated(s: dict) -> list[str]:
+    """Invariants *s* breaks."""
+    return [name for name, (_, ok) in _INV.items() if not ok(s)]
 
 
 def check(seen) -> list[tuple[str, tuple]]:
     """(invariant, state key) for every violation, in Python."""
-    return [(name, k) for k, s in seen.items() for name, (_, ok) in _INV.items() if not ok(s)]
+    return [(name, k) for k, s in seen.items() for name in _violated(s)]
 
 
 def _b(v: bool) -> str:
@@ -580,7 +790,7 @@ def literal(s: dict) -> str:
     used = "{" + ", ".join(str(p) for p in sorted(s["used"])) + "}"
     head = (
         f"[idx |-> {s['idx']}, filled |-> {_b(s['filled'])}, fresh |-> {_b(s['fresh'])}, "
-        f'owner |-> "{s["owner"]}", used |-> {used}, ref |-> {_b(s["ref"])}'
+        f'owner |-> "{s["owner"]}", safe |-> {_b(s["safe"])}, used |-> {used}, ref |-> {_b(s["ref"])}'
     )
     return head + "".join(f", {f} |-> {_b(s[f])}" for f in _FLAGS) + "]"
 
@@ -604,7 +814,8 @@ def emit(seen, edges) -> tuple[str, str, list[str]]:
         out += [f"\\* {_DOC[name]}.", f"{name} == {expr}"]
     out.append("")
     out += [f"S{i} == {literal(seen[k])}" for i, k in enumerate(keys)]
-    out += ["", f"Init == w \\in {{S{idx[_key(initial())]}}}"]
+    inits = ", ".join(f"S{idx[_key(initial(safe))]}" for safe in (True, False))
+    out += ["", f"Init == w \\in {{{inits}}}"]
     out += ["", "Next =="]
     out += [
         f"  \\/ /\\ w = S{idx[k]} /\\ w' = S{idx[t]}"

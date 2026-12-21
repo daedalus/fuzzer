@@ -42,9 +42,11 @@ to ``_MODULO_SAFE_MAX`` (2**20; relative bias 1/(2**32 // n), at most 2.4e-4)
 rejection-sample.  When exact uniformity matters (weighted-choice tables,
 distribution tests) use :meth:`RandPool.random_between` instead. The pool
 is not thread-safe by contract: set ``FUZZER_RAND_THREAD_CHECK=1`` (or run
-``python -X dev``) to make a draw from a second thread raise instead of
-silently duplicating or skipping words. One exception: the shared default
-pool is created ``thread_safe=True``, so its draw/refill state is guarded
+``python -X dev``) to make a refill from a second thread raise instead of
+silently duplicating or skipping words (draws within a batch are not
+checked: up to 4096 can pass first). One exception: the shared default
+pool is created ``thread_safe=True``, so its draw/refill/reseed state is
+guarded, the check skips it,
 and fallback consumers on different threads serialize; campaign pools
 (the ones production threads construct) remain lock-free per the contract
 above.
@@ -78,7 +80,9 @@ caller should fall back to -- see its docstring.
 
 from __future__ import annotations
 
+import array
 import bisect
+import collections
 import copy
 import itertools
 import math
@@ -100,6 +104,24 @@ _POOL_ENTRIES = 4096  # refill every 4K draws
 # rejection-sample (_randbelow) instead.  Pinned by
 # tests/test_regression_rand_pool_audit_2026_11_27.py.
 _MODULO_SAFE_MAX = 1 << 20
+
+# numpy offsets run in int64; ranges past it add the offset in Python.
+_INT64_MIN = -(1 << 63)
+_INT64_MAX = (1 << 63) - 1
+
+# Populations ``sample`` indexes; list first, the common case.
+_SEQUENCE_TYPES = (
+    list,
+    tuple,
+    bytes,
+    bytearray,
+    range,
+    str,
+    array.array,
+    memoryview,
+    np.ndarray,
+    collections.deque,
+)
 
 # Fixed replacement for "seed from OS/hardware entropy". Arbitrary but
 # constant -- what matters is that it never changes between runs, not what
@@ -140,6 +162,32 @@ def rand_floyd_enabled() -> bool:
     return _RAND_FLOYD
 
 
+def _as_int(n):
+    """Python int for a numpy integer, else *n* unchanged.
+
+    numpy bounds overflow against uint32 draws (``draw % np.uint8(200)``)
+    and wrap in ``b - a + 1`` (``np.uint8``: 255 - 0 + 1 = 0).
+    """
+    return int(n) if isinstance(n, np.integer) else n
+
+
+def _range_size(population) -> int:
+    """Int population of ``sample``; a set, dict or float is a caller bug."""
+    n = _as_int(population)
+    if not isinstance(n, int):
+        raise TypeError(f"sample needs a sequence or int, got {type(n).__name__}")
+    return n
+
+
+def _shifted(draws: np.ndarray, a: int, b: int) -> list[int]:
+    """``draws + a`` as Python ints, for draws in ``[0, b - a]``."""
+    if a < _INT64_MIN or b > _INT64_MAX:
+        return [a + v for v in draws.tolist()]
+    # int64 before the offset: the pool is uint32, and numpy rejects a
+    # negative Python int against an unsigned array outright.
+    return (draws.astype(np.int64) + a).tolist()
+
+
 def _seed_source(seed):
     """Map a user seed to something ``np.random.default_rng`` accepts.
 
@@ -148,6 +196,7 @@ def _seed_source(seed):
     """
     if seed is None:
         return _NO_SEED_FALLBACK
+    seed = _as_int(seed)
     if isinstance(seed, int) and seed < 0:
         return np.random.SeedSequence([-seed, _NEG_SEED_TAG])
     return seed
@@ -155,7 +204,7 @@ def _seed_source(seed):
 
 def _default_source(seed) -> np.random.SeedSequence:
     """Tagged seed for the default pool: never mirrors ``RandPool(seed)``."""
-    base = _NO_SEED_FALLBACK if seed is None else seed
+    base = _NO_SEED_FALLBACK if seed is None else _as_int(seed)
     entropy = [-base, _NEG_SEED_TAG] if base < 0 else [base]
     return np.random.SeedSequence([*entropy, _DEFAULT_POOL_TAG])
 
@@ -288,7 +337,7 @@ class RandPool:
         # Thread that first refilled (set lazily: a pool may be built in one
         # thread and handed to another before its first draw).
         self._owner_tid: int | None = None
-        # Serializes draw/refill state for the shared default pool only
+        # Serializes draw/refill/reseed state for the shared default pool only
         # (thread_safe=True there): two fallback consumers on different
         # threads would otherwise race _idx (duplicate/skipped words) and
         # refills, and the owner check cannot fire reliably. Campaign pools
@@ -303,8 +352,17 @@ class RandPool:
         live one (``rng_health.structure_check``, ``_poisson_pvalue``). A
         ``threading.Lock`` cannot be pickled or copied, so a thread-safe
         pool (the shared default) used to make every such clone raise. The
-        clone gets its own lock instead.
+        clone gets its own lock instead. Copied under the original's lock:
+        a refill in between would mix two batches.
         """
+        lock = self._shared_lock
+        if lock is not None:
+            with lock:
+                return self._deepcopy_locked(memo)
+        return self._deepcopy_locked(memo)
+
+    def _deepcopy_locked(self, memo) -> RandPool:
+        """__deepcopy__ body; caller holds the shared lock when one exists."""
         clone = self.__class__.__new__(self.__class__)
         memo[id(self)] = clone
         # Every class's slots: ``self.__slots__`` is only the leaf's, and a
@@ -326,7 +384,7 @@ class RandPool:
         np.copyto(self._m256, self._pool, casting="unsafe")
 
     def _check_owner(self) -> None:
-        """Raise if a second thread refills this pool (opt-in, R-05)."""
+        """Raise if a second thread refills this lock-free pool (opt-in, R-05)."""
         tid = threading.get_ident()
         if self._owner_tid is None:
             self._owner_tid = tid
@@ -337,7 +395,8 @@ class RandPool:
             )
 
     def _refill(self) -> None:
-        if _THREAD_CHECK:
+        # A locked pool is shared on purpose: it has no owner to check.
+        if _THREAD_CHECK and self._shared_lock is None:
             self._check_owner()
         self._generate_pool()
 
@@ -397,7 +456,13 @@ class RandPool:
         if lock is not None:
             with lock:
                 return self._draw_locked()
-        return self._draw_locked()
+        # _draw_locked inlined: saves a call per scalar draw.
+        pos = self._idx
+        if pos >= _POOL_ENTRIES:
+            self._refill()
+            pos = 0
+        self._idx = pos + 1
+        return self._pool_l[pos]
 
     def _draw_locked(self) -> int:
         """_draw body; caller holds the shared lock when one exists."""
@@ -424,6 +489,15 @@ class RandPool:
         the new stream on the next draw. Clearing ``_pool_l`` marks the old
         batch stale for the entropy readers.
         """
+        lock = self._shared_lock
+        if lock is not None:
+            with lock:
+                self._reseed_locked(seed)
+            return
+        self._reseed_locked(seed)
+
+    def _reseed_locked(self, seed: int | np.random.SeedSequence | None) -> None:
+        """reseed body; caller holds the shared lock when one exists."""
         self._rng = np.random.default_rng(_seed_source(seed))
         self._aux_rng = _derive_aux_rng(self._rng)
         self._idx = _POOL_ENTRIES
@@ -470,6 +544,15 @@ class RandPool:
         """
         if not raw:
             return
+        lock = self._shared_lock
+        if lock is not None:
+            with lock:
+                self._inject_locked(raw)
+            return
+        self._inject_locked(raw)
+
+    def _inject_locked(self, raw: bytes) -> None:
+        """inject_entropy body; caller holds the shared lock when one exists."""
         import hashlib
 
         # The draw position is part of the history: the bit-generator state
@@ -516,6 +599,8 @@ class RandPool:
         scalar :meth:`randrange`: bulk callers size buffers that may be
         empty and treat "nothing to draw" as a normal case.
         """
+        if type(n) is not int:
+            n = _as_int(n)
         if n <= 0 or count <= 0:
             return []
         if n > _MODULO_SAFE_MAX:
@@ -555,11 +640,13 @@ class RandPool:
     def _take_locked(self, count: int) -> np.ndarray:
         """_take body; caller holds the shared lock when one exists."""
         if count <= _POOL_ENTRIES:
-            if self._idx + count > _POOL_ENTRIES:
+            pos = self._idx
+            end = pos + count
+            if end > _POOL_ENTRIES:
                 self._refill()
-            out = self._pool[self._idx : self._idx + count].copy()
-            self._idx += count
-            return out
+                pos, end = 0, count
+            self._idx = end
+            return self._pool[pos:end].copy()
 
         parts = []
         while count > 0:
@@ -627,6 +714,8 @@ class RandPool:
         An empty range (``b < a``) returns ``[]`` instead of raising like
         scalar :meth:`randint`; see :meth:`randrange_list`.
         """
+        if type(a) is not int or type(b) is not int:
+            a, b = _as_int(a), _as_int(b)
         width = b - a + 1
         if width <= 0 or count <= 0:
             return []
@@ -644,9 +733,7 @@ class RandPool:
         if a == 0:
             # Already the answer: skip the cast and add (~2.1 -> 1.1 us at 64).
             return result.tolist()
-        # int64 before the offset: the pool is uint32, and numpy rejects a
-        # negative Python int against an unsigned array outright.
-        return (result.astype(np.int64) + a).tolist()
+        return _shifted(result, a, b)
 
     def _randint_list_256(self, a: int, count: int) -> list[int]:
         """randint_list width-256 path; caller holds the shared lock when one exists."""
@@ -656,7 +743,7 @@ class RandPool:
         self._idx += count
         if a == 0:
             return result.tolist()
-        return (result.astype(np.int64) + a).tolist()
+        return _shifted(result, a, a + 255)
 
     def randrange(self, n: int) -> int:
         """Return a random integer in ``[0, n)``.
@@ -670,6 +757,8 @@ class RandPool:
         Raises ``ValueError`` for ``n <= 0``, as ``random.randrange`` does
         (it returned 0, hiding callers' empty-range bugs).
         """
+        if type(n) is not int:
+            n = _as_int(n)
         if n <= 0:
             raise ValueError(f"empty range for randrange({n})")
         if n <= _MODULO_SAFE_MAX:
@@ -687,6 +776,8 @@ class RandPool:
         Raises ``ValueError`` for ``b < a``, as ``random.randint`` does
         (it returned *a*).
         """
+        if type(a) is not int or type(b) is not int:
+            a, b = _as_int(a), _as_int(b)
         width = b - a + 1
         if width <= 0:
             raise ValueError(f"empty range for randint({a}, {b})")
@@ -695,15 +786,24 @@ class RandPool:
             if lock is not None:
                 with lock:
                     return self._randint_fast(a, width)
-            return self._randint_fast(a, width)
+            # _randint_fast inlined: saves a call per scalar draw.
+            pos = self._idx
+            if pos >= _POOL_ENTRIES:
+                self._refill()
+                pos = 0
+            self._idx = pos + 1
+            if width == 256:
+                return a + self._m256_l[pos]
+            return a + (self._pool_l[pos] % width)
         return a + self._randbelow(width)
 
     def _randint_fast(self, a: int, width: int) -> int:
         """randint fast path; caller holds the shared lock when one exists."""
-        if self._idx >= _POOL_ENTRIES:
-            self._refill()
         pos = self._idx
-        self._idx += 1
+        if pos >= _POOL_ENTRIES:
+            self._refill()
+            pos = 0
+        self._idx = pos + 1
         # Fast path: pre-computed % 256 — avoids modulo at draw time
         if width == 256:
             return a + self._m256_l[pos]
@@ -753,6 +853,8 @@ class RandPool:
 
         Raises ``ValueError`` if ``high < low``.
         """
+        if type(low) is not int or type(high) is not int:
+            low, high = _as_int(low), _as_int(high)
         if high < low:
             raise ValueError(f"empty range: high ({high}) < low ({low})")
         width = high - low + 1
@@ -844,6 +946,11 @@ class RandPool:
         """Return one element from *seq* chosen proportional to *weights*.
 
         ``random.choices(seq, weights=weights)[0]`` equivalent.
+
+        Raises:
+            ValueError: length mismatch, a negative weight, or a NaN / inf
+                total.
+            IndexError: empty *seq* or weights summing to <= 0.
         """
         n = len(seq)
         if n == 0:
@@ -857,6 +964,9 @@ class RandPool:
             # rounding artifact -- keep raising rather than silently picking
             # an arbitrary element.
             raise IndexError("weighted_choice: weights sum to <= 0")
+        # NaN / inf poison ``cum``: every draw returned the last element.
+        if not math.isfinite(total):
+            raise ValueError("weighted_choice: weights must sum to a finite total")
         # A negative weight makes ``cum`` non-monotone: bisect then returns
         # garbage ([5, -4, 1] picked 'a' and 'c' 50/50).
         if min(weights) < 0:
@@ -967,8 +1077,8 @@ class RandPool:
     def sample(self, population, k: int):
         """Return *k* unique elements from *population*.
 
-        Accepts either an int (range size) or a sequence (list/tuple/bytes/
-        bytearray/range), matching the ``random.sample`` API. Unlike
+        Accepts either an int (range size) or a sequence
+        (:data:`_SEQUENCE_TYPES`), matching the ``random.sample`` API. Unlike
         ``random.sample``, ``k > n`` is clamped to ``n`` rather than raising.
 
         ``range`` has to be in the sequence tuple, not just tolerated: it is
@@ -986,7 +1096,7 @@ class RandPool:
         fast paths are never altered so seeded runs stay identical when
         the flag is off.
         """
-        if isinstance(population, list | tuple | bytes | bytearray | range):
+        if isinstance(population, _SEQUENCE_TYPES):
             n = len(population)
             if k > n:
                 k = n
@@ -1005,6 +1115,8 @@ class RandPool:
                 indices = list(self._rng.choice(n, size=k, replace=False))
             return [population[i] for i in indices]
         # Original: population is an int (range size)
+        if type(population) is not int:
+            population = _range_size(population)
         if k > population:
             k = population
         if k <= 0:
@@ -1201,15 +1313,19 @@ class RandPool:
         The Gamma counterpart of :meth:`betavariate_array`: a Thompson step
         over K Gamma-Poisson arms in one C-level numpy call. Rate <= 0
         gives 0.0, as :meth:`gammavariate` does (was ``inf`` / negative).
+        Shapes broadcast before drawing, as :meth:`betavariate_array`:
+        one draw per output element.
         """
-        draws = self._rng.gamma(alphas)
+        shapes = np.asarray(alphas)
         rates = np.asarray(betas, dtype=np.float64)
+        if shapes.shape != rates.shape:
+            shapes, rates = np.broadcast_arrays(shapes, rates)
+        draws = self._rng.gamma(shapes)
         # argmin+index beats .min() (350 vs 530 ns); empty arrays have no argmin.
         if rates.size == 0 or rates.flat[rates.argmin()] > 0:
             return draws / rates
 
-        draws, rates = np.broadcast_arrays(draws, rates)
-        return np.divide(draws, rates, out=np.zeros(draws.shape), where=rates > 0)
+        return np.divide(draws, rates, out=np.zeros(rates.shape), where=rates > 0)
 
     def lognormvariate(self, mu: float = 0.0, sigma: float = 1.0) -> float:
         """Return a random float from LogNormal(*mu*, *sigma*).
