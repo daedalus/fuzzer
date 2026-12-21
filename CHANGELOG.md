@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Leftover `fuzzer_crashsym_*.log`** (`core/crash_symbols.py`): a dropped `Fuzzer` removes its log at once, not at exit; sinks closed out of order no longer export an unlinked path; a forked child keeps its parent's file.
 - **`tools/nonce_audit.py`:** ECDSA digests longer than `n` are truncated, not reduced; bad records no longer hide findings or pass as clean (exit 2); keyless SM2 reuse and bias behind low-s signers are detected; `(r, n - s)` twins are not reuse. The nonce oracle's corpus now has valid signatures for mode `0x01`.
 - **`pearson_corr`:** two constant sides could return r = ±1, p = 0.
 - **TIFF:** big-endian (`MM`) files were never parsed (all fields read little-endian), and the byte-order mutator was a no-op on them. Modeled by the new TLA+ `tiff` machine. Tests: `tests/test_regression_tiff_big_endian.py`.
