@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from enum import Enum
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -55,6 +56,7 @@ from fuzzer_tool.adapters.shm import (
     BlockBitmapShm,
     SharedVirgin,
     ShmCoverage,
+    _cleanup_if_alive,
     unstable_slots,
 )
 from fuzzer_tool.adapters.tcp_seed import DEFAULT_HOST as TCP_DEFAULT_HOST
@@ -2582,7 +2584,8 @@ class Fuzzer:
         self._crash_sym_sink = CrashSymbolSink()
         self._crash_sym_sink.enable()
         # Fuzzers that never reach cleanup (tests, aborted setup) still drop the file.
-        atexit.register(self._crash_sym_sink.close)
+        # Weak: a strong ref kept every dropped Fuzzer's file until exit.
+        atexit.register(_cleanup_if_alive, weakref.WeakMethod(self._crash_sym_sink.close))
         self.target_args = target_args or []
         self.max_corpus = max_corpus
         self.max_corpus_bytes = max_corpus_bytes

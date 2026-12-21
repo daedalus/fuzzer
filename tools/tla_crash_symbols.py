@@ -6,6 +6,7 @@ one real op sequence; states merge by outcome, ``op`` keeps the first witness.
     record ──► shim_line ──► [whole | cut | byte := hostile | field := hostile] ──► parse_line
     lines  ──► file      ──► [torn tail | glued | interleaved | window] ──► peek, peek, drain, drain
     ops    ──► E A T P D C sequences (owned / given path, env unset / set) ──► CrashSymbolSink
+    chain  ──► CHAIN owned sinks enabled in turn, closed in every order ──► $ENV_VAR, files
 
 Bounds: the records below, every cut and every byte of their lines, op
 sequences up to SEQ_LEN, windows of a few bytes around a line.
@@ -402,6 +403,49 @@ def explore_life(seq_len: int = SEQ_LEN) -> list[dict]:
     return list(out.values())
 
 
+CHAIN = 3  # sinks alive at once: two dead paths in a row need relinking
+
+
+def _chain_state(order: tuple[int, ...], before: str | None) -> dict:
+    """Sinks enabled 0..CHAIN-1, closed in *order*; $ENV_VAR never names a dead file."""
+    cls = f"env={'set' if before else 'unset'}"
+    st = _blank("chain", cls, f"{cls} close {order}")
+    _set_env(before)
+    sinks = [cs.CrashSymbolSink() for _ in range(CHAIN)]
+    for sink in sinks:
+        sink.enable()
+
+    live = list(range(CHAIN))
+    for i in order:
+        sinks[i].close()
+        live.remove(i)
+        want = sinks[live[-1]].path if live else before
+        st["env"] = os.environ.get(cs.ENV_VAR) == want and st["env"]
+
+        # A crash after the close must not recreate a closed sink's file.
+        _shim_append(_rec_line(0x1000))
+        dead = [s for j, s in enumerate(sinks) if j not in live]
+        st["gone"] = not any(os.path.exists(s.path) for s in dead) and st["gone"]
+
+    for sink in sinks:
+        Path(sink.path).unlink(missing_ok=True)
+    return st
+
+
+def explore_chain() -> list[dict]:
+    out: dict[tuple, dict] = {}
+    saved = os.environ.get(cs.ENV_VAR)
+    with tempfile.TemporaryDirectory(prefix="tla_crashsym_") as tmp:
+        other = str(Path(tmp) / "other.log")
+        try:
+            for order in itertools.permutations(range(CHAIN)):
+                for before in (None, other):
+                    _merge(out, _chain_state(order, before))
+        finally:
+            _set_env(saved)
+    return list(out.values())
+
+
 # ── States ──
 
 _FLAGS = ("ok", "good", "reload", "hex", "kept", "once", "reads", "env", "gone", "fds")
@@ -418,7 +462,7 @@ def _merge(out: dict, st: dict) -> None:
 
 
 def explore() -> list[dict]:
-    return explore_parse() + explore_sidecar() + explore_read() + explore_life()
+    return explore_parse() + explore_sidecar() + explore_read() + explore_life() + explore_chain()
 
 
 INVARIANTS = {

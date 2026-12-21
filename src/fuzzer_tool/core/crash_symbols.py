@@ -23,6 +23,7 @@ import enum
 import os
 import sys
 import tempfile
+import weakref
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -193,14 +194,25 @@ class Consume(enum.Enum):
 class CrashSymbolSink:
     """The file the shim appends to, and the reader that drains it."""
 
+    # Class-level so a sink whose __init__ raised can still be closed.
+    _exported = False
+    _owned = False
+
+    # Every sink not yet collected; close() relinks the _prior of the others.
+    _live: weakref.WeakSet[CrashSymbolSink] = weakref.WeakSet()
+
     def __init__(self, path: str | None = None) -> None:
-        self._owned = path is None
         if path is None:
             fd, path = tempfile.mkstemp(prefix="fuzzer_crashsym_", suffix=".log")
             os.close(fd)
+            self._owned = True
         self.path = path
-        self._exported = False
+        self._pid = os.getpid()
         self._prior: str | None = None  # $ENV_VAR before enable()
+        self._live.add(self)
+
+    def __del__(self) -> None:
+        self.close()
 
     def enable(self) -> None:
         """Export the path; the shim reads it at crash time, so any target
@@ -247,8 +259,17 @@ class CrashSymbolSink:
                 os.environ.pop(ENV_VAR, None)
             else:
                 os.environ[ENV_VAR] = self._prior
+
+        # Closed out of order (a, b enabled; a closes first): b must hand back
+        # a's prior, not a's path, or the shim recreates the unlinked file.
+        if self._exported:
+            for sink in list(self._live):
+                if sink is not self and sink._prior == self.path:
+                    sink._prior = self._prior
         self._exported = False
-        if self._owned:
+
+        # A forked child holds a copy of the sink; the file is the parent's.
+        if self._owned and self._pid == os.getpid():
             with contextlib.suppress(OSError):
                 os.unlink(self.path)
 
