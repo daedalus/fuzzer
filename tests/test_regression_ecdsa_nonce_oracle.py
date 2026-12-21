@@ -10,6 +10,9 @@ violation; malformed input must return 0.
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +32,18 @@ def _be(value: int) -> bytes:
 
 def _input(mode=7, x=1, e=2, r=3, s=4, k=5) -> bytes:
     return bytes([mode]) + _be(x) + _be(e) + _be(r) + _be(s) + _be(k)
+
+
+SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798
+
+
+def _valid_k1(data: bytes) -> bool:
+    """Valid signature with nonce +/-1: kG = +/-G, so r = G.x needs no curve code."""
+    x, e, r, s = (int.from_bytes(data[1 + 32 * i : 33 + 32 * i], "big") for i in range(4))
+    return r == SECP_GX and s != 0 and (e + r * x) % SECP_N in (s, SECP_N - s)
+
+
+VALID_SIG = _input(mode=1, x=1, e=2, r=SECP_GX, s=2 + SECP_GX)
 
 
 class TestWiring:
@@ -57,6 +72,22 @@ class TestWiring:
         src = BUILD_SCRIPT.read_text()
         assert 'build_so_target "${TARGETS_SRC:-$TARGETS}/ecdsa_nonce_oracle.c"' in src
         assert '"ecdsa_nonce_oracle"' in src, "ecdsa_nonce_oracle missing from the feature matrix"
+
+    def test_regression_edge_ids_are_distinct(self):
+        # `base + (unsigned)flag` claims both base and base + 1.
+        src = TARGET.read_text()
+        ids = [int(h, 16) for h in re.findall(r"__afl_map_edge\((0x[0-9A-F]+)\)", src)]
+        for base in re.findall(r"__afl_map_edge\((0x[0-9A-F]+)u \+", src):
+            ids += [int(base, 16), int(base, 16) + 1]
+        assert ids
+        assert len(ids) == len(set(ids))
+
+    def test_regression_recover_mode_has_valid_seeds(self):
+        """Mode 0x01 needs an accepted signature, else it only compares rejects."""
+        from tools.corpus_ecdsa import seeds
+
+        valid = [name for name, data in seeds().items() if data[0] & 0x01 and _valid_k1(data)]
+        assert len(valid) >= 2  # low-s and high-s
 
     def test_corpus_seeds_are_wired(self):
         from tools.corpus_ecdsa import seeds
@@ -91,13 +122,16 @@ HOSTILE = {
         mode=7, x=SECP_N - 1, e=SECP_N - 1, r=SECP_N - 1, s=SECP_N - 1, k=SECP_N - 1
     ),
     "n_fields": _input(mode=7, x=SECP_N, e=SECP_N, r=SECP_N, s=SECP_N, k=SECP_N),
+    "ones_valid_key": b"\x07" + _be(1) + b"\xff" * 128,
+    "n_fields_valid_key": _input(mode=7, x=1, e=SECP_N, r=SECP_N, s=SECP_N, k=SECP_N),
+    "valid_sig": VALID_SIG,
     "short": b"\x07\x01",
 }
 
 
-def _run(data: bytes) -> subprocess.CompletedProcess:
+def _run(data: bytes, so: Path = BUILT_SO) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-I", "-c", _RUNNER, str(BUILT_SO)],
+        [sys.executable, "-I", "-c", _RUNNER, str(so)],
         input=data,
         capture_output=True,
         timeout=10,
@@ -116,3 +150,74 @@ class TestBuiltTarget:
     def test_control_against_itself(self):
         data = _input()
         assert _run(data).returncode == _run(data).returncode == 0
+
+
+SECP256K1 = (
+    Path(os.environ.get("FUZZ_VENDOR_ROOT", Path.home() / "fuzzing" / "vendoring")) / "secp256k1"
+)
+SHIM = ROOT / "src" / "fuzzer_tool" / "adapters" / "afl_shim.c"
+
+# name -> (source text, planted bug, input that must abort)
+_RECOVER_BUG = ("secp256k1_scalar_add(&sum, e, &r_x);", "secp256k1_scalar_add(&sum, &r_x, &r_x);")
+MUTANTS = {
+    "recover_vs_verifier": (*_RECOVER_BUG, VALID_SIG),
+    "recover_vs_signer": (*_RECOVER_BUG, _input(mode=2)),
+    "recover_vs_synthesis": (*_RECOVER_BUG, _input(mode=4)),
+    "signer_determinism": (
+        "recover_nonce(&k1b, &r, &s, x, &e1)",
+        "recover_nonce(&k1b, &r, &s, x, &e2)",
+        _input(mode=2),
+    ),
+    "signer_reuse": ("msg2[0] ^= 0x01u;", "msg2[0] ^= 0x00u;", _input(mode=2)),
+}
+
+
+@pytest.fixture(scope="module")
+def secp_objects(tmp_path_factory) -> list[str]:
+    """Library objects, compiled without the shim (Hard Rule 9)."""
+    out = tmp_path_factory.mktemp("secp_objects")
+    names = ("secp256k1", "precomputed_ecmult", "precomputed_ecmult_gen")
+    objects = [str(out / f"{name}.o") for name in names]
+    for name, obj in zip(names, objects, strict=True):
+        _clang("-c", str(SECP256K1 / "src" / f"{name}.c"), "-o", obj)
+    return objects
+
+
+@pytest.fixture(scope="module")
+def control_so(secp_objects, tmp_path_factory) -> Path:
+    """The unmodified target, built like the mutants."""
+    src = tmp_path_factory.mktemp("control") / "control.c"
+    src.write_text(TARGET.read_text())
+    return _build(src, secp_objects)
+
+
+def _clang(*args: str) -> None:
+    includes = [f"-I{SECP256K1 / 'src'}", f"-I{SECP256K1 / 'include'}"]
+    subprocess.run(
+        ["clang", "-O1", "-fPIC", *includes, *args], check=True, capture_output=True, timeout=60
+    )
+
+
+def _build(src: Path, objects: list[str]) -> Path:
+    so = src.with_suffix(".so")
+    _clang("-shared", "-include", str(SHIM), str(src), *objects, "-ldl", "-o", str(so))
+    return so
+
+
+@pytest.mark.timeout(120)  # compiles libsecp256k1
+@pytest.mark.skipif(
+    shutil.which("clang") is None or not (SECP256K1 / "src").is_dir(),
+    reason="clang or vendored secp256k1 missing",
+)
+@pytest.mark.parametrize("name", sorted(MUTANTS))
+def test_planted_bug_aborts(name, secp_objects, control_so, tmp_path):
+    """Falsification: every invariant must fire on a planted bug, and only then."""
+    old, new, data = MUTANTS[name]
+    source = TARGET.read_text()
+    assert source.count(old) == 1
+
+    assert _run(data, control_so).returncode == 0
+
+    mutant = tmp_path / "mutant.c"
+    mutant.write_text(source.replace(old, new))
+    assert _run(data, _build(mutant, secp_objects)).returncode == -signal.SIGABRT

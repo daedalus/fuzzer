@@ -19,7 +19,8 @@ CLI::
 ``audit`` reads one JSON object per line: ``r``, ``s`` and ``e`` are
 required; ``algorithm`` (default ``ecdsa``), ``curve`` (default
 ``nist_p256``) and ``key`` (private key, enables nonce checks) are optional.
-Exit status is 1 when findings are reported.
+Exit status is 1 when findings are reported, 2 when there are none but some
+record could not be checked (or the file holds no record), else 0.
 """
 
 from __future__ import annotations
@@ -50,6 +51,13 @@ _CURVE_ORDERS = {
 }
 
 _ALGORITHMS = ("ecdsa", "ecschnorr", "sm2", "ecdaa")
+
+# Finding.kind of a record the audit could not (fully) check.
+_INVALID = "record_invalid"
+
+_EXIT_CLEAN = 0
+_EXIT_FINDINGS = 1
+_EXIT_UNCHECKED = 2
 
 
 class NonceError(ValueError):
@@ -128,6 +136,31 @@ def _to_bytes(value: int | str | bytes) -> bytes:
     return number.to_bytes(max(1, (number.bit_length() + 7) // 8), "big")
 
 
+def _ecdsa_digest(value: int | str | bytes, n: int) -> int:
+    """Leftmost bits of the digest as an int (RFC 6979 bits2int).
+
+    A digest longer than n is cut on the right, not reduced: SHA-256 on P-192
+    keeps the top 192 of 256 bits.
+    """
+    size = n.bit_length()
+    if not isinstance(value, int):
+        data = _to_bytes(value)
+        return int.from_bytes(data, "big") >> max(0, len(data) * 8 - size)
+
+    digest = _to_int(value, "e")
+    if digest.bit_length() > size:
+        raise NonceError("e: int digest longer than n has no known length; pass hex or bytes")
+    return digest
+
+
+def _algorithm(name: str) -> str:
+    """Canonical algorithm name; NonceError when unknown."""
+    algo = name.strip().lower() if isinstance(name, str) else name
+    if algo not in _ALGORITHMS:
+        raise NonceError(f"algorithm: unknown {name!r} (known: {', '.join(_ALGORITHMS)})")
+    return algo
+
+
 def curve_order(curve: int | str) -> int:
     """Group order n for a curve name, or the value itself when given an int."""
     if isinstance(curve, bool):
@@ -167,7 +200,8 @@ def compute_nonce(
         s: Signature s component.
         x: Private key.
         e: Digest: int, hex string or bytes. ECDAA hashes the bytes as given
-            (hex preserves leading zeros, ints are minimal big-endian).
+            (hex preserves leading zeros, ints are minimal big-endian). ECDSA
+            truncates a digest longer than n, which needs hex or bytes.
         algorithm: One of ``ecdsa``, ``ecschnorr``, ``sm2``, ``ecdaa``.
         curve: Curve name from the table or the group order n as an int.
         revision: TPM library spec revision, kept for API compatibility; no
@@ -192,15 +226,13 @@ def compute_nonce(
     if not 0 < x < n:
         raise NonceError(f"x: out of range (0, n): {x}")
 
-    algo = algorithm.strip().lower()
-    if algo not in _ALGORITHMS:
-        raise NonceError(f"algorithm: unknown {algorithm!r} (known: {', '.join(_ALGORITHMS)})")
+    algo = _algorithm(algorithm)
 
     if algo == "ecdsa":
         # s must be invertible for k = s^-1 (e + r x) mod n.
         if s == 0 or math.gcd(s, n) != 1:
             raise NonceError(f"s: not invertible modulo n (gcd={math.gcd(s, n)})")
-        digest = _to_int(e, "e")
+        digest = _ecdsa_digest(e, n)
         return (pow(s, -1, n) * (digest + (r * x) % n) % n) % n
 
     if algo == "ecschnorr":
@@ -219,6 +251,25 @@ def compute_nonce(
     return (s - h * x) % n
 
 
+def _same_signature(algo: str, n: int, s1: int, s2: int) -> bool:
+    """Is s2 a copy of s1? ECDSA (r, n - s) is the malleable twin of (r, s)."""
+    return s1 == s2 or (algo == "ecdsa" and (s1 + s2) % n == 0)
+
+
+def _nonce_bias(n: int, nonces: list[int], bias_bits: int) -> Finding | None:
+    """Flag a batch whose nonces are all short, raw or after low-s folding.
+
+    A low-s signer turns k into n - k for about half the signatures, so short
+    nonces show up at both ends of [1, n); min(k, n - k) brings them together.
+    """
+    longest = max(nonces)
+    folded = max(min(k, n - k) for k in nonces)
+    if longest >= n >> bias_bits and folded >= (n // 2) >> bias_bits:
+        return None
+    detail = f"{len(nonces)} nonces, longest {folded.bit_length()} bits vs {n.bit_length()}-bit n"
+    return Finding("nonce_bias", detail)
+
+
 def audit(
     records: Iterable[SignatureRecord],
     *,
@@ -226,6 +277,10 @@ def audit(
     bias_bits: int = 1,
 ) -> list[Finding]:
     """Flag nonce reuse, repeats, zero nonces and aggregate short-nonce bias.
+
+    A malformed record becomes a ``record_invalid`` finding and the rest of
+    the batch is still checked. Without a key, ECSchnorr reuse across digests
+    is not detectable: its r hashes the digest in.
 
     Args:
         records: Signatures to inspect.
@@ -238,35 +293,41 @@ def audit(
         Findings in record order.
     """
     findings: list[Finding] = []
-    seen_r: dict[tuple[str, int, int], tuple[int, int]] = {}
+    seen_r: dict[tuple[str, int, int], int] = {}
     seen_k: dict[tuple[int, int], int] = {}
     nonces: dict[int, list[int]] = {}
 
     for index, record in enumerate(records):
-        n = curve_order(record.curve)
-        r = _to_int(record.r, "r")
-        s = _to_int(record.s, "s")
-        algo = record.algorithm.strip().lower()
+        try:
+            n = curve_order(record.curve)
+            r = _to_int(record.r, "r")
+            s = _to_int(record.s, "s")
+            digest = _to_int(record.e, "e")
+            algo = _algorithm(record.algorithm)
+        except NonceError as exc:
+            findings.append(Finding(_INVALID, f"record {index}: {exc}"))
+            continue
 
-        # Same r means the same nonce was used; a different s (or e) rules
-        # out a plain duplicate of the exact same signature.
-        previous = seen_r.get((algo, n, r))
-        if previous is not None and previous[0] != s:
+        # Same kG.x means the same nonce was used; a different s rules out a
+        # copy of the same signature. SM2 hides kG.x in r = e + kG.x.
+        point = (algo, n, (r - digest) % n if algo == "sm2" else r)
+        previous = seen_r.get(point)
+        if previous is not None and not _same_signature(algo, n, previous, s):
             findings.append(Finding("nonce_reuse", f"record {index}: r repeats with a different s"))
-        seen_r[(algo, n, r)] = (s, index)
+        seen_r[point] = s
 
         if record.key is None:
             continue
 
-        key = _to_int(record.key, "key")
-        if not 0 < key < n:
-            continue  # invalid key: the nonce checks cannot run
-        k = compute_nonce(r, s, key, record.e, algo, n)
+        try:
+            k = compute_nonce(r, s, record.key, record.e, algo, n)
+        except NonceError as exc:
+            findings.append(Finding(_INVALID, f"record {index}: {exc}"))
+            continue
         if k == 0:
             findings.append(Finding("nonce_zero", f"record {index}: recovered k = 0"))
             continue
 
-        digest = _to_int(record.e, "e")
         previous_k = seen_k.get((n, k))
         if previous_k is not None and previous_k != digest:
             findings.append(
@@ -278,25 +339,27 @@ def audit(
     for n, recovered in nonces.items():
         if len(recovered) < min_bias_samples:
             continue
-        shortest = max(k.bit_length() for k in recovered)
-        if shortest <= n.bit_length() - bias_bits:
-            findings.append(
-                Finding(
-                    "nonce_bias",
-                    f"{len(recovered)} nonces, longest {shortest} bits vs {n.bit_length()}-bit n",
-                )
-            )
+        bias = _nonce_bias(n, recovered, bias_bits)
+        if bias is not None:
+            findings.append(bias)
     return findings
 
 
 def _cmd_recover(args: argparse.Namespace) -> int:
-    k = compute_nonce(args.r, args.s, args.key, args.e, args.algorithm, args.curve, args.revision)
+    try:
+        k = compute_nonce(
+            args.r, args.s, args.key, args.e, args.algorithm, args.curve, args.revision
+        )
+    except NonceError as exc:
+        print(exc, file=sys.stderr)
+        return _EXIT_UNCHECKED
     print(f"{k:x}")
     return 0
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
     records: list[SignatureRecord] = []
+    skipped = False
     for lineno, line in enumerate(args.path.read_text().splitlines(), 1):
         if not line.strip():
             continue
@@ -305,14 +368,17 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             records.append(SignatureRecord(**fields))
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             print(f"{args.path}:{lineno}: skipped: {exc}", file=sys.stderr)
-    try:
-        findings = audit(records, min_bias_samples=args.min_bias_samples, bias_bits=args.bias_bits)
-    except NonceError as exc:
-        print(f"{args.path}: {exc}", file=sys.stderr)
-        return 2
-    for finding in findings:
+            skipped = True
+
+    status = _EXIT_UNCHECKED if skipped or not records else _EXIT_CLEAN
+    for finding in audit(records, min_bias_samples=args.min_bias_samples, bias_bits=args.bias_bits):
+        if finding.kind == _INVALID:
+            print(f"{args.path}: {finding.kind}: {finding.detail}", file=sys.stderr)
+            status = status or _EXIT_UNCHECKED
+            continue
         print(f"{finding.kind}: {finding.detail}")
-    return 1 if findings else 0
+        status = _EXIT_FINDINGS
+    return status
 
 
 def main(argv: list[str] | None = None) -> int:

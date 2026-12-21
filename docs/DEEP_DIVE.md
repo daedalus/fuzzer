@@ -294,7 +294,7 @@ For production and sensitive binaries using AFL family fuzzers is the best cours
 - **Execution time tail-risk detection**: skewness > 2.0 flags algorithmic-complexity inputs (regex backtracking, hash-flood) that occasionally trigger big execution-time excursions
 - **Critical slowing down skewness tier**: three-signal detector (variance + autocorrelation + skewness) — rising right skew upgrades the verdict to "approaching transition, and it looks productive"
 - **Chi-squared test suite** (`core/chi_squared.py`): four test families — goodness-of-fit, homogeneity, independence (contingency-table), and p-value via regularized incomplete gamma (series + Lentz's continued fraction). Supports Cramér's V effect-size measurement on any contingency table. Powers the operator heterogeneity test and coverage-column homogeneity detector. `drop_sparse_rows` enforces Cochran's rule (expected ≥ 5 per cell); the operator heterogeneity test drops rarely-run operators with it (`tests/test_regression_chi2_sparse_rows.py`).
-- **Pearson correlation** (`core/correlation.py`): `pearson_corr(x, y)` and `pearson_test(x, y) -> (r, p)`, no scipy (Hard Rule 51). The p-value is the exact two-sided Student-t tail `I_{df/(df+t²)}(df/2, 1/2)` with `t = r sqrt((n-2)/(1-r²))`, not the Fisher-z normal approximation; the incomplete-beta continued fraction is a deliberate duplicate of `analyzer_coverage_regime`'s (same trade-off as `op_bayes_ucb`). Constant side → r 0, p 1; perfect line snapped to ±1, p 0; n < 3 → p 1; non-finite raises. Scalar loop below 128 pairs, numpy `dot` above (measured break-even 1.02x at n=128, 22x at 4096). `tools/measure_ks_signal.py` imports it. Tests: `tests/test_correlation.py`.
+- **Pearson correlation** (`core/correlation.py`): `pearson_corr(x, y)` and `pearson_test(x, y) -> (r, p)`, no scipy (Hard Rule 51). The p-value is the exact two-sided Student-t tail `I_{df/(df+t²)}(df/2, 1/2)` with `t = r sqrt((n-2)/(1-r²))`, not the Fisher-z normal approximation; the incomplete-beta continued fraction is a deliberate duplicate of `analyzer_coverage_regime`'s (same trade-off as `op_bayes_ucb`). Constant side → r 0, p 1 (tested with min == max: the rounded mean leaves a residue); perfect line snapped to ±1, p 0; n < 3 → p 1; non-finite raises. Scalar loop below 128 pairs, numpy `dot` above (measured break-even 1.02x at n=128, 22x at 4096). `tools/measure_ks_signal.py` imports it. Tests: `tests/test_correlation.py`.
 - **Operator success heterogeneity test** (`--chi2-operator-interval N`): periodic diagnostic that builds a 2×K contingency table from per-operator `op_counts`/`op_success`, runs chi-squared independence, and logs at `info` when p<0.05 — detecting when some operators consistently outperform others. Effect size reported via Cramér's V.
 - **Coverage-column homogeneity detector** (`CoverageHomogeneityDetector` in `core/analyzers/analyzer_critical_slowing.py`): tracks per-column edge discovery totals over a sliding window and tests spatial uniformity of coverage via chi-squared goodness-of-fit. When homogeneity is rejected, the fuzzer's coverage is spatially clustered — edges concentrate in a subset of columns, which may signal biased exploration. `CoverageRegimeDetector` escalates to SUBCRITICAL on it only when the verdict one full window earlier also rejected (`_homog_confirmed`): the test reruns every tick on an overlapping window, so one rejection is either chance (alpha per tick) or one burst seen `window_size` times; two disjoint windows both rejecting by chance is ~alpha^2.
 - **Per-operator reward moments**: UCB-style exploration bonus (`mean + k * stddev`) with kurtosis-scaled stability guard — high-kurtosis operators require more observations before trusting their stddev-based bonus
@@ -2367,8 +2367,13 @@ does not carry.
 signature batches. `compute_nonce` covers ECDSA, ECSchnorr, SM2 and ECDAA
 (SHA-256 over `r || e`, TPM byte length of `r`), with the NIST P-192/224/256/
 384/521, SM2 and secp256k1 orders built in (or any order as an int). `audit`
-flags repeated `r` (nonce reuse), repeated recovered nonces across digests,
-zero nonces and aggregate short-nonce bias. The TPM library spec `revision` is
+flags repeated `r` (nonce reuse; `r - e` for SM2, and not the ECDSA `n - s`
+twin), repeated recovered nonces across digests, zero nonces and aggregate
+short-nonce bias, also behind a low-s signer (`min(k, n - k)`). Keyless
+ECSchnorr reuse is not detectable: `r` hashes the digest in. ECDSA digests
+longer than `n` are truncated to the leftmost bits, so pass them as hex or
+bytes. A bad record is reported and the rest still checked; exit status: 1
+findings, 2 none but some record unchecked, 0 clean. The TPM library spec `revision` is
 accepted, but no formula currently branches on it.
 
 Seeds: `tools/corpus_ecdsa.py` (`~/fuzzing/corpus_ecdsa/seeds`). Dictionary:

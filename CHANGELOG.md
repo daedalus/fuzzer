@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`tools/nonce_audit.py`:** ECDSA digests longer than `n` are truncated, not reduced; bad records no longer hide findings or pass as clean (exit 2); keyless SM2 reuse and bias behind low-s signers are detected; `(r, n - s)` twins are not reuse. The nonce oracle's corpus now has valid signatures for mode `0x01`.
+- **`pearson_corr`:** two constant sides could return r = ±1, p = 0.
 - **TIFF:** big-endian (`MM`) files were never parsed (all fields read little-endian), and the byte-order mutator was a no-op on them. Modeled by the new TLA+ `tiff` machine. Tests: `tests/test_regression_tiff_big_endian.py`.
 - **MagicYUV:** width/height/stride guards were 4 bytes short (`struct.error`); re-serialize dropped odd-chunk padding and everything after `movi`. Modeled by the new TLA+ `magicyuv` machine. Tests: `tests/test_regression_magicyuv_bounds.py`.
 - **Code review P0s** (`handover_code_review_2026-12-14.md` 1-5): webm/isobmff/avif/webp parsers cap nesting at `MAX_NEST_DEPTH` (64); deeper containers stay opaque leaves. `_comp_algo_positions` no longer yields a truncated ContentCompAlgo (`IndexError` in the sniff predicate). Tests: `tests/test_regression_deep_nesting.py`.
