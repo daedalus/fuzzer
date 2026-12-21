@@ -18,7 +18,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "lib")
 from child_rusage import run_timed  # noqa: E402
 
 PY = sys.executable
-BURN = "x = 0\nfor i in range(6_000_000):\n    x += i\n"
+# Burns a fixed amount of user CPU, read from the counter wait4 reports. A
+# floor on cpu_user / wall failed on CI (0.495): neighbours stretch wall only.
+BURN_SECONDS = 0.3
+BURN = (
+    "from resource import RUSAGE_SELF, getrusage\n"
+    f"while getrusage(RUSAGE_SELF).ru_utime < {BURN_SECONDS}:\n"
+    "    sum(range(20_000))\n"
+)
 
 
 def _zombies() -> set[int]:
@@ -42,7 +49,7 @@ class TestRunTimed:
         burn = run_timed([PY, "-c", BURN], timeout=60)
         sleep = run_timed([PY, "-c", "import time; time.sleep(0.4)"], timeout=60)
 
-        assert burn.cpu_user >= 0.5 * burn.wall
+        assert burn.cpu_user >= BURN_SECONDS
         assert sleep.wall >= 0.4
         assert sleep.cpu_user + sleep.cpu_sys < sleep.wall / 2
 
@@ -61,7 +68,7 @@ class TestRunTimed:
         inner = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {BURN!r}])"
         r = run_timed([PY, "-c", inner], timeout=60)
 
-        assert r.cpu_user >= 0.5 * r.wall
+        assert r.cpu_user >= BURN_SECONDS
 
     def test_regression_timeout_kills_and_reaps(self):
         """Adversarial: a hung child is killed, reported rc=-1, and reaped."""
