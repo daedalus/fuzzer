@@ -114,7 +114,9 @@ class TestClimbHill:
         buf[80:83] = b"\x10\x25\x35"
         inp = bytes(buf)
 
-        cands = [p for p in _candidate_positions(inp, target) if p + 3 <= len(inp)]
+        # Same seed as the climb: without an rng the fallback sites come from
+        # the shared default pool, so this scored a window the climb never chose.
+        cands = [p for p in _candidate_positions(inp, target, _Rng()) if p + 3 <= len(inp)]
         site = min(cands, key=lambda p: _window_distance(inp, p, target))
         before = _window_distance(inp, site, target)
 
