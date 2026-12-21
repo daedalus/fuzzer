@@ -162,3 +162,33 @@ def test_cached_total_honours_shorter_buf_len():
     _draw(tracker, b"seed", 20, 0.5)  # cache over all 20
     assert _draw(tracker, b"seed", 10, 0.999999) == _legacy_walk(scores, 10, 0.999999 * 10.0)
     assert _draw(tracker, b"seed", 10, 0.999999) == 9
+
+
+class _FixedDrawRng:
+    """Every randint lands at the same fraction of its range; sample keeps order."""
+
+    def __init__(self, frac: float) -> None:
+        self._frac = frac
+
+    def sample(self, population, k):
+        return list(population)[:k]
+
+    def randint(self, a: int, b: int) -> int:
+        return a + round((b - a) * self._frac)
+
+
+@pytest.mark.parametrize("frac", [i / 255 for i in range(256)])
+def test_regression_perturbation_changes_byte(frac):
+    """randint(0, 255) redrew the original byte 1 time in 256: a wasted exec, score 0."""
+    seed = bytes([0, 1, 127, 128, 254, 255, round(255 * frac)])
+    runs = []
+
+    def exec_fn(data):
+        runs.append(data)
+        return {1} if data == seed else {2}
+
+    t = ByteSensitivityTracker(sample_rate=1.0, rng=_FixedDrawRng(frac))
+    scores = t.analyze_seed(seed, {1}, exec_fn)
+
+    assert seed not in runs
+    assert scores == [1.0] * len(seed)
