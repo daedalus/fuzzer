@@ -484,6 +484,7 @@ def explore() -> tuple[dict, dict]:
     seen: dict[tuple, dict] = {}
     edges: dict[tuple, set] = {}
     stack: list[tuple[int, ...]] = [()]
+    gc.collect()  # the caller's dropped segments go to the real libc, not the model
     with _patched(), redirect_stdout(io.StringIO()):  # resize's "[!] skipped" lines
         while stack:
             prefix = stack.pop()

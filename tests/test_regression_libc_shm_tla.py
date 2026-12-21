@@ -135,6 +135,25 @@ def test_explorer_restores_modules():
     assert seams() == before
 
 
+def test_regression_garbage_from_earlier_tests_not_modeled():
+    """A segment dropped in a cycle before explore() must reach the real libc.
+
+    Collected mid-run, its __del__ hit the scripted kernel: a false
+    NoDoubleDetach / NoStaleRmid (CI, 3.14) and a leaked real segment.
+    """
+    probe = libc_shm.shmget(1)
+    if probe is None:
+        pytest.skip("SysV shared memory unavailable")
+    libc_shm.shmctl_rmid(probe)
+    cov = shm.ShmCoverage(64)
+    cov.cycle = cov  # only the collector can free it
+    seg = cov.shm_id
+    del cov
+
+    assert _py_violations() == set()
+    assert libc_shm.shmat(seg) is None  # removed for real
+
+
 def test_every_scenario_reached():
     """Adversarial: each caller runs, fails to build, and reaches its end."""
     seen, _ = tla_libc_shm.explore()

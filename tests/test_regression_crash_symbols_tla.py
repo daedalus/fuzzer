@@ -95,13 +95,15 @@ def test_every_family_is_modeled(no_env):
 
 def test_explore_leaves_env_and_files(tmp_path, monkeypatch):
     monkeypatch.setenv(cs.ENV_VAR, str(tmp_path / "outer.log"))
-    tmpdir = Path(tempfile.gettempdir())
-    before = set(tmpdir.glob("fuzzer_crashsym_*"))
+    # A private temp dir: other xdist workers create sinks in the shared one.
+    private = tmp_path / "tmp"
+    private.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
 
     tcs.explore_life(2)
 
     assert os.environ[cs.ENV_VAR] == str(tmp_path / "outer.log")
-    assert set(tmpdir.glob("fuzzer_crashsym_*")) == before
+    assert list(private.iterdir()) == []
 
 
 # ── Regressions: each a counterexample TLC reported ──
