@@ -21,7 +21,9 @@ encodings; a mutation can rewrite one header without disturbing the rest.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from typing import cast
 
 from fuzzer_tool.core.mutations.generic import MAX_NEST_DEPTH, _swap_pair
 from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
@@ -62,10 +64,10 @@ class RLPNode:
         return self.children is not None
 
 
-class RLPStream(list):
+class RLPStream(list[RLPNode]):
     """Top-level items plus the trailing bytes no item consumed."""
 
-    def __init__(self, iterable=(), remainder: bytes = b""):
+    def __init__(self, iterable: Iterable[RLPNode] = (), remainder: bytes = b"") -> None:
         super().__init__(iterable)
         self.remainder = bytes(remainder)
 
@@ -106,7 +108,7 @@ def header_length(payload_len: int, data: bytes | None = None) -> int:
     return len(_make_header(payload_len, False, data))
 
 
-def _data_of(item) -> bytes:
+def _data_of(item: object) -> bytes:
     """Leaf payload of an int or bytes-like item."""
     if isinstance(item, int):
         return int_to_bytes(item)
@@ -115,7 +117,7 @@ def _data_of(item) -> bytes:
     raise TypeError(f"unsupported RLP item: {type(item).__name__}")
 
 
-def item_length(item) -> int:
+def item_length(item: object) -> int:
     """Encoded size of an int, bytes-like or list item."""
     if isinstance(item, list):
         payload_len = sum(item_length(i) for i in item)
@@ -124,7 +126,7 @@ def item_length(item) -> int:
     return len(_make_header(len(data), False, data)) + len(data)
 
 
-def encode_rlp(item) -> bytes:
+def encode_rlp(item: object) -> bytes:
     """Canonical RLP encoding of an int, bytes-like or list item."""
     if isinstance(item, list):
         payload = b"".join(encode_rlp(i) for i in item)
@@ -216,7 +218,7 @@ def _serialize_node(node: RLPNode) -> bytes:
     return node.header + b"".join(_serialize_node(c) for c in node.children)
 
 
-def serialize_rlp(stream) -> bytes:
+def serialize_rlp(stream: Iterable[RLPNode]) -> bytes:
     """Encode a parsed stream; byte-identical to the input when unmutated."""
     out = bytearray()
     for node in stream:
@@ -240,7 +242,7 @@ def sniff_rlp(data: bytes) -> bool:
 # ── tree helpers ────────────────────────────────────────────────────────────
 
 
-def _leaves(nodes):
+def _leaves(nodes: Iterable[RLPNode]) -> Iterator[RLPNode]:
     for node in nodes:
         if node.children is None:
             yield node
@@ -248,16 +250,16 @@ def _leaves(nodes):
             yield from _leaves(node.children)
 
 
-def _walk(nodes):
+def _walk(nodes: Iterable[RLPNode]) -> Iterator[RLPNode]:
     for node in nodes:
         yield node
         if node.children is not None:
             yield from _walk(node.children)
 
 
-def _slots(stream):
+def _slots(stream: RLPStream) -> Iterator[tuple[list[RLPNode], int]]:
     """(container, index) for every node; container is the stream or a children list."""
-    pending = [(stream, i) for i in range(len(stream))]
+    pending: list[tuple[list[RLPNode], int]] = [(stream, i) for i in range(len(stream))]
     while pending:
         container, index = pending.pop()
         yield container, index
@@ -311,15 +313,16 @@ class RlpMutator:
         "_generate_random_rlp",
     )
 
-    def __init__(self, seed=None):
+    def __init__(self, seed: int | None = None) -> None:
         self._rng = get_default_rand_pool() if seed is None else RandPool(seed=seed)
 
-    def mutate(self, data: bytes, max_len: int = 4096, rng=None) -> bytes:
+    def mutate(self, data: bytes, max_len: int = 4096, rng: RandPool | None = None) -> bytes:
         self._rng = rng if rng is not None else self._rng
         stream = parse_rlp(data)
         if stream is None:
             return self._generate_random_rlp(max_len=max_len, rng=self._rng)[:max_len]
-        op = self._rng.choice([getattr(self, name) for name in self.OPS])
+        ops = [getattr(self, name) for name in self.OPS]
+        op = cast("Callable[[RLPStream, int], bytes]", self._rng.choice(ops))
         return op(stream, max_len)[:max_len]
 
     def _mutate_leaf(self, stream: RLPStream, _max_len: int) -> bytes:
@@ -327,12 +330,12 @@ class RlpMutator:
         leaves = list(_leaves(stream))
         if not leaves:
             return serialize_rlp(stream)
-        leaf = self._rng.choice(leaves)
+        leaf = cast("RLPNode", self._rng.choice(leaves))
         raw = bytearray(leaf.payload or b"")
         if not raw:
             raw.extend(self._rng.randbytes(self._rng.randint(1, 8)))
         elif self._rng.random() < 0.5:
-            raw[self._rng.randint(0, len(raw) - 1)] = self._rng.choice(EDGE_BYTES)
+            raw[self._rng.randint(0, len(raw) - 1)] = cast("int", self._rng.choice(EDGE_BYTES))
         elif self._rng.random() < 0.5:
             del raw[self._rng.randint(0, len(raw) - 1)]
         else:
@@ -347,11 +350,12 @@ class RlpMutator:
         nodes = list(_walk(stream))
         if not nodes:
             return serialize_rlp(stream)
-        node = self._rng.choice(nodes)
+        node = cast("RLPNode", self._rng.choice(nodes))
         if self._rng.random() < 0.5:
             node.header = _make_header(_payload_len(node), node.is_list, node.payload)
         else:
-            node.header = self._rng.choice(LIST_HEADERS if node.is_list else STRING_HEADERS)
+            headers = LIST_HEADERS if node.is_list else STRING_HEADERS
+            node.header = cast("bytes", self._rng.choice(headers))
         return serialize_rlp(stream)
 
     def _resize_leaf(self, stream: RLPStream, _max_len: int) -> bytes:
@@ -359,7 +363,7 @@ class RlpMutator:
         leaves = list(_leaves(stream))
         if not leaves:
             return serialize_rlp(stream)
-        leaf = self._rng.choice(leaves)
+        leaf = cast("RLPNode", self._rng.choice(leaves))
         raw = leaf.payload or b""
         if raw and self._rng.random() < 0.5:
             raw = raw[: self._rng.randint(0, len(raw))]
@@ -371,17 +375,17 @@ class RlpMutator:
 
     def _edit_children(self, stream: RLPStream, _max_len: int) -> bytes:
         """Delete, duplicate or swap one child of a non-empty list."""
-        lists = [n for n in _walk(stream) if n.children]
+        lists = [n.children for n in _walk(stream) if n.children]
         if not lists:
             return serialize_rlp(stream)
-        children = self._rng.choice(lists).children
+        children = cast("list[RLPNode]", self._rng.choice(lists))
         action = self._rng.randint(0, 2)
         if action == 0:
             del children[self._rng.randint(0, len(children) - 1)]
         elif action == 1:
             index = self._rng.randint(0, len(children) - 1)
             children.insert(index, copy.deepcopy(children[index]))
-        elif (pair := _swap_pair(len(children), self._rng)) is not None:
+        elif (pair := _swap_pair(len(children), self._rng)) is not None:  # type: ignore[no-untyped-call]
             i, j = pair
             children[i], children[j] = children[j], children[i]
         _repair_all(stream)
@@ -392,7 +396,7 @@ class RlpMutator:
         slots = list(_slots(stream))
         if not slots:
             return serialize_rlp(stream)
-        container, index = self._rng.choice(slots)
+        container, index = cast("tuple[list[RLPNode], int]", self._rng.choice(slots))
         node = container[index]
         container[index] = RLPNode(_make_header(_payload_len(node), True), children=[node])
         _repair_all(stream)
@@ -400,11 +404,12 @@ class RlpMutator:
 
     def _flatten(self, stream: RLPStream, _max_len: int) -> bytes:
         """Replace a list by one child, or splice its children into the parent."""
-        slots = [(c, i) for c, i in _slots(stream) if c[i].children]
+        slots = [(c, i, kids) for c, i in _slots(stream) if (kids := c[i].children)]
         if not slots:
             return serialize_rlp(stream)
-        container, index = self._rng.choice(slots)
-        children = container[index].children
+        container, index, children = cast(
+            "tuple[list[RLPNode], int, list[RLPNode]]", self._rng.choice(slots)
+        )
         if self._rng.random() < 0.5:
             container[index] = children[self._rng.randint(0, len(children) - 1)]
         else:
@@ -445,7 +450,9 @@ class RlpMutator:
         payload_len = sum(len(_serialize_node(c)) for c in children)
         return RLPNode(_make_header(payload_len, True), children=children)
 
-    def _generate_random_rlp(self, _items=None, max_len: int = 4096, rng=None) -> bytes:
+    def _generate_random_rlp(
+        self, _items: object = None, max_len: int = 4096, rng: RandPool | None = None
+    ) -> bytes:
         """Generate a random RLP stream.
 
         *_items* is a vestigial slot that also takes max_len positionally,
