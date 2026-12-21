@@ -401,3 +401,60 @@ class TestEuclidSteps:
     def test_adversarial_negative_operands(self):
         assert nt.euclid_steps(-240, 46) == nt.euclid_steps(240, 46)
         assert nt.euclid_steps(240, -46) == nt.euclid_steps(240, 46)
+
+
+def _brute_kabc(k, a, b, c, n):
+    """Every x in [0, n) that satisfies ``k == a + b*c (mod n)`` for the None slot."""
+    out = []
+    for x in range(n):
+        kk, aa, bb, cc = (x if v is None else v for v in (k, a, b, c))
+        if (aa + bb * cc - kk) % n == 0:
+            out.append(x)
+    return out
+
+
+def _members(sol, n):
+    if sol is None:
+        return []
+    x0, step = sol
+    return list(range(x0, n, step))
+
+
+class TestSolveKabc:
+    @pytest.mark.parametrize("slot", range(4))
+    def test_matches_brute_force(self, slot):
+        # Every slot, every (k, a, b, c) mod 12: composite n exercises gcd > 1.
+        n = 12
+        for p in range(n):
+            for q in range(n):
+                for r in range(n):
+                    args = [p, q, r]
+                    args.insert(slot, None)
+                    assert _members(nt.solve_kabc(*args, n), n) == _brute_kabc(*args, n)
+
+    def test_brute_oracle_control(self):
+        # Hard Rule 46: the oracle against itself, and against a known answer.
+        assert _brute_kabc(None, 3, 4, 5, 7) == _brute_kabc(None, 3, 4, 5, 7) == [23 % 7]
+        assert _brute_kabc(2, 1, 4, None, 6) == []  # 4c == 1 (mod 6): gcd 2 does not divide 1
+
+    def test_falsification_no_solution(self):
+        assert nt.solve_kabc(1, 0, None, 6, 9) is None  # 6b == 1 (mod 9)
+        assert nt.solve_kabc(1, 0, 3, None, 9) is None
+
+    def test_adversarial_inputs(self):
+        # Negative / unreduced operands, zero coefficient, n == 1, 64-bit modulus.
+        assert nt.solve_kabc(-1, -5, 7, None, 11) == nt.solve_kabc(10, 6, 7, None, 11)
+        assert nt.solve_kabc(5, 5, 0, None, 8) == (0, 1)
+        assert nt.solve_kabc(4, 5, 0, None, 8) is None
+        assert nt.solve_kabc(3, 1, 2, None, 1) == (0, 1)
+        m = 1 << 64
+        x0, step = nt.solve_kabc(0xDEADBEEF, 13, 0x9E3779B97F4A7C15, None, m)
+        assert step == m and (13 + 0x9E3779B97F4A7C15 * x0) % m == 0xDEADBEEF
+
+    def test_argument_errors(self):
+        with pytest.raises(ValueError):
+            nt.solve_kabc(1, 2, 3, 4, 5)  # nothing unknown
+        with pytest.raises(ValueError):
+            nt.solve_kabc(None, None, 3, 4, 5)  # two unknowns
+        with pytest.raises(ValueError):
+            nt.solve_kabc(None, 2, 3, 4, 0)
