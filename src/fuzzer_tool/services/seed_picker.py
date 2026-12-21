@@ -212,12 +212,11 @@ def _cdf_pick(population: list, weights: list[float], store: dict, slot: str, rn
 
     The three degenerate inputs raise here rather than being handed back to
     the pool. This used to defer to ``random.choices``, which raised
-    ValueError for all three; ``RandPool.weighted_choice`` does not -- a
-    zero or non-finite total walks ``bisect_right`` off the end of the
-    prefix sum (IndexError), and a length mismatch raised a bare
-    IndexError or silently picked a wrong index (it raises ValueError
-    since 2026-11-12, with its own message). Deferring would therefore have converted a loud caller-visible error
-    into a wrong seed pick, so the checks and CPython's exact messages
+    ValueError for all three; ``RandPool.weighted_choice`` raises
+    IndexError for a non-positive total, and ValueError with its own
+    messages for a length mismatch (since 2026-11-12) and a non-finite
+    total (since 2026-12-21; it silently picked the last element before).
+    So the checks and CPython's exact messages
     live here, in CPython's order (non-positive before non-finite, so
     ``-inf`` still reports as non-positive).
     """
