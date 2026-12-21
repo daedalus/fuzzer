@@ -4907,6 +4907,18 @@ class OperatorEngine:
             )
         return bytearray(mutated[: self.ctx.max_len])
 
+    def _op_rlp_chunk_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.rlp import RlpMutator, parse_rlp
+
+        if not hasattr(self, "_rlp_mutator"):
+            self._rlp_mutator = RlpMutator()
+        rng = self.ctx._rng
+        if parse_rlp(bytes(buf)):
+            mutated = self._rlp_mutator.mutate(bytes(buf), max_len=self.ctx.max_len, rng=rng)
+        else:
+            mutated = self._rlp_mutator._generate_random_rlp(max_len=self.ctx.max_len, rng=rng)
+        return bytearray(mutated[: self.ctx.max_len])
+
     def _op_gif_chunk_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.gif import GifMutator, parse_gif
 

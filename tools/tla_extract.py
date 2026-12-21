@@ -4045,7 +4045,7 @@ PY_SOURCES: dict[str, tuple[str, ...]] = {
     "tiff": ("core.mutations.tiff",),
     "exif": ("core.mutations.exif",),
     "parser_depth": tuple(
-        f"core.mutations.{m}" for m in ("avif", "isobmff", "mkv_codec_cfg", "webm", "webp")
+        f"core.mutations.{m}" for m in ("avif", "isobmff", "mkv_codec_cfg", "rlp", "webm", "webp")
     ),
     "crash_publish": ("adapters.filesystem", "services.corpus_manager"),
     "hang_dedup": ("adapters.filesystem", "services.corpus_manager"),

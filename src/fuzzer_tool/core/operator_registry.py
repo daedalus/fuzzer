@@ -59,6 +59,7 @@ from fuzzer_tool.core.mutations.pca_jitter import data_mask as _data_mask
 from fuzzer_tool.core.mutations.per import parse_per
 from fuzzer_tool.core.mutations.riff_fields import sniff_avi as _sniff_avi
 from fuzzer_tool.core.mutations.riff_fields import sniff_wav as _sniff_wav
+from fuzzer_tool.core.mutations.rlp import sniff_rlp as _sniff_rlp
 from fuzzer_tool.core.mutations.rpl import sniff_rpl as _sniff_rpl
 from fuzzer_tool.core.mutations.rsa import sniff_pkcs1_pad as _sniff_pkcs1_pad
 from fuzzer_tool.core.mutations.rsa import sniff_rsa_key as _sniff_rsa_key
@@ -278,6 +279,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "flv_chunk_mutate",
         "asf_chunk_mutate",
         "riff_chunk_mutate",
+        "rlp_chunk_mutate",
         "avif_chunk_mutate",
         "sqlite_chunk_mutate",
         "protobuf_chunk_mutate",
@@ -811,6 +813,8 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     # RIFF: same container magic as webp_chunk_mutate, but declines the
     # WEBP form so the two operators don't overlap on the same input.
     "riff_chunk_mutate": lambda d: len(d) >= 12 and d[:4] == b"RIFF" and d[8:12] != b"WEBP",
+    # RLP has no magic: a list-rooted stream that parses to the last byte.
+    "rlp_chunk_mutate": _sniff_rlp,
     "avif_chunk_mutate": _sniff_avif,
     # SQLite: the 16-byte magic is exact and self-terminating (it ends in a
     # NUL), so no secondary check is needed -- but the file header is 100

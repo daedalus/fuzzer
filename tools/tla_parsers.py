@@ -18,6 +18,7 @@ from fuzzer_tool.core.mutations import (
     isobmff,
     magicyuv,
     mkv_codec_cfg,
+    rlp,
     tiff,
     webm,
     webp,
@@ -51,6 +52,14 @@ def _anmf(levels: int) -> bytes:
     return b"RIFF" + struct.pack("<I", 4 + len(data)) + b"WEBP" + data
 
 
+def _rlp(levels: int) -> bytes:
+    """A levels-deep list nesting around one byte, canonically encoded."""
+    item = b"x"
+    for _ in range(levels):
+        item = rlp._make_header(len(item), True) + item
+    return item
+
+
 # name -> (recursive function, parse, serialize, build)
 PARSERS = {
     "webm": ("_parse_element", webm.parse_webm, webm.serialize_webm, _webm),
@@ -67,6 +76,7 @@ PARSERS = {
         lambda n: _box(b"iprp", n),
     ),
     "webp": ("_parse_children", webp.parse_webp, webp.serialize_webp, _anmf),
+    "rlp": ("_read_item", rlp.parse_rlp, rlp.serialize_rlp, _rlp),
 }
 
 
@@ -95,7 +105,7 @@ def _parse(name: str, levels: int) -> dict:
     while stack:
         node, level = stack.pop()
         tree = max(tree, level)
-        stack.extend((c, level + 1) for c in node.children)
+        stack.extend((c, level + 1) for c in node.children or ())
 
     return dict(
         kind=name,
