@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from fuzzer_tool.core.mutations.generic import MAX_NEST_DEPTH, _swap_pair
-from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
+from fuzzer_tool.core.rand_pool import RandPool
 
 STRING_HEADER_BYTE = 0x80
 LIST_HEADER_BYTE = 0xC0
@@ -322,7 +322,9 @@ class RlpMutator:
     )
 
     def __init__(self, seed: int | None = None) -> None:
-        self._rng = get_default_rand_pool() if seed is None else RandPool(seed=seed)
+        # One pool per mutator, as in the sibling formats; a caller's ``rng=``
+        # wins for that call.
+        self._rng = RandPool(seed=seed)
 
     def mutate(self, data: bytes, max_len: int = 4096, rng: RandPool | None = None) -> bytes:
         self._rng = rng if rng is not None else self._rng
