@@ -80,6 +80,19 @@ def test_control_close_keeps_env_fails(tmp_path, monkeypatch, no_env):
     assert {"EnvRestored", "FileGone"} <= bad
 
 
+@needs_tlc
+def test_control_close_no_relink_fails(tmp_path, monkeypatch, no_env):
+    """close() without relinking: an out-of-order close exports a dead path."""
+
+    class Empty(set):  # no sink ever registers
+        def add(self, _):
+            pass
+
+    monkeypatch.setattr(cs.CrashSymbolSink, "_live", Empty())
+
+    assert {"EnvRestored", "FileGone"} <= _violations(tmp_path, tcs.explore_chain())
+
+
 def test_control_against_itself(no_env):
     """Oracle vs itself: a second exploration agrees, and every whole line round-trips."""
     first, again = tcs.explore(), tcs.explore()
@@ -90,7 +103,7 @@ def test_control_against_itself(no_env):
 
 
 def test_every_family_is_modeled(no_env):
-    assert {s["kind"] for s in tcs.explore()} == {"parse", "sidecar", "read", "life"}
+    assert {s["kind"] for s in tcs.explore()} == {"parse", "sidecar", "read", "life", "chain"}
 
 
 def test_explore_leaves_env_and_files(tmp_path, monkeypatch):
@@ -101,6 +114,7 @@ def test_explore_leaves_env_and_files(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(private))
 
     tcs.explore_life(2)
+    tcs.explore_chain()
 
     assert os.environ[cs.ENV_VAR] == str(tmp_path / "outer.log")
     assert list(private.iterdir()) == []
