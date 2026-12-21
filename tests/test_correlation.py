@@ -94,6 +94,21 @@ def test_constant_is_degenerate():
     assert pearson_corr([3.0] * 5, [1.0, 2.0, 3.0, 4.0, 5.0]) == 0.0
 
 
+@pytest.mark.parametrize("n", [5, 100, 127, 128, 200, 1000])
+@pytest.mark.parametrize("a,b", [(0.1, 0.3), (0.1, 0.1), (1 / 3, 0.7)])
+def test_regression_two_constants_not_correlated(n, a, b):
+    """The mean of n copies of 0.1 can round off 0.1; the residue is not signal."""
+    assert pearson_test([a] * n, [b] * n) == (0.0, 1.0)
+    assert pearson_corr([a] * n, [float(i) for i in range(n)]) == 0.0
+
+
+@pytest.mark.parametrize("n", [10, 200])
+def test_one_ulp_step_is_not_constant(n):
+    """Falsification: a side that varies by one ulp still carries signal."""
+    x = [1.0] * (n // 2) + [math.nextafter(1.0, 2.0)] * (n // 2)
+    assert pearson_corr(x, x) == pytest.approx(1.0)
+
+
 @pytest.mark.parametrize("n", [0, 1, 2])
 def test_short_input(n):
     r, p = pearson_test([1.0, 2.0][:n], [3.0, 4.0][:n])

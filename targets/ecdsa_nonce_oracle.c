@@ -170,7 +170,7 @@ static int sign_and_split(const secp256k1_context *ctx,
     unsigned char compact[64];
 
     if (!secp256k1_ecdsa_sign(ctx, &sig, msg, xb, NULL, NULL)) {
-        __afl_map_edge(0xA011);
+        __afl_map_edge(0xA008);
         return 0;
     }
     secp256k1_ecdsa_signature_serialize_compact(ctx, compact, &sig);

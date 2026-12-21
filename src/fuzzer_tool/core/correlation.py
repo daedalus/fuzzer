@@ -32,6 +32,9 @@ _NUMPY_MIN_N = 128
 # t statistic's denominator (1 - r^2) has no precision left there.
 _SNAP = 1e-12
 
+# Relative spread below which a side may be constant plus rounding of its mean.
+_FLAT_REL = 1e-9
+
 _BETA_EPS = 3e-16
 _BETA_MAXIT = 300
 _FPMIN = 1e-300
@@ -91,7 +94,17 @@ def pearson_test(
     return r, min(1.0, max(0.0, p))
 
 
-def _pearson_py(x: Sequence[float], y: Sequence[float]) -> float:
+def _constant(v: Sequence[float] | np.ndarray, mean: float, ss: float) -> bool:
+    """Is every value equal? *ss* is the sum of squared deviations from *mean*.
+
+    The mean of n copies of 0.1 can round off 0.1, and two such residues
+    correlate as +/-1. The exact scan runs only when *ss* is that small.
+    """
+    noise = _FLAT_REL * mean
+    return ss <= len(v) * noise * noise and min(v) == max(v)
+
+
+def _pearson_py(x: Sequence[float] | np.ndarray, y: Sequence[float] | np.ndarray) -> float:
     if not (all(map(math.isfinite, x)) and all(map(math.isfinite, y))):
         raise ValueError("non-finite value in correlation input")
     n = len(x)
@@ -108,6 +121,9 @@ def _pearson_py(x: Sequence[float], y: Sequence[float]) -> float:
         sxx += dx * dx
         syy += dy * dy
 
+    if _constant(x, mx, sxx) or _constant(y, my, syy):
+        return 0.0
+
     den = math.sqrt(sxx * syy)
     return sxy / den if den > 0.0 else 0.0
 
@@ -118,10 +134,17 @@ def _pearson_np(x: Sequence[float] | np.ndarray, y: Sequence[float] | np.ndarray
     if not (np.isfinite(a).all() and np.isfinite(b).all()):
         raise ValueError("non-finite value in correlation input")
 
-    a = a - a.mean()
-    b = b - b.mean()
-    den = math.sqrt(float(a @ a) * float(b @ b))
-    return float(a @ b) / den if den > 0.0 else 0.0
+    ma = float(a.mean())
+    mb = float(b.mean())
+    da = a - ma
+    db = b - mb
+    saa = float(da @ da)
+    sbb = float(db @ db)
+    if _constant(a, ma, saa) or _constant(b, mb, sbb):
+        return 0.0
+
+    den = math.sqrt(saa * sbb)
+    return float(da @ db) / den if den > 0.0 else 0.0
 
 
 def _betacf(a: float, b: float, x: float) -> float:
