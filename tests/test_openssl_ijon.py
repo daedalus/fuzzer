@@ -169,7 +169,9 @@ def exe(tmp_path_factory):
 
     target = Path(__file__).resolve().parents[1] / TARGET
     src = f'{FAKE_LIB}\n#include "{target}"\n{HARNESS}'
-    return _build(tmp, src, "-fsanitize-coverage=trace-pc-guard", f"-I{tmp}")
+    return _build(
+        tmp, src, "-fsanitize-coverage=trace-pc-guard", "-DOSSL_DECODERS_ONLY", f"-I{tmp}"
+    )
 
 
 def _slots(exe, tmp_path, data: bytes, ijon: bool = True) -> np.ndarray | None:
