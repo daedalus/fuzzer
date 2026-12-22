@@ -1078,6 +1078,56 @@ class CorpusManager:
             self._push_crash(result, returncode, stderr)
         return result
 
+    def save_sand_crash(self, target: str, data: bytes, returncode: int, stderr: str) -> str | None:
+        """Save a crash only the sanitizer build *target* shows (--sand-target).
+
+        No repro gate, GDB, shrink or core pass: those re-run the plain
+        build, where this input exits clean.
+        """
+        from fuzzer_tool.adapters.filesystem import classify_crash
+        from fuzzer_tool.core.crash_metadata import CrashMetadata
+
+        f = self.f
+        verdict = classify_crash(
+            data,
+            returncode,
+            stderr,
+            f.crash_hashes,
+            f.crash_sigs,
+            crash_blocklist=f.crash_blocklist or None,
+            crash_allowlist=f.crash_allowlist or None,
+        )
+        if self._drop_blacklisted(verdict):
+            return None
+
+        meta = CrashMetadata()
+        meta.target = target
+        meta.exec_count = f.exec_count
+        meta.corpus_size = len(f.corpus)
+        meta.mutation_ops = list(f._last_ops_used)
+        meta.elapsed = f._stats.format_elapsed()
+        result = save_crash(
+            data,
+            returncode,
+            stderr,
+            f.crashes_dir,
+            f.crash_hashes,
+            f.crash_sigs,
+            metadata=meta,
+            verdict=verdict,
+        )
+        campaign_log.note_crash(verdict, verdict.matched_signature or verdict.signature, result)
+        if not result:
+            return None
+
+        f._crash_files[verdict.signature] = str(result)
+        if self._alerts is Switch.ON:
+            if f.email_on_crash is not None:
+                self._mail_crash(result, returncode, stderr)
+            if f._push is not None:
+                self._push_crash(result, returncode, stderr)
+        return result
+
     def _save_later_ubsan_sites(
         self, data: bytes, returncode: int, stderr: str, fault_addr: int | None
     ) -> None:

@@ -981,6 +981,9 @@ class StatsReporter:
         bl_hits = getattr(f, "crash_blacklist_hits", 0)
         bl = f", {bl_hits} blacklisted" if isinstance(bl_hits, int) and bl_hits else ""
         print(f"  Crashes:           {f.crash_count} ({len(f.crash_sigs)} unique signatures{bl})")
+        sand = getattr(f, "_sand", None)
+        if sand is not None:
+            print(f"  SAND:              {sand.summary()}")
         print(f"  Corpus:            {len(f.corpus)} entries")
         print(f"  Seeds added:       {f._total_corpus_attempts}")
         print(f"  Duplicates rejected: {f._duplicate_reject_count}")
