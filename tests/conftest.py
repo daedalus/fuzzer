@@ -270,5 +270,7 @@ def random_seed(request) -> int:
 def pytest_make_parametrize_id(config, val):
     """Shorten long byte-string parametrize IDs to keep test output readable."""
     if isinstance(val, bytes) and len(val) > 32:
-        return f"bytes[{len(val)}]"
+        # No length: random data can differ in size per xdist worker, and
+        # workers that collect different ids abort the run.
+        return "bytes"
     return None
