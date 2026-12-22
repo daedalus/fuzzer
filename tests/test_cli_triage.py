@@ -80,15 +80,20 @@ def test_real_target_slope(tmp_path, capsys, name, src, lo, hi):
     target = _build(tmp_path, name, src)
     seed = tmp_path / "seed"
     seed.write_bytes(bytes(range(64)))
-    # Min of 9: these runs take ~1 ms, and a noise burst outlasts 3 of them.
-    rc = commands.cmd_triage(_args(target, [seed], shape=["whole"], repeat=9))
+    # A slow spell of the machine can cover every repeat of the small sizes and
+    # flatten one fit: take the median of 5 fits spread over time. Linear cost
+    # is cheap enough for 7 sizes, which weigh a bad one less.
+    points = 7 if name == "lin" else 4
+    rc = commands.cmd_triage(_args(target, [seed] * 5, shape=["whole"], points=points))
     assert rc == 0
-    (row,) = _report(capsys)
+    rows = sorted(_report(capsys), key=lambda r: r["slope"] or 0.0)
+    assert len(rows) == 5
+    row = rows[2]
     # auto = the child's CPU time from getrusage: no perf needed (CI has none),
     # whole-life (perf attaches late), and not inflated by other cores' load.
     assert row["metric"] == "cpu", row
     assert row["status"] == "ok", row
-    assert lo <= row["slope"] <= hi, row
+    assert lo <= row["slope"] <= hi, json.dumps(rows)
 
 
 # --- plumbing with a fake cost --------------------------------------------
