@@ -26,9 +26,10 @@ from itertools import repeat
 
 import numpy as np
 
+from fuzzer_tool.adapters.native_scan import FlatCfgs, decode_cfgs
 from fuzzer_tool.core.analyzers.analyzer_distance import _CALL_RE, CfgPool
 from fuzzer_tool.core.centrality import betweenness_centrality, closeness_centrality
-from fuzzer_tool.core.cfg import FunctionCFG
+from fuzzer_tool.core.cfg import _MAX_INSNS_PER_FUNC, BasicBlock, FunctionCFG
 from fuzzer_tool.core.mincut import min_cut, min_vertex_cut
 from fuzzer_tool.core.np_sets import sorted_isin, sorted_unique
 
@@ -48,7 +49,7 @@ class InterproceduralCFG:
         node_funcs: list[str],
         src: np.ndarray,
         dst: np.ndarray,
-        cfgs: dict[str, FunctionCFG] | None,
+        cfgs: "dict[str, FunctionCFG] | dict[str, _BlockSpan] | None",
         is_call: np.ndarray | None = None,
     ):
         # Sorted block starts, 8 B each. A list of ints plus an addr->index
@@ -243,10 +244,48 @@ class InterproceduralCFG:
         return [(self._addr_pair(e), d) for e, d in zip(edges.tolist(), dist.tolist(), strict=True)]
 
 
+class _BlockSpan:
+    """One function's blocks inside a FlatCfgs; stands in for its FunctionCFG."""
+
+    __slots__ = ("_flat", "_lo", "_hi")
+
+    def __init__(self, flat: FlatCfgs, lo: int, hi: int):
+        self._flat, self._lo, self._hi = flat, lo, hi
+
+    def block_containing(self, addr: int) -> BasicBlock | None:
+        starts = self._flat.starts
+        i = bisect.bisect_right(starts, addr, self._lo, self._hi) - 1
+        if i < self._lo or addr >= self._flat.ends[i]:
+            return None
+        return BasicBlock(start=int(starts[i]), end=int(self._flat.ends[i]))
+
+
+def _decode_flat(td) -> tuple[list[str], FlatCfgs] | None:
+    """Every symtab function through the native kernel; None when it cannot run.
+
+    Order as in _decode_all_cfgs: _unique_nodes' owner pick reads it.
+    """
+    names = [*td._cfgs, *(n for n in sorted(td.functions) if n not in td._cfgs)]
+    specs = [s for n in names if (s := td.cfg_spec(n)) is not None]
+
+    # A segment can end inside the last function: the fallback skips it too.
+    limit = len(td._elf_data)
+    specs = [s for s in specs if s[0] + s[3] - s[2] <= limit]
+    if not specs:
+        return None
+
+    off, kept, start, end = zip(*specs, strict=True)
+    va = np.array(start, dtype=np.int64)
+    size = np.array(end, dtype=np.int64) - va
+    flat = decode_cfgs(td._elf_data, np.array(off, dtype=np.int64), size, va, _MAX_INSNS_PER_FUNC)
+    return None if flat is None else (list(kept), flat)
+
+
 def _decode_all_cfgs(td) -> dict[str, FunctionCFG]:
     """Decode every function the symtab knows, through td's on-disk CFG cache.
 
-    Uncached, ffmpeg's 14M instructions cost 163 s of every startup. Serial:
+    Fallback for _decode_flat (no C compiler). Uncached, ffmpeg's 14M
+    instructions cost 163 s of every startup. Serial:
     callers are threaded (fuzzer init), and the pool gained 3 s of 163.
     """
     cfgs: dict[str, FunctionCFG] = dict(td._cfgs)
@@ -283,13 +322,20 @@ def _node_table(cfgs: dict[str, FunctionCFG]) -> tuple[np.ndarray, list[str]]:
         starts.extend(cfg.blocks)
         owner.extend(repeat(i, len(cfg.blocks)))
 
-    flat = np.frombuffer(starts, dtype=np.uint64)
+    return _unique_nodes(
+        names, np.frombuffer(starts, dtype=np.uint64), np.frombuffer(owner, dtype=np.uint32)
+    )
 
+
+def _unique_nodes(
+    names: list[str], flat: np.ndarray, owner: np.ndarray
+) -> tuple[np.ndarray, list[str]]:
+    """_node_table over parallel (block start, index into names) arrays."""
     # unique() keeps each value's first index; on the reversed array that
     # is the last occurrence.
     addrs, first = np.unique(flat[::-1], return_index=True)
     last = len(flat) - 1 - first
-    owners = np.frombuffer(owner, dtype=np.uint32)[last]
+    owners = owner[last]
     # Object-array gather: str refs only, no int object per block.
     return addrs, np.array(names, dtype=object)[owners].tolist()
 
@@ -313,7 +359,19 @@ def _raw_edges(cfgs: dict[str, FunctionCFG]) -> tuple[array, array, array, array
     return bu, bv, cu, cv
 
 
-def _lookup(addrs: np.ndarray, query: array) -> tuple[np.ndarray, np.ndarray]:
+def _flat_edges(td, names: list[str], flat: FlatCfgs) -> tuple[np.ndarray, ...]:
+    """_raw_edges for the native decode: each distinct call target resolved once."""
+    entry = {n: td.functions[n][0] for n, k in zip(names, flat.n_blocks, strict=True) if k}
+    targets, which = np.unique(flat.call_to, return_inverse=True)
+    callee = [entry.get(td._resolve_callee_name(t), -1) if t >= 0 else -1 for t in targets.tolist()]
+
+    to = np.array(callee, dtype=np.int64)[which]
+    known = to >= 0
+    pairs = (flat.edge_u, flat.edge_v, flat.call_u[known], to[known])
+    return tuple(a.astype(np.uint64) for a in pairs)
+
+
+def _lookup(addrs: np.ndarray, query: array | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Node index of each queried address, and whether it is a node at all."""
     q = np.frombuffer(query, dtype=np.uint64)
     pos = np.minimum(np.searchsorted(addrs, q), len(addrs) - 1)
@@ -344,12 +402,23 @@ def build_interprocedural_cfg(td) -> InterproceduralCFG | None:
     """
     if not getattr(td, "_loaded", False):
         raise ValueError("call TargetDistance.load() first")
-    cfgs = _decode_all_cfgs(td)
-    if not cfgs:
-        return None
-
-    node_addrs, node_funcs = _node_table(cfgs)
-    branch, call = _edge_keys(node_addrs, *_raw_edges(cfgs))
+    native = _decode_flat(td)
+    if native is None:
+        cfgs = _decode_all_cfgs(td)
+        if not cfgs:
+            return None
+        node_addrs, node_funcs = _node_table(cfgs)
+        raw = _raw_edges(cfgs)
+    else:
+        names, flat = native
+        if not len(flat.starts):
+            return None
+        owner = np.repeat(np.arange(len(names)), flat.n_blocks)
+        node_addrs, node_funcs = _unique_nodes(names, flat.starts.astype(np.uint64), owner)
+        raw = _flat_edges(td, names, flat)
+        first = [0, *np.cumsum(flat.n_blocks).tolist()]
+        cfgs = {n: _BlockSpan(flat, first[i], first[i + 1]) for i, n in enumerate(names)}
+    branch, call = _edge_keys(node_addrs, *raw)
 
     # A call edge and a branch edge can land on the same (u, v) pair (rare,
     # but a tail-position call whose fallthrough block starts exactly at the
