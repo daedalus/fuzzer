@@ -134,6 +134,16 @@ class TestBuildWiring:
         assert 'for f in "$TARGETS"/*; do' in build_src  # verify_afl scans the whole build root
         assert '"sqlite_read"' in build_src, "sqlite_read missing from the feature matrix"
 
+    def test_ijon_variant_is_wired_and_guarded(self, build_src, target_src):
+        """Annotations change coverage even without --ijon, so they live in a
+        separate _ijon .so, compiled in only under -DFUZZ_IJON."""
+        assert "build_sqlite_ijon()" in build_src
+        assert "sqlite_read_ijon.so" in build_src
+        assert "build_sqlite_ijon\n" in build_src.split('if [ "$BUILD_NOSAN" -eq 1 ]')[1]
+        assert "#if defined(FUZZ_IJON) && defined(__AFL_EDGE) && __AFL_EDGE" in target_src
+        assert "FUZZ_IJON_MAX(SQLITE_IJON_SLOT_CHECK" in target_src
+        assert "FUZZ_IJON_SET(SQLITE_IJON_SALT_HDR" in target_src
+
     def test_gcc_fallback_does_not_lose_the_target(self, build_src):
         """trace-pc-guard is clang-only; gcc must still get a (shallower)
         target rather than a failed compile and a skipped build."""

@@ -112,6 +112,34 @@ extern void __afl_map_edge(unsigned int cur_loc);
 #define SQLITE_FUZZ_DRAIN_SCAN 0x5200u
 #define SQLITE_FUZZ_DRAIN_SQL 0x5400u
 
+/* ── IJON (--ijon) ─────────────────────────────────────────────────────
+ * State the edge map cannot see, so the input that pushes SQLite furthest
+ * into a structure is kept and scheduled (adapters/ijon.h):
+ *
+ *   db header  IJON_SET per (page size, text encoding): the same decoder
+ *              edges over 512- and 64 KiB pages are different work.
+ *   schema     IJON_MAX of tables read from sqlite_master.
+ *   rows       IJON_MAX per drained statement (integrity_check, each table
+ *              scan, each SQL statement): 10 rows decode 10x the records.
+ *
+ * Only the _ijon variant defines FUZZ_IJON (build_sqlite_ijon in
+ * tools/build_targets.sh): annotations change coverage even without --ijon.
+ * Inert without the shim (frontier _cov build). */
+#if defined(FUZZ_IJON) && defined(__AFL_EDGE) && __AFL_EDGE
+#define FUZZ_IJON_MAX(slot, v) ijon_max(ijon_hashint(0, (uint32_t)(slot)), (uint64_t)(v))
+#define FUZZ_IJON_SET(slot, v) ijon_map_set(ijon_hashint((slot), (uint32_t)(v)))
+#else
+#define FUZZ_IJON_MAX(slot, v) ((void)0)
+#define FUZZ_IJON_SET(slot, v) ((void)0)
+#endif
+
+#define SQLITE_IJON_SLOT_CHECK 0x1000u  /* integrity_check rows            */
+#define SQLITE_IJON_SLOT_TABLES 0x1001u /* tables read from sqlite_master  */
+#define SQLITE_IJON_SLOT_SQL 0x1002u    /* rows drained by one SQL stmt    */
+#define SQLITE_IJON_SLOT_STMTS 0x1003u  /* statements parsed from the text */
+#define SQLITE_IJON_SLOT_TABLE 0x2000u  /* + table index (< MAX_TABLES)    */
+#define SQLITE_IJON_SALT_HDR 0x44424852u /* "DBHR" header state key       */
+
 /* Header version bytes are one byte wide but only a handful of values are
  * meaningful; clamp so the landmark block stays bounded. */
 static unsigned fuzz_clamp(unsigned char v) { return v <= 3u ? (unsigned)v : 4u; }
@@ -189,8 +217,9 @@ static sqlite3 *open_sandboxed(unsigned *ticks) {
 /* Step a prepared statement, touching every column value so the record
  * decoder actually runs. Reading a column is what turns a serial-type
  * header into a decode: without it the b-tree walk stops at the cell
- * boundary and the interesting parsing never happens. */
-static void fuzz_drain(sqlite3_stmt *stmt, unsigned landmark) {
+ * boundary and the interesting parsing never happens.
+ * Returns the rows drained, for the IJON_MAX annotations. */
+static unsigned fuzz_drain(sqlite3_stmt *stmt, unsigned landmark) {
     unsigned rows = 0;
     int rc;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -226,6 +255,7 @@ static void fuzz_drain(sqlite3_stmt *stmt, unsigned landmark) {
         }
     }
     __afl_map_edge(landmark + 7 + (unsigned)(rc & 0xFF));
+    return rows;
 }
 
 /* ── Database-image path: sqlite3_deserialize ───────────────────────── */
@@ -275,6 +305,12 @@ static int fuzz_sqlite_db(const unsigned char *buf, size_t size) {
     __afl_map_edge(0x4120 + (unsigned)(buf[56] & 0x7));  /* text encoding */
     __afl_map_edge(0x4128 + (unsigned)(buf[44] & 0x7));  /* schema format */
 
+    /* IJON state the edge map cannot see: page size and encoding decide
+     * how much work every page costs. */
+    FUZZ_IJON_SET(SQLITE_IJON_SALT_HDR,
+                  ((((unsigned)buf[16] << 8) | buf[17]) << 4) |
+                      ((unsigned)buf[56] & 0xFu));
+
     sqlite3_stmt *stmt = NULL;
 
     /* integrity_check is the whole point of the DB path: it walks every
@@ -285,7 +321,8 @@ static int fuzz_sqlite_db(const unsigned char *buf, size_t size) {
     if (sqlite3_prepare_v2(db, "PRAGMA integrity_check(4)", -1, &stmt, NULL) ==
         SQLITE_OK) {
         __afl_map_edge(0x4200);
-        fuzz_drain(stmt, SQLITE_FUZZ_DRAIN_CHECK);
+        FUZZ_IJON_MAX(SQLITE_IJON_SLOT_CHECK,
+                      fuzz_drain(stmt, SQLITE_FUZZ_DRAIN_CHECK));
         sqlite3_finalize(stmt);
     } else {
         __afl_map_edge(0x4201);
@@ -312,6 +349,7 @@ static int fuzz_sqlite_db(const unsigned char *buf, size_t size) {
     } else {
         __afl_map_edge(0x4301);
     }
+    FUZZ_IJON_MAX(SQLITE_IJON_SLOT_TABLES, ntables);
 
     /* Table scans: this is what pulls cells off pages and decodes records.
      * %w quotes the identifier the way SQLite quotes its own schema
@@ -322,7 +360,8 @@ static int fuzz_sqlite_db(const unsigned char *buf, size_t size) {
         if (sql) {
             if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
                 __afl_map_edge(0x4400 + i);
-                fuzz_drain(stmt, SQLITE_FUZZ_DRAIN_SCAN);
+                FUZZ_IJON_MAX(SQLITE_IJON_SLOT_TABLE + i,
+                              fuzz_drain(stmt, SQLITE_FUZZ_DRAIN_SCAN));
                 sqlite3_finalize(stmt);
             } else {
                 __afl_map_edge(0x4418);
@@ -362,7 +401,7 @@ static const char *fuzz_sql_step(sqlite3 *db, const char *tail, unsigned *nstmt)
         return next;
     }
     __afl_map_edge(0x4800 + *nstmt);
-    fuzz_drain(stmt, SQLITE_FUZZ_DRAIN_SQL);
+    FUZZ_IJON_MAX(SQLITE_IJON_SLOT_SQL, fuzz_drain(stmt, SQLITE_FUZZ_DRAIN_SQL));
     sqlite3_finalize(stmt);
     (*nstmt)++;
     if (!next || next == tail) return NULL;
@@ -409,6 +448,7 @@ static int fuzz_sqlite_sql(const unsigned char *buf, size_t size) {
         if (!next) break;
         tail = next;
     }
+    FUZZ_IJON_MAX(SQLITE_IJON_SLOT_STMTS, nstmt);
 
     __afl_map_edge(0x4900);
     sqlite3_close(db);

@@ -2791,6 +2791,23 @@ compile_vendored_libs() {
     fi
 }
 
+# IJON_MAX / IJON_SET in sqlite_read.c change coverage even without --ijon,
+# so they get their own .so on the noasan tree (as ffmpeg/gstreamer _ijon).
+build_sqlite_ijon() {
+    local SQLITE_OBJS="/tmp/sqlite3_ijon.o"
+    local SQLITE_INC="-I$SQLITE $SQLITE_DEFINES"
+    if [ ! -f "${TARGETS_SRC:-$TARGETS}/sqlite_read.c" ]; then
+        :  # target source absent — nothing to build
+    elif [ ! -f "$SQLITE/sqlite3.c" ]; then
+        warn "sqlite_read_ijon.so: vendor/sqlite not found, skipping (run tools/vendor_sqlite.sh)"
+    elif compile_sqlite_objects "_ijon" "" "$DEFAULT_CC"; then
+        build_so_target "${TARGETS_SRC:-$TARGETS}/sqlite_read.c" "$TARGETS/sqlite_read_ijon.so" \
+            "$SQLITE_OBJS -lm -lpthread -Wl,--export-dynamic" "-DFUZZ_IJON $SQLITE_INC"
+    else
+        warn "sqlite_read_ijon.so: amalgamation failed to compile, skipping"
+    fi
+}
+
 # ── Build .so targets with vendored libraries ────────────────────
 build_vendored_so_targets() {
     local suffix="$1" flags="$2" label="$3" cc="${4:-$DEFAULT_CC}" extra_cflags="${5:-}"
@@ -3887,6 +3904,7 @@ if [ "$BUILD_NOSAN" -eq 1 ]; then
     build_ffmpeg_version_ijon
     build_gstreamer_versions "" "$GSTREAMER_COV_FLAGS"
     build_gstreamer_version_ijon
+    build_sqlite_ijon
     build_simple_so_targets "_nosan" "" "No-ASAN"
     build_standalone_so_targets "_nosan" "" "No-ASAN"
 fi
