@@ -5782,6 +5782,42 @@ class OperatorEngine:
         out = per_len_mutate(bytes(buf), self.ctx._rng, self._max_len())
         return self._or_declined("per_len_mutate", out, buf)
 
+    def _op_oid_sibling_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.oid_sibling import oid_sibling_mutate  # noqa: PLC0415
+
+        out = oid_sibling_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("oid_sibling_mutate", out, buf)
+
+    def _op_der_stream_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.der_stream import der_stream_mutate  # noqa: PLC0415
+
+        out = der_stream_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("der_stream_mutate", out, buf)
+
+    def _op_pem_armor_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.pem_armor import pem_armor_mutate  # noqa: PLC0415
+
+        out = pem_armor_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("pem_armor_mutate", out, buf)
+
+    def _op_ossl_conf_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.ossl_conf import ossl_conf_mutate  # noqa: PLC0415
+
+        out = ossl_conf_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("ossl_conf_mutate", out, buf)
+
+    def _op_tls_record_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.tls_record import tls_record_mutate  # noqa: PLC0415
+
+        out = tls_record_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("tls_record_mutate", out, buf)
+
+    def _op_ossl_surface_mutate(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.mutations.ossl_surface import ossl_surface_mutate  # noqa: PLC0415
+
+        out = ossl_surface_mutate(bytes(buf), self.ctx._rng, self._max_len())
+        return self._or_declined("ossl_surface_mutate", out, buf)
+
     def _op_tlul_mutate(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.tlul import tlul_mutate  # noqa: PLC0415
 

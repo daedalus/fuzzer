@@ -2505,7 +2505,7 @@ as `ossl_h_<name>`. RNG (splitmix64, reseeded per exec) and `time()` are fixed;
 keccak1600 and sha256 carry no edges or trace-cmp: 80% of block executions,
 same blocks for every input.
 
-Seeds: `tools/corpus_openssl.py` (3,114 from 4.1.0's test vectors). Coverage
+Seeds: `tools/corpus_openssl.py` (3,120 from 4.1.0's test vectors). Coverage
 over them (4.1.0, clang 18): 7,903 / 13,474 functions (58.7%), 49.7% lines,
 38.5% branches; decoders only: 2,309 functions. Not reached: sockets, file
 BIOs, `by_dir`/`by_file`, DSO, engines, FIPS, asm paths, most `SSL_CTX` setters.
@@ -2513,6 +2513,25 @@ Cost, standalone median: DER 0.55 -> 8 ms, text 0.17 -> 7 ms, binary 0.2 ms;
 in-run, 40 seeds, cmplog on: 26 -> 325 ms (108 ms with `--no-cmplog`).
 
 `x509_field_mutate` (above) adds certificate-aware edits on top of the generic DER operators.
+
+Operators for the other surfaces (`core/mutations/`, tests `test_openssl_ops.py`):
+
+| Operator | Input | Edits |
+|---|---|---|
+| `oid_sibling_mutate` | known-family OID anywhere | last arc := sibling (digest -> digest, bag -> bag); one byte, reaches OIDs inside OCTET STRINGs |
+| `der_stream_mutate` | 2+ DER objects | swap / duplicate / drop objects; copy issuer, subject, SPKI, serial, validity between certificates |
+| `pem_armor_mutate` | PEM block | DER operator behind the base64; label, END label, RFC 1421 header, wrap width, padding, dup / drop |
+| `ossl_conf_mutate` | text with an X.509v3 line | per-extension edge values, `critical`, `DER:`/`ASN1:`, templates, section references, `$` expansion, directives |
+| `tls_record_mutate` | TLS / DTLS record | hello extensions, suites, session id with all lengths repaired; record and message length lies, split, inject, replay |
+| `ossl_surface_mutate` | selector `80`-`9c`, header in range | configuration fields within their tables, flag bits, `tls_loop` corruption tuples, KDF parameter lines |
+
+`tools/corpus_openssl.py` adds six TLS/DTLS hello seeds: the test vectors hold none.
+
+Single-generation check, not an A/B: new edges over the whole seed corpus, equal
+mutant counts, op vs 1-4 random byte edits, two RNG seeds. More than random:
+conf 757/885 vs 324/291, PEM 411/525 vs 279/170. Fewer: OID 613/570 vs 704/643,
+TLS 657/687 vs 812/901, DER stream 157/165 vs 472/467. Mixed: surface 226/402 vs
+458/357. All six reach edges the control does not (133-778). 4-75 us/call.
 
 ### P6 flag/alias differential target (p6_flags_diff)
 
