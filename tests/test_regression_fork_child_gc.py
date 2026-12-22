@@ -11,47 +11,31 @@ from __future__ import annotations
 import gc
 import os
 import platform
-import time
 
 import pytest
 
 from fuzzer_tool.services.ptrace_coverage import PtraceCoverage
-from fuzzer_tool.services.runner import _INITIAL_STOP_TIMEOUT, TargetRunner
+from fuzzer_tool.services.runner import TargetRunner
 
-_REAL_FORK = os.fork
+pytestmark = pytest.mark.skipif(platform.machine() != "x86_64", reason="ptrace runner is x86-64")
 
-
-class _Garbage:
-    """A cycle whose finalizer, in a forked child, leaves a mark and stalls it."""
-
-    def __init__(self, mark) -> None:
-        self._cycle = self
-        self._mark = str(mark)
-        self._pid = os.getpid()
-
-    def rearm(self) -> None:
-        self._pid = -1
-
-    def __del__(self) -> None:
-        if self._pid != -1:
-            return
-        os.close(os.open(self._mark, os.O_CREAT | os.O_WRONLY))
-        time.sleep(3 * _INITIAL_STOP_TIMEOUT)
+_REAL_EXECV = os.execv
 
 
 @pytest.fixture
-def collecting_fork(tmp_path, monkeypatch):
-    """os.fork whose child holds garbage and collects on its next allocations."""
-    mark = tmp_path / "finalizer_ran"
+def gc_at_exec(tmp_path, monkeypatch):
+    """File the forked child writes gc.isenabled() to, right before its exec.
 
-    def fork() -> int:
-        pid = _REAL_FORK()
-        if pid == 0:
-            _Garbage(mark).rearm()
-            gc.set_threshold(1)
-        return pid
+    No collection is forced: in a full-suite worker one hangs the child on
+    the finalizers it inherits (300 s timeout on CI).
+    """
+    mark = tmp_path / "gc_at_exec"
 
-    monkeypatch.setattr(os, "fork", fork)
+    def execv(path, argv):
+        mark.write_text(str(gc.isenabled()))
+        _REAL_EXECV(path, argv)
+
+    monkeypatch.setattr(os, "execv", execv)
     return mark
 
 
@@ -73,28 +57,26 @@ class _FakeFuzzer:
         self._perf_counters = None
 
 
-def test_control_fork_does_collect(collecting_fork):
-    """Falsification: a plain child on this fork does run the finalizer."""
-    pid = os.fork()
-    if pid == 0:
-        gc.collect()
-        os._exit(0)
-    os.waitpid(pid, 0)
-
-    assert collecting_fork.exists()
+def _run(tmp_path) -> tuple[int, str]:
+    return TargetRunner(_FakeFuzzer(_script(tmp_path, "exit 3")))._run_target_ptrace(b"data")
 
 
-@pytest.mark.skipif(platform.machine() != "x86_64", reason="ptrace runner is x86-64")
-def test_regression_ptrace_child_no_gc(tmp_path, collecting_fork):
-    runner = TargetRunner(_FakeFuzzer(_script(tmp_path, "exit 3")))
-
-    assert runner._run_target_ptrace(b"data") == (3, "")
-    assert not collecting_fork.exists()
+def test_regression_ptrace_child_no_gc(tmp_path, gc_at_exec):
+    assert _run(tmp_path) == (3, "")
+    assert gc_at_exec.read_text() == "False"
 
 
-@pytest.mark.skipif(platform.machine() != "x86_64", reason="ptrace runner is x86-64")
+def test_control_child_inherits_gc(tmp_path, gc_at_exec, monkeypatch):
+    """Falsification: without the switch, the child reaches exec with GC on."""
+    monkeypatch.setattr(gc, "disable", lambda: None)
+
+    _run(tmp_path)
+
+    assert gc_at_exec.read_text() == "True"
+
+
 def test_parent_keeps_gc(tmp_path):
     """The switch is the child's: the fuzzer still collects."""
-    TargetRunner(_FakeFuzzer(_script(tmp_path, "exit 0")))._run_target_ptrace(b"data")
+    _run(tmp_path)
 
     assert gc.isenabled()
