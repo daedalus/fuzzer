@@ -1102,6 +1102,10 @@ def cmd_fuzz(args):
     if differential is not None:
         _validate_target(differential)
 
+    sand_targets = getattr(args, "sand_target", None)
+    for sand_target in sand_targets or ():
+        _validate_target(sand_target)
+
     fuzzer = Fuzzer(
         target=args.target,
         multi_targets=args.targets if len(args.targets) > 1 else None,
@@ -1235,6 +1239,7 @@ def cmd_fuzz(args):
         crash_tmin_execs=getattr(args, "crash_tmin_execs", 0),
         asan_target=getattr(args, "asan_target", None),
         ubsan_target=getattr(args, "ubsan_target", None),
+        sand_targets=sand_targets,
         crash_blocklist=_load_hash_list(getattr(args, "crash_blocklist", None)),
         crash_allowlist=_load_hash_list(getattr(args, "crash_allowlist", None)),
         crash_blacklist=_load_crash_blacklist(_crash_blacklist_path(args, corpus_dir)),
@@ -8373,6 +8378,16 @@ def _build_parser() -> _Parsers:
         default=None,
         metavar="PATH",
         help="UBSAN-instrumented target variant for sanitizer crash replay",
+    )
+    fuzz_parser.add_argument(
+        "--sand-target",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help=(
+            "SAND: fuzz the plain target, re-run inputs with a new edge set on this "
+            "sanitizer build (executable; repeat for ASAN + MSAN)"
+        ),
     )
     fuzz_parser.add_argument(
         "--crash-blocklist",
