@@ -2,7 +2,7 @@
 
 Every paired run's result, one row each. Append-only (Hard Rule 59).
 Owed runs: `docs/AB_PENDING.md`. Mechanism detail: `docs/DEEP_DIVE.md`.
-Claims and their outcomes, negatives included, live in `docs/HYPOTHESES.csv`: 4 hypotheses (1 proved, 2 disproved, 1 need more info). Keep this count in sync (`tests/test_hypotheses_ledger.py`).
+Claims and their outcomes, negatives included, live in `docs/HYPOTHESES.csv`: 5 hypotheses (1 proved, 3 disproved, 1 need more info). Keep this count in sync (`tests/test_hypotheses_ledger.py`).
 
 ## Row rules
 
