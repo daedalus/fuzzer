@@ -34,7 +34,39 @@ in sequence (baseline, ijon, ijon-ctl) and later cells draw fewer edges
 With 10 paired cells the design is also underpowered: a ~10-point win-rate
 difference needs roughly 100 cells. No conclusion for or against `--ijon`.
 
+## Deeper cut: the baseline was the outlier
+
+Means: baseline 15,876.6, ijon 15,809.3, ijon-ctl 15,812.5. Pairing the two
+arms that ran after baseline directly (ijon vs ijon-ctl, the same target with
+and without the flag): 5 W / 5 L, median +3 edges, mean −3.2. So `--ijon` is
+a coin flip here; the 0/10 is baseline's first-run advantage, not an ijon
+loss.
+
+## Reproducibility probe
+
+`-s SEED` does not replay a campaign on this target. Fresh identical corpus
+copies, same flags, same seed, 1-5k execs, edge totals:
+
+| configuration | run 1 | run 2 |
+|---|---|---|
+| default | 15695 | 15691 |
+| PYTHONHASHSEED=0 | 15700 | 15687 |
+| --clock virtual | 15687 | 15699 |
+| --no-cmplog | 15714 | 15731 |
+| --no-cmplog --no-deterministic | 15753 | 15717 |
+| + PYTHONHASHSEED=0 --clock virtual FUZZER_KEEP_ASLR=1 | 15744 | 15714 |
+| AFL_MORRIS=0 | 15543 | 15751 |
+| -t 60 | 15304 | 15471 |
+
+Corpus load order is identical across copies (`load_corpus` returns the same
+byte sequence), so readdir order is not it. The fuzzer's own probe already
+says so: `Edge id stability: 3 executions of one unmutated seed agreed on
+8002 of 8082 edge ids (Jaccard 0.990)` with the "ASLR and context hashing
+are not the cause" diagnosis. Remaining suspects per that message:
+uninitialised memory in the target, thread scheduling or time.
+
 ## Follow-up
 
-Rerun with reps ≥ 2 (or interleaved arm order) and more seeds; the A/A must
-be clean before the ijon row can carry a verdict.
+Find the ~1% moving edge ids on `sqlite_read_ijon.so` (try
+`--calibrate-stability`, and ASAN/MSAN on the target), then rerun the A/B with
+reps >= 2 and more cells once the A/A is clean.
