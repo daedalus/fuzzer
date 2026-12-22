@@ -10,6 +10,7 @@ decoder), outside ``--profile-hotpath``'s window. It now goes through
 import pytest
 
 from fuzzer_tool.core import cfg_cache
+from fuzzer_tool.core import icfg as icfg_mod
 from fuzzer_tool.core.analyzers import analyzer_distance as distance_mod
 from fuzzer_tool.core.analyzers.analyzer_distance import TargetDistance
 from fuzzer_tool.core.icfg import build_interprocedural_cfg
@@ -21,6 +22,8 @@ def _isolated_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     monkeypatch.delenv("FUZZER_DISABLE_CFG_CACHE", raising=False)
     monkeypatch.setattr(cfg_cache, "_cache_dir_memo", None)
+    # The fallback under test runs only without the native kernel.
+    monkeypatch.setattr(icfg_mod, "_decode_flat", lambda td: None)
 
 
 def _count_decodes(monkeypatch) -> dict:

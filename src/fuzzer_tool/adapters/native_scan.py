@@ -10,6 +10,7 @@ of "live entries", "fold" and "drain"; pointers and scratch stay here.
     CmpCounterShm.drain_*  -> CmpDrain.counts / sites
     CrashMITracker.record  -> MIBump.bump
     EdgeCanonicalizer / EdgeClusters lookups -> SortedIndex.lower_bound
+    core.icfg whole-program decode -> decode_cfgs (startup)
 
 ``load()`` returns None when no compiler is available; callers keep their
 numpy paths for that case.
@@ -57,6 +58,7 @@ _SIGNATURES = {
     "fs_mi_bump": [ctypes.c_char_p, _L, _L, _P],
     "fs_splus_lb": [_P, _P, _L, _P, _L, _P],
     "fs_splus_ok": [],
+    "fs_cfg": [_P, _L, _P],
 }
 
 # Loaded library, or False once a build failed (don't retry per instance).
@@ -502,3 +504,101 @@ def _splus_lib() -> ctypes.CDLL | None:
 def sorted_index(keys: np.ndarray) -> SortedIndex:
     """A SortedIndex over sorted *keys*; numpy-backed when the kernel cannot run."""
     return SortedIndex(keys, _splus_lib())
+
+
+# Blocks per fs_cfg call: 48 MB of output buffers.
+_CFG_CAP = 1 << 20
+
+
+class FlatCfgs(NamedTuple):
+    """Blocks, branch edges and direct calls of many functions, by address.
+
+    Blocks are in function order, ascending within each; ``n_blocks`` splits
+    them. ``call_to`` is the raw target: below 0 when it decodes to none.
+    """
+
+    n_blocks: np.ndarray
+    starts: np.ndarray
+    ends: np.ndarray
+    edge_u: np.ndarray
+    edge_v: np.ndarray
+    call_u: np.ndarray
+    call_to: np.ndarray
+
+
+class _CfgIn(ctypes.Structure):
+    """Mirrors ``struct cfg_in`` in native_scan.c."""
+
+    _fields_ = [
+        ("elf", _P),
+        ("off", _P),
+        ("size", _P),
+        ("va", _P),
+        ("n_funcs", _L),
+        ("max_size", _L),
+        ("max_insns", _L),
+    ]
+
+
+class _CfgOut(ctypes.Structure):
+    """Mirrors ``struct cfg_out`` in native_scan.c."""
+
+    _fields_ = [
+        ("starts", _P),
+        ("ends", _P),
+        ("edge_u", _P),
+        ("edge_v", _P),
+        ("call_u", _P),
+        ("call_to", _P),
+        ("n_blocks", _P),
+        ("cap", _L),
+        ("blocks", _L),
+        ("edges", _L),
+        ("calls", _L),
+    ]
+
+
+def decode_cfgs(
+    elf: bytes,
+    off: np.ndarray,
+    size: np.ndarray,
+    va: np.ndarray,
+    max_insns: int,
+    cap: int = _CFG_CAP,
+) -> FlatCfgs | None:
+    """Decode the functions at elf[off:off+size], loaded at *va* (int64 arrays).
+
+    Returns:
+        The flat CFGs, or None when the kernel cannot run.
+
+    Raises:
+        ValueError: a function reaches outside *elf*.
+    """
+    if len(off) and (min(off.min(), size.min()) < 0 or (size > len(elf) - off).any()):
+        raise ValueError("function outside the image")
+    lib = load()
+    if lib is None:
+        return None
+
+    max_size = int(size.max(initial=0))
+    cap = max(cap, max_size)
+    image = np.frombuffer(elf, dtype=np.uint8)
+    n_blocks = np.zeros(len(off), dtype=np.int64)
+    # starts, ends, edge_u, edge_v, call_u, call_to; two edges per block.
+    bufs = [np.empty(cap * k, dtype=np.int64) for k in (1, 1, 2, 2, 1, 1)]
+    src = _CfgIn(_addr(image), _addr(off), _addr(size), _addr(va), len(off), max_size, max_insns)
+    out = _CfgOut(*(_addr(b) for b in bufs), _addr(n_blocks), cap)
+
+    chunks: list[list[np.ndarray]] = []
+    done = 0
+    while done < len(off):
+        done = lib.fs_cfg(ctypes.byref(src), done, ctypes.byref(out))
+        if done < 0:
+            log.warning("native_scan: out of memory decoding CFGs")
+            return None
+        used = (out.blocks, out.blocks, out.edges, out.edges, out.calls, out.calls)
+        chunks.append([b[:n].copy() for b, n in zip(bufs, used, strict=True)])
+
+    if not chunks:
+        return FlatCfgs(n_blocks, *(b[:0].copy() for b in bufs))
+    return FlatCfgs(n_blocks, *(np.concatenate(c) for c in zip(*chunks, strict=True)))
