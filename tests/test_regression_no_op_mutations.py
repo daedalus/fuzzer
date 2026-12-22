@@ -593,6 +593,19 @@ def _battery() -> list[bytes]:
         bytes(8) + b"BMH5" + bytes(40),
         # reverse_hash / hash_len_ext: <= 55-byte message + its SHA-256 digest.
         _SHA_MSG + hashlib.sha256(_SHA_MSG).digest(),
+        # oid_sibling_mutate / pem_armor_mutate: commonName OID; armored NULLs.
+        b"\x06\x03\x55\x04\x03",
+        b"-----BEGIN CMS-----\nMAQFAAUA\n-----END CMS-----\n",
+        # der_stream_mutate: two SEQUENCEs back to back.
+        b"\x30\x03\x02\x01\x01\x30\x03\x02\x01\x02",
+        # ossl_conf_mutate: one X.509v3 extension line.
+        b"[ext]\nkeyUsage = keyCertSign\n",
+        # tls_record_mutate: ClientHello, one suite, extended_master_secret.
+        b"\x16\x03\x01\x00\x33\x01\x00\x00\x2f\x03\x03"
+        + bytes(33)
+        + b"\x00\x02\x13\x01\x01\x00\x00\x04\x00\x17\x00\x00",
+        # ossl_surface_mutate: TLS loopback, all defaults.
+        b"\x80" + bytes(7),
     ]
     return inputs
 

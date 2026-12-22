@@ -33,6 +33,7 @@ from fuzzer_tool.core.mutations.ape import sniff_ape as _sniff_ape
 from fuzzer_tool.core.mutations.base64 import parse_base64
 from fuzzer_tool.core.mutations.caf import sniff_caf as _sniff_caf
 from fuzzer_tool.core.mutations.dca import sniff_dca as _sniff_dca
+from fuzzer_tool.core.mutations.der_stream import sniff_der_stream as _sniff_der_stream
 from fuzzer_tool.core.mutations.ecdsa import sniff_der_sig as _sniff_der_sig
 from fuzzer_tool.core.mutations.ecdsa import sniff_ec_point as _sniff_ec_point
 from fuzzer_tool.core.mutations.exif import sniff_exif as _sniff_exif
@@ -53,9 +54,13 @@ from fuzzer_tool.core.mutations.mkv_codec_cfg import sniff_mkv_codec_cfg as _sni
 from fuzzer_tool.core.mutations.mldsa_sig import sniff_mldsa_sig as _sniff_mldsa_sig
 from fuzzer_tool.core.mutations.mlkem import sniff_mlkem_key as _sniff_mlkem_key
 from fuzzer_tool.core.mutations.ntfs import sniff_ntfs as _sniff_ntfs
+from fuzzer_tool.core.mutations.oid_sibling import sniff_oid as _sniff_oid
 from fuzzer_tool.core.mutations.opus import sniff_opus as _sniff_opus
+from fuzzer_tool.core.mutations.ossl_conf import sniff_ossl_conf as _sniff_ossl_conf
+from fuzzer_tool.core.mutations.ossl_surface import sniff_ossl_surface as _sniff_ossl_surface
 from fuzzer_tool.core.mutations.pca_jitter import MIN_LEN as _PCA_MIN_LEN
 from fuzzer_tool.core.mutations.pca_jitter import data_mask as _data_mask
+from fuzzer_tool.core.mutations.pem_armor import sniff_pem as _sniff_pem
 from fuzzer_tool.core.mutations.per import parse_per
 from fuzzer_tool.core.mutations.riff_fields import sniff_avi as _sniff_avi
 from fuzzer_tool.core.mutations.riff_fields import sniff_wav as _sniff_wav
@@ -66,6 +71,7 @@ from fuzzer_tool.core.mutations.rsa import sniff_rsa_key as _sniff_rsa_key
 from fuzzer_tool.core.mutations.seq_mutate import split_msgs as _split_msgs
 from fuzzer_tool.core.mutations.slhdsa import sniff_slhdsa_sig as _sniff_slhdsa_sig
 from fuzzer_tool.core.mutations.tcpip import sniff_tcpip as _sniff_tcpip
+from fuzzer_tool.core.mutations.tls_record import sniff_tls as _sniff_tls
 from fuzzer_tool.core.mutations.tlul import sniff_tlul as _sniff_tlul
 from fuzzer_tool.core.mutations.vobsub_idx import sniff_vobsub_idx as _sniff_vobsub_idx
 from fuzzer_tool.core.mutations.vorbis import sniff_vorbis as _sniff_vorbis
@@ -306,6 +312,13 @@ _CATEGORIES: dict[str, set[str]] = {
         "der_canon_mutate",
         "asn1_value_mutate",
         "per_len_mutate",
+        # openssl_read.c surfaces besides single DER objects
+        "oid_sibling_mutate",
+        "der_stream_mutate",
+        "pem_armor_mutate",
+        "ossl_conf_mutate",
+        "tls_record_mutate",
+        "ossl_surface_mutate",
         "jpeg2000_chunk_mutate",
         "magicyuv_chunk_mutate",
         "av1_rtp_chunk_mutate",
@@ -858,6 +871,17 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "asn1_value_mutate": _sniff_der,
     # PER: no tags; input is an exact chain of length-prefixed fields.
     "per_len_mutate": _sniff_per,
+    # Known-family OID TLV anywhere (keys, CMS, PKCS#12, bare extensions).
+    "oid_sibling_mutate": _sniff_oid,
+    # Two or more back-to-back SEQUENCE/SET objects: cert || cert || key.
+    "der_stream_mutate": _sniff_der_stream,
+    "pem_armor_mutate": _sniff_pem,
+    # Text with a known X.509v3 extension line or an ASN.1 template.
+    "ossl_conf_mutate": _sniff_ossl_conf,
+    # A whole TLS/DTLS record at offset 0.
+    "tls_record_mutate": _sniff_tls,
+    # openssl_read.c surface selector with in-range configuration bytes.
+    "ossl_surface_mutate": _sniff_ossl_surface,
     # regularity band: format-shaped ops (see comment above their sniffers)
     "spectral_peak": _sniff_dct_transform_coded,
     "degenerate_geometry": _sniff_mesh_or_vector_geometry,

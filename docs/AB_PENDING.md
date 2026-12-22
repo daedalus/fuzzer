@@ -128,6 +128,7 @@ Off arm needs a tree without the op.
 
 | Feature | What | St | A/B owed |
 |---|---|---|---|
+| OpenSSL surface ops (`oid_sibling_mutate`, `der_stream_mutate`, `pem_armor_mutate`, `ossl_conf_mutate`, `tls_record_mutate`, `ossl_surface_mutate`) | Structured edits for the non-DER surfaces of `openssl_read` | S | `openssl_read` (clang noasan), full `corpus_openssl.py` corpus, tree without the ops vs with, 20 seeds + A/A; metric real edges |
 | `cmp_solve` (arms `baseline` on vs `cmp-solve-off`, ctl `cmp-solve-off-ctl`) | Write a cmplog operand (exact / +/-1 LE) over the lowest partial window (honggfuzz) | N | FFmpeg 9.0.2 NULL (ledger #149: 10/10, p=0.67; A/A clean). 0.4% of applied ops. Owed: a magic-heavy target with a small cmplog pool, fuzzgoat (Hard Rule 52) |
 | `overflow_pair` | Two-field overflow sums | S | fuzzgoat; merge with `div_trap` if both null |
 | `align_splice`, `align_xplant` | Cross-seed cuts at homologous (aligned) offsets | U | Not measured. Off arm: a tree without the ops. Run on variable-length formats (ffmpeg_read, fuzzgoat JSON); on fixed layouts positional equals aligned. Prior donor-selection A/Bs are null (ledger #13) |
