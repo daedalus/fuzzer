@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import threading
@@ -81,6 +82,9 @@ def test_regression_nested_sidecar_skipped(tmp_path):
     _write(tmp_path, "crash_1_deadbeef_asan_uaf")
     (tmp_path / "crash_2_cafebabe_asan_x.json").write_text("[" * NESTING)
     out = tmp_path / "o.sarif"
+    # Earlier tests' garbage, collected at the recursion limit, would run its
+    # finalizers there: each raises, and pytest blames this test (3.11).
+    gc.collect()
     assert export_sarif(tmp_path, out, "") == 1
 
 
