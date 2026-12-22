@@ -154,10 +154,11 @@ fuzzer, not just the target.
 | `ruff format src/ tests/` / `ruff check src/ tests/` | Format / lint |
 | `fuzzer-tool --help` | Show CLI help |
 | `tools/build_targets.sh` | Build all fuzz targets (ASAN + cmplog by default; see the script's flag list) |
-| `tools/vendor_lz4.sh` / `vendor_grep.sh` / `vendor_ffmpeg.sh` / `vendor_secp256k1.sh` / `vendor_sqlite.sh` / `vendor_fuzzgoat.sh` / `vendor_dvcp.sh` / `vendor_libpng.sh` / `vendor_openssl.sh` | Fetch vendored library sources into `$FUZZ_VENDOR_ROOT/<lib>/` (default `~/fuzzing/vendoring/`; legacy `vendor/` via `--in-tree-vendor`); required before building the matching targets |
+| `tools/vendor_lz4.sh` / `vendor_grep.sh` / `vendor_ffmpeg.sh` / `vendor_secp256k1.sh` / `vendor_sqlite.sh` / `vendor_fuzzgoat.sh` / `vendor_dvcp.sh` / `vendor_libpng.sh` / `vendor_openssl.sh` / `vendor_libressl.sh` / `vendor_wolfssl.sh` | Fetch vendored library sources into `$FUZZ_VENDOR_ROOT/<lib>/` (default `~/fuzzing/vendoring/`; legacy `vendor/` via `--in-tree-vendor`); required before building the matching targets |
 | `FUZZ_VENDOR_ROOT=...` / `FUZZ_BUILD_ROOT=...` | Env-var knobs; defaults are `~/fuzzing/vendoring/` (sources) and `~/fuzzing/builds/` (build artifacts). Both have legacy `--in-tree-*` flags. |
 | `python tools/corpus_png.py --out corpus --download` | Generate PNG corpus |
 | `python tools/corpus_openssl.py [--openssl DIR] [--out DIR]` | Write `openssl_read` seeds from the vendored test vectors into `<out>/seeds/` (default `~/fuzzing/corpus_openssl`) |
+| `python tools/corpus_tls.py {libressl,wolfssl} [--tree DIR] [--out DIR]` | Write `libressl_read` / `wolfssl_read` seeds from the vendored tree into `<out>/seeds/` (default `~/fuzzing/corpus_<lib>`) |
 | `python tools/corpus_mp4.py [--out DIR]` | Generate MP4/MOV/3GP seeds with the local ffmpeg (17 codec/layout variants) into `<out>/seeds/` (default `~/fuzzing/corpus_mp4`) |
 | `python tools/gen_ffmpeg_803_seeds.py [--out DIR]` | Write the 8.0.3 version-diff crash seeds (14 crafted) into `<out>/seeds/` (default `~/fuzzing/ffmpeg_803_potential_crashes`) |
 | `tools/mint_ffmpeg_803_baselines.sh [--out DIR]` | Mint 12 container mutation baselines for the 8.0.3 seed pack into `<out>/seeds/` |
@@ -192,7 +193,7 @@ src/fuzzer_tool/
 │                 #   stats.py, corpus_manager.py, report.py
 └── cli/          # CLI entry point (commands.py, ldpreload_wrapper.py)
 
-tools/            # build_targets.sh, vendor_<lib>.sh (ffmpeg/fuzzgoat/grep/libpng/lz4/openssl/secp256k1/sqlite), corpus_png.py,
+tools/            # build_targets.sh, vendor_<lib>.sh (ffmpeg/fuzzgoat/grep/libpng/libressl/lz4/openssl/secp256k1/sqlite/wolfssl), corpus_png.py,
                   #   benchmark.py (entry point), release.sh, tla_extract.py/tla_lean.py/tla_recover.py (Python formal tooling)
 tools/lib/        # Benchmark harnesses (bench*.sh/py, noise_probe, lineage_benchmark) + shared helpers
 formal/           # Formal verification specs: tla/*.tla + *.cfg (hand-written models, Syscalls.tla, lean/TlaRt.lean,

@@ -43,6 +43,8 @@
 #   tools/vendor_sqlite.sh    -> $FUZZ_VENDOR_ROOT/sqlite     (sqlite_read.so)
 #   tools/vendor_openssl.sh   -> $FUZZ_VENDOR_ROOT/openssl    (openssl_read.so, openssl_b64_diff.so)
 #   tools/vendor_openssl.sh --version=master -> $FUZZ_VENDOR_ROOT/openssl-master (openssl_b64_diff_master.so)
+#   tools/vendor_libressl.sh  -> $FUZZ_VENDOR_ROOT/libressl   (libressl_read.so)
+#   tools/vendor_wolfssl.sh   -> $FUZZ_VENDOR_ROOT/wolfssl    (wolfssl_read.so)
 #   tools/vendor_brainflayer.sh -> $FUZZ_VENDOR_ROOT/brainflayer (ec_pubkey_diff.so, hash_simd_diff.so, brainflayer_read.so)
 #
 # Layout (2026-09-03, see session notes):
@@ -267,6 +269,8 @@ SQLITE="${SQLITE_DIR:-$VENDOR/sqlite}"
 OPENSSL="${OPENSSL_DIR:-$VENDOR/openssl}"
 # OpenSSL master (tools/vendor_openssl.sh --version=master): AVX2 decoder.
 OPENSSL_MASTER="${OPENSSL_MASTER_DIR:-$VENDOR/openssl-master}"
+LIBRESSL="${LIBRESSL_DIR:-$VENDOR/libressl}"
+WOLFSSL="${WOLFSSL_DIR:-$VENDOR/wolfssl}"
 # Shared by compile_sqlite_objects and the sqlite_read.so link: the wrapper
 # includes sqlite3.h, and a header parsed under different SQLITE_* defines
 # than the library it links against is the classic silent-ABI-mismatch bug
@@ -1496,6 +1500,82 @@ compile_openssl_objects() {
     ok "$label"
 }
 
+# ── Build the LibreSSL and wolfSSL archives ────────────────────────
+# Same rules as OpenSSL above: out of tree in $TARGETS/<lib>/build<suffix>/,
+# C only (asm hides edges), no `-include $SHIM`, archives for <lib>_read.so.
+LIBRESSL_CONFIG="--disable-shared --enable-static --with-pic --disable-asm --disable-tests"
+# --enable-all leaves out the hash-based signatures and the old protocols.
+# SM2/3/4 need the separate wolfsm tree.
+WOLFSSL_CONFIG="--enable-all --disable-shared --enable-static --with-pic --disable-asm --disable-examples --disable-crypttests --disable-benchmark"
+WOLFSSL_CONFIG="$WOLFSSL_CONFIG --enable-lms --enable-xmss --enable-slhdsa --enable-mldsa --enable-acert --enable-tsp --enable-quic --enable-rpk"
+WOLFSSL_CONFIG="$WOLFSSL_CONFIG --enable-tlsv10 --enable-oldtls --enable-secure-renegotiation --enable-dtlscid --enable-hrrcookie"
+# Fixed-shape bignum arithmetic: 40% (LibreSSL) and 70% (wolfSSL) of block
+# executions over the seed corpus, the same blocks for every input.
+LIBRESSL_NO_COV="src:*/crypto/bn/bn_mont.c fun:MOD_EXP_CTIME_COPY_FROM_PREBUF fun:bn_sub_words fun:fe_add fun:fe_sub fun:fe_cswap"
+WOLFSSL_NO_COV="fun:_sp_mul fun:_sp_sqr fun:_sp_mont_red fun:_sp_mont_red_sub_ct_n fun:_sp_cond_copy fun:_sp_add_off fun:_sp_sub_off"
+# Input must not open files, read the clock or draw entropy; LibreSSL's
+# digest finals are capped, which bounds every KDF (__wrap_* in <lib>_read.c).
+LIBRESSL_WRAP="-Wl,--wrap=BIO_new_file -Wl,--wrap=time -Wl,--wrap=EVP_DigestFinal_ex"
+LIBRESSL_WRAP="$LIBRESSL_WRAP -Wl,--wrap=arc4random -Wl,--wrap=arc4random_buf -Wl,--wrap=arc4random_uniform"
+WOLFSSL_WRAP="-Wl,--wrap=fopen -Wl,--wrap=time -Wl,--wrap=gettimeofday -Wl,--wrap=getrandom"
+WOLFSSL_WRAP="$WOLFSSL_WRAP -Wl,--wrap=wc_RNG_GenerateBlock -Wl,--wrap=wc_RNG_GenerateByte"
+
+# configure && make, stamped: build_autoconf_lib <lib> <src> <bdir>
+# <configure opts> <no_cov lines> <flags> <cc> <archive> <make args>...
+# Each <make args> is one make run: "-C crypto" -> make -jN -C crypto.
+build_autoconf_lib() {
+    local lib="$1" src="$2" bdir="$3" opts="$4" no_cov="$5" flags="$6" cc="$7" archive="$8" step
+    shift 8
+
+    local cflags
+    cflags="$flags $(cov_flag_for_cc "$cc") -fPIC -O2 -w $DEBUG_CFLAGS $FRAME_POINTER"
+    [ "$WITH_CMPLOG" -eq 1 ] && cflags="$cflags -fsanitize-coverage=trace-cmp"
+    if $cc --version 2>/dev/null | grep -q clang; then
+        cflags="$cflags -fsanitize-coverage-ignorelist=$bdir/no_cov.txt"
+        # Both call through cast function pointers by design (ASN.1 methods).
+        [[ "$flags" == *undefined* ]] && cflags="$cflags -fno-sanitize=function"
+    fi
+    local version
+    version="$(cat "$src/VERSION" 2>/dev/null) $(sha256sum < "$src/configure")"
+    local stamp="CC=$cc CFLAGS=$cflags $opts VERSION=$version NO_COV=$no_cov"
+    if [ -f "$bdir/$archive" ] && [ "$(cat "$bdir/.fuzz_stamp" 2>/dev/null)" = "$stamp" ]; then
+        ok "$lib $(basename "$bdir") (up to date)"
+        return 0
+    fi
+
+    echo "Building $lib $(basename "$bdir") (this takes a few minutes)..."
+    rm -rf "${bdir:?}"
+    mkdir -p "$bdir"
+    (set -f; printf '%s\n' $no_cov) > "$bdir/no_cov.txt"
+    # shellcheck disable=SC2086
+    if ! (cd "$bdir" && CC="$cc" CFLAGS="$cflags" "$src/configure" $opts) >>"$BUILD_LOG" 2>&1; then
+        warn "$lib configure failed"
+        return 1
+    fi
+    for step in "$@"; do
+        # shellcheck disable=SC2086
+        make -C "$bdir" -j"$(nproc)" $step >>"$BUILD_LOG" 2>&1 || { warn "$lib make $step failed"; return 1; }
+    done
+    printf '%s' "$stamp" > "$bdir/.fuzz_stamp"
+    ok "$lib $(basename "$bdir")"
+}
+
+compile_libressl_objects() {
+    local suffix="$1" flags="$2" cc="${3:-$DEFAULT_CC}"
+    # crypto/modes/ loads unaligned words by design on x86.
+    [[ "$flags" == *undefined* ]] && flags="$flags -fno-sanitize=alignment"
+    build_autoconf_lib libressl "$LIBRESSL" "$TARGETS/libressl/build${suffix}" \
+        "$LIBRESSL_CONFIG" "$LIBRESSL_NO_COV" "$flags" "$cc" ssl/.libs/libssl.a \
+        "-C crypto" "-C ssl"
+}
+
+compile_wolfssl_objects() {
+    local suffix="$1" flags="$2" cc="${3:-$DEFAULT_CC}"
+    build_autoconf_lib wolfssl "$WOLFSSL" "$TARGETS/wolfssl/build${suffix}" \
+        "$WOLFSSL_CONFIG" "$WOLFSSL_NO_COV" "$flags" "$cc" src/.libs/libwolfssl.a \
+        src/libwolfssl.la
+}
+
 # ── Compile fuzzgoat library object ────────────────────────────────
 # Fuzzgoat is vendored as source. To avoid multiple-definition errors with
 # the AFL shim (which is injected via `-include $SHIM` into the wrapper TU
@@ -2613,6 +2693,32 @@ build_standalone_so_targets() {
         warn "openssl_read${out_suffix}.so: libcrypto failed to build, skipping"
     fi
 
+    # libressl_read — vendored LibreSSL, libcrypto and libssl only.
+    local LIBRESSL_BDIR="$TARGETS/libressl/build${suffix}"
+    local LIBRESSL_LIBS="$LIBRESSL_BDIR/ssl/.libs/libssl.a $LIBRESSL_BDIR/crypto/.libs/libcrypto.a $LIBRESSL_WRAP -lpthread -Wl,--export-dynamic"
+    if [ ! -f "${TARGETS_SRC:-$TARGETS}/libressl_read.c" ]; then
+        :  # target source absent — nothing to build
+    elif [ ! -f "$LIBRESSL/configure" ]; then
+        warn "libressl_read${out_suffix}.so: vendor/libressl not found, skipping (run tools/vendor_libressl.sh)"
+    elif compile_libressl_objects "$suffix" "$flags" "$DEFAULT_CC"; then
+        build_so_target "${TARGETS_SRC:-$TARGETS}/libressl_read.c" "$TARGETS/libressl_read${out_suffix}.so" "$LIBRESSL_LIBS" "$flags -I$LIBRESSL/include"
+    else
+        warn "libressl_read${out_suffix}.so: library failed to build, skipping"
+    fi
+
+    # wolfssl_read — vendored wolfSSL. options.h is generated: build tree first.
+    local WOLFSSL_BDIR="$TARGETS/wolfssl/build${suffix}"
+    local WOLFSSL_LIBS="$WOLFSSL_BDIR/src/.libs/libwolfssl.a $WOLFSSL_WRAP -lm -lpthread -Wl,--export-dynamic"
+    if [ ! -f "${TARGETS_SRC:-$TARGETS}/wolfssl_read.c" ]; then
+        :  # target source absent — nothing to build
+    elif [ ! -f "$WOLFSSL/configure" ]; then
+        warn "wolfssl_read${out_suffix}.so: vendor/wolfssl not found, skipping (run tools/vendor_wolfssl.sh)"
+    elif compile_wolfssl_objects "$suffix" "$flags" "$DEFAULT_CC"; then
+        build_so_target "${TARGETS_SRC:-$TARGETS}/wolfssl_read.c" "$TARGETS/wolfssl_read${out_suffix}.so" "$WOLFSSL_LIBS" "$flags -I$WOLFSSL_BDIR -I$WOLFSSL"
+    else
+        warn "wolfssl_read${out_suffix}.so: library failed to build, skipping"
+    fi
+
     # openssl_b64_diff — AVX2 vs scalar base64 encoder, same vendored tree.
     # Links the asm libcrypto: encode.c's AVX2 dispatch needs asm on.
     local OPENSSL_ASM_BDIR="$TARGETS/openssl/build_asm${suffix}"
@@ -3668,6 +3774,10 @@ print_feature_matrix() {
     printf '  %-20s %-12s %s\n' "openssl_b64_diff" "$state" "$([ -f "$OPENSSL/Configure" ] && echo "AVX2 vs scalar base64 (asm libcrypto)" || echo "not vendored — run tools/vendor_openssl.sh")"
     state=$([ -f "$OPENSSL_MASTER/Configure" ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "openssl_b64_diff_master" "$state" "$([ -f "$OPENSSL_MASTER/Configure" ] && echo "AVX2 encoder + decoder, master $(git -C "$OPENSSL_MASTER" rev-parse --short HEAD 2>/dev/null)" || echo "optional — tools/vendor_openssl.sh --version=master")"
+    state=$([ -f "$LIBRESSL/configure" ] && echo "BUILD" || echo "SKIP")
+    printf '  %-20s %-12s %s\n' "libressl_read" "$state" "$([ -f "$LIBRESSL/configure" ] && echo "found at $LIBRESSL" || echo "not vendored — run tools/vendor_libressl.sh")"
+    state=$([ -f "$WOLFSSL/configure" ] && echo "BUILD" || echo "SKIP")
+    printf '  %-20s %-12s %s\n' "wolfssl_read" "$state" "$([ -f "$WOLFSSL/configure" ] && echo "found at $WOLFSSL" || echo "not vendored — run tools/vendor_wolfssl.sh")"
     state=$([ -f "$BRAINFLAYER_SECP256K1/src/secp256k1.c" ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "ec_pubkey_diff" "$state" "$([ -f "$BRAINFLAYER/ec_pubkey_fast.c" ] && echo "found at $BRAINFLAYER" || echo "not vendored — run tools/vendor_brainflayer.sh")"
     state=$([ -f "$BRAINFLAYER/sha256_pub.c" ] && echo "BUILD" || echo "SKIP")
