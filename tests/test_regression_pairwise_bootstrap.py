@@ -21,8 +21,7 @@ that same operator the `_prev_op != name` guard rejected the pair. `_prev_op`
 is now advanced by `record()` alone.
 """
 
-import random
-
+from fuzzer_tool.core.rand_pool import RandPool
 from fuzzer_tool.core.schedulers.op_monte_carlo import MonteCarloScheduler
 
 OPS = ["a", "b", "c", "d"]
@@ -34,7 +33,7 @@ def drive(mc, n, outcome, seed=0):
     `services/operators.py` does `op = mc.select_op(ops, prev_op=prev)` then
     `prev = op`; `services/fuzzer.py` later calls `mc.record(op, ok)`.
     """
-    random.seed(seed)
+    mc._rng = RandPool(seed)
     prev = None
     hits = 0
     for _ in range(n):
@@ -44,6 +43,22 @@ def drive(mc, n, outcome, seed=0):
         mc.record(op, success=ok)
         prev = op
     return hits
+
+
+def test_drive_is_reproducible():
+    """The seed must reach the scheduler: an unlucky shared-pool stream never
+    leaves the first arm (~4% of runs), so no transition is ever counted.
+    """
+
+    def run(seed):
+        mc = MonteCarloScheduler(pairwise_blend=0.5, arm_decay=1.0)
+        for o in OPS:
+            mc.init_arm(o)
+        drive(mc, 200, lambda prev, op: op == "b", seed=seed)
+        return mc.transition_counts, mc.bandit_stats()
+
+    assert run(1) == run(1)
+    assert run(1) != run(2)
 
 
 class TestBootstrap:

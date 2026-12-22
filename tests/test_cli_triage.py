@@ -80,7 +80,8 @@ def test_real_target_slope(tmp_path, capsys, name, src, lo, hi):
     target = _build(tmp_path, name, src)
     seed = tmp_path / "seed"
     seed.write_bytes(bytes(range(64)))
-    rc = commands.cmd_triage(_args(target, [seed], shape=["whole"]))
+    # Min of 9: these runs take ~1 ms, and a noise burst outlasts 3 of them.
+    rc = commands.cmd_triage(_args(target, [seed], shape=["whole"], repeat=9))
     assert rc == 0
     (row,) = _report(capsys)
     # auto = the child's CPU time from getrusage: no perf needed (CI has none),
