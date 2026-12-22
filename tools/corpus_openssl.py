@@ -198,6 +198,59 @@ i = NULL
 """
 
 
+# (type, data) of the extensions both versions need, then TLS 1.3's.
+_EXTS_12 = [
+    (0, b"\x00\x0c\x00\x00\x09localhost"),
+    (10, b"\x00\x04\x00\x1d\x00\x17"),
+    (11, b"\x01\x00"),
+    (13, b"\x00\x08\x04\x03\x08\x04\x04\x01\x08\x07"),
+    (16, b"\x00\x03\x02h2"),
+    (22, b""),
+    (23, b""),
+    (35, b""),
+]
+_EXTS_13 = [
+    (43, b"\x02\x03\x04"),
+    (45, b"\x01\x01"),
+    (51, b"\x00\x24\x00\x1d\x00\x20" + _FILLER[:32]),
+]
+_SUITES = bytes.fromhex("130113021303c02bc02fc013009e009c002f00ff")
+_CLIENT_HELLO, _SERVER_HELLO = 1, 2
+
+
+def _vec(data: bytes, width: int) -> bytes:
+    return len(data).to_bytes(width, "big") + data
+
+
+def _hello_record(kind: int, exts: list[tuple[int, bytes]], suite: bytes, dtls: bool) -> bytes:
+    """One record with one ClientHello (suite list) or ServerHello (one suite)."""
+    msg = (b"\xfe\xfd" if dtls else b"\x03\x03") + _FILLER[:32] + _vec(b"", 1)
+    if kind == _CLIENT_HELLO:
+        msg += (_vec(b"", 1) if dtls else b"") + _vec(suite, 2) + _vec(b"\x00", 1)
+    else:
+        msg += suite + b"\x00"
+    msg += _vec(b"".join(t.to_bytes(2, "big") + _vec(d, 2) for t, d in exts), 2)
+
+    size = len(msg).to_bytes(3, "big")
+    frag = bytes(5) + size if dtls else b""  # message_seq, offset, fragment length
+    head = b"\x16\xfe\xfd" + bytes(8) if dtls else b"\x16\x03\x01"
+    return head + _vec(bytes((kind,)) + size + frag + msg, 2)
+
+
+def tls_record_seeds() -> list[bytes]:
+    """Hellos for the client and server harnesses; tls_record_mutate needs one."""
+    server_13 = [(43, b"\x03\x04"), (51, b"\x00\x1d\x00\x20" + _FILLER[:32])]
+    ccs = b"\x14\x03\x03\x00\x01\x01"
+    return [
+        _hello_record(_CLIENT_HELLO, _EXTS_12, _SUITES, False),
+        _hello_record(_CLIENT_HELLO, _EXTS_12 + _EXTS_13, _SUITES, False),
+        _hello_record(_CLIENT_HELLO, _EXTS_12, _SUITES, True),
+        _hello_record(_SERVER_HELLO, [(23, b""), (0xFF01, b"\x00")], b"\xc0\x2f", False),
+        _hello_record(_SERVER_HELLO, server_13, b"\x13\x01", False) + ccs,
+        _hello_record(_SERVER_HELLO, [(23, b""), (0xFF01, b"\x00")], b"\xc0\x2f", True),
+    ]
+
+
 def _sym_payloads() -> list[bytes]:
     ciphers = [bytes((0, i, i & 3)) + _FILLER[:64] for i in range(200)]
     return ciphers + [
@@ -277,6 +330,7 @@ def build_seeds(openssl: Path) -> dict[str, bytes]:
     named.append(("conf_all", CONF_ALL))
     sym = bytes((SELECTOR_BASE + SURFACES.index("sym"),))
     named += [("kdf", sym + s) for s in kdf_seeds(tests / "recipes" / "30-test_evp_data")]
+    named += [("tls_record", s) for s in tls_record_seeds()]
     for i, surface in enumerate(SURFACES):
         named += [(surface, bytes((SELECTOR_BASE + i,)) + p) for p in payloads(surface)]
 

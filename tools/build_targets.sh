@@ -19,6 +19,7 @@
 #   tools/build_targets.sh --frontier                 # clang branch-coverage exes (_cov) for tools/frontier.py
 #   tools/build_targets.sh --sand                     # ASAN exes without coverage (_sand) for fuzzer-tool fuzz --sand-target
 #   tools/build_targets.sh --switch-cases             # add -fno-jump-tables: switch cases keep edges + trace_switch (SWITCH_CASES=1 too)
+#   tools/build_targets.sh --sqlite-tracecmp          # trace-cmp inside sqlite3.c: cmplog sees its integer compares, +56% CPU (SQLITE_TRACECMP=1 too)
 #   tools/build_targets.sh --no-sibling-calls         # add -fno-optimize-sibling-calls: a wrapper's `return f()` stays a call, so
 #                                                     # call-site context (CTX) still tells its callers apart (NO_SIBLING_CALLS=1 too)
 #
@@ -426,6 +427,7 @@ for arg in "$@"; do
     [ "$arg" = "--tsan" ] && WITH_TSAN=1
     [ "$arg" = "--no-sibling-calls" ] && NO_SIBLING_CALLS=1
     [ "$arg" = "--switch-cases" ] && SWITCH_CASES=1
+    [ "$arg" = "--sqlite-tracecmp" ] && SQLITE_TRACECMP=1
     case "$arg" in
         --sancov=*) SANCOV_MODES="${arg#--sancov=}" && WITH_CLANG_SCOV=1 ;;
         --ffmpeg-opts=*) FFMPEG_OPTS="${arg#--ffmpeg-opts=}" ;;
@@ -448,6 +450,10 @@ SWITCH_CASES="${SWITCH_CASES:-0}"
 if [ "$SWITCH_CASES" = "1" ]; then
     NO_JUMP_TABLES="$SWITCH_CASES_FLAG"
 fi
+
+# --sqlite-tracecmp: opt-in, +56% CPU and no coverage gain at 5k execs
+# (DEEP_DIVE, Vendored SQLite target). Needs cmplog.
+SQLITE_TRACECMP="${SQLITE_TRACECMP:-0}"
 
 # --indir-cov extends whatever --sancov chose (flag order must not matter);
 # a mode already present is not repeated.
@@ -1350,9 +1356,9 @@ compile_sqlite_objects() {
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"
     # Library compares reach cmplog only if traced here; the callbacks live in
-    # the wrapper's shim, so off with cmplog off.
+    # the wrapper's shim, so off with cmplog off. Opt-in: --sqlite-tracecmp.
     local cmplog_cflags=""
-    [ "$WITH_CMPLOG" -eq 1 ] && cmplog_cflags="-fsanitize-coverage=trace-cmp"
+    [ "$WITH_CMPLOG" -eq 1 ] && [ "$SQLITE_TRACECMP" = "1" ] && cmplog_cflags="-fsanitize-coverage=trace-cmp"
     # FRAME_POINTER: the shim walks these frames for call context.
     $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags $SQLITE_DEFINES -I"$SQLITE" \
         -c "$SQLITE/sqlite3.c" -o "/tmp/sqlite3${suffix}.o" 2>>"$BUILD_LOG" || rc=$?

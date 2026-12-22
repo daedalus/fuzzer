@@ -83,3 +83,16 @@ def test_kdf_vector_becomes_text_seed(tmp_path):
         "KDF = HKDF\nCtrl.digest = digest:SHA256\nCtrl.key = hexkey:00ff\nOutput = aabbcc\n\n# note\n"
     )
     assert gen.kdf_seeds(tmp_path) == [b"\x03\x00\x03HKDF\ndigest:SHA256\nhexkey:00ff"]
+
+
+def test_tls_record_seeds_parse_as_hellos(tree):
+    """Without a parseable hello in the corpus tls_record_mutate has no input."""
+    from fuzzer_tool.core.mutations.tls_record import parse_hello, parse_records
+
+    seeds = gen.tls_record_seeds()
+    assert set(seeds) <= set(gen.build_seeds(tree).values())
+    for seed in seeds:
+        recs, tail = parse_records(seed)
+        hello = parse_hello(recs[0])
+        assert not tail and hello is not None and hello.exts
+        assert hello.encode() == recs[0].body

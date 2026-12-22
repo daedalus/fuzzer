@@ -387,6 +387,20 @@ class TestEdgeIdZeroRegression:
             shm.cleanup()
 
 
+def _dead_shm_id() -> int:
+    """The id of a segment just removed; the kernel does not reissue it soon."""
+    shm = ShmCoverage()
+    dead = shm.shm_id
+    shm.cleanup()
+    return dead
+
+
+def _live_shm_ids() -> set[int]:
+    with open("/proc/sysvipc/shm") as f:
+        next(f)
+        return {int(line.split()[1]) for line in f}
+
+
 class TestAttachFailureIsLoud:
     """A failed attach must say so, not run the target and record nothing.
 
@@ -441,11 +455,27 @@ class TestAttachFailureIsLoud:
         try it rather than reject it, and the diagnostic must name the half
         of the operation that actually failed.
         """
+        # The first segment after boot gets id 0. Take a segment first, so 0
+        # is already issued: from here it is either live or gone.
+        _dead_shm_id()
+        if 0 in _live_shm_ids():
+            pytest.skip("segment 0 is live: attaching would succeed")
+
         env = {**os.environ, "__AFL_SHM_ID": "0", "AFL_MAP_SIZE": "1024"}
         r = subprocess.run([built[0], "10"], env=env, capture_output=True)
         assert b"__afl_shim" in r.stderr
         assert b"shmat(0) failed" in r.stderr
         assert b"not a valid segment id" not in r.stderr
+
+    @needs_cc
+    def test_regression_dead_id_is_an_attach_failure(self, built):
+        """Same as above for an id that is dead on every machine."""
+        dead = _dead_shm_id()
+        env = {**os.environ, "__AFL_SHM_ID": str(dead), "AFL_MAP_SIZE": "1024"}
+
+        r = subprocess.run([built[0], "10"], env=env, capture_output=True)
+
+        assert f"shmat({dead}) failed".encode() in r.stderr
 
     @needs_cc
     def test_failed_shmat_is_reported_with_errno(self, built):
