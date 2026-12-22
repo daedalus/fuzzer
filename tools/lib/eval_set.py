@@ -262,10 +262,23 @@ GSTREAMER_TARGETS: list[tuple[str, str]] = [
     ("/root/fuzzing/builds/gstreamer_read_1.28.9_noasan.so", "-D dictionaries/wav.dict"),
 ]
 
+# sqlite_ijon: the vendored SQLite target with -DFUZZ_IJON
+# (tools/build_targets.sh → build_sqlite_ijon), for A/Bs of `--ijon`. Its
+# annotations change coverage even without `--ijon`, so compare arms on this
+# set only. Paths follow $HOME (the /root sets assume the bench user's home is
+# /root; here it is not). Seeded from the sqlite_ijon corpus pack.
+SQLITE_IJON_TARGETS: list[tuple[str, str]] = [
+    (
+        str(Path.home() / "fuzzing" / "builds" / "sqlite_read_ijon.so"),
+        "-D dictionaries/sqlite.dict",
+    ),
+]
+
 # Target -> seed pack (holds seeds/, the layout load_corpus reads). Listed
 # targets start each cell from a copy of it instead of an empty corpus.
 SEED_DIRS: dict[str, Path] = {
     FFMPEG_803_TARGETS[0][0]: Path.home() / "fuzzing" / "ffmpeg_803_potential_crashes",
+    SQLITE_IJON_TARGETS[0][0]: Path.home() / "fuzzing" / "corpus_sqlite_ijon",
 }
 
 TARGET_SETS: dict[str, list[tuple[str, str]]] = {
@@ -286,6 +299,7 @@ TARGET_SETS: dict[str, list[tuple[str, str]]] = {
     "ffmpeg_asan": FFMPEG_ASAN_TARGETS,
     "ffmpeg_803": FFMPEG_803_TARGETS,
     "gstreamer": GSTREAMER_TARGETS,
+    "sqlite_ijon": SQLITE_IJON_TARGETS,
 }
 
 # ── Seeds ──────────────────────────────────────────────────────────────
