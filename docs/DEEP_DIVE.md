@@ -2452,10 +2452,10 @@ progress-handler opcode budget, and `sqlite3_hard_heap_limit64`. A corrupt
 file returning `SQLITE_CORRUPT`/`SQLITE_NOTADB` is the expected outcome and
 not a finding; a segfault or an assertion failure is.
 
-**trace-cmp cost** (2026-12-22, ledger #240-#242): `sqlite3.c` carries
-`trace-cmp` when cmplog is on. 5k-exec runs use 56% more CPU (12/12 seeds) with
-no coverage gain; the target alone is 1.38x slower with records paused and 28x
-with them on. `--nocmplog` builds without it.
+**trace-cmp is opt-in** (`--sqlite-tracecmp` or `SQLITE_TRACECMP=1`; needs
+cmplog; ledger #240-#242): 5k-exec runs use 56% more CPU (12/12 seeds) with no
+coverage gain; the target alone is 1.38x slower with records paused and 28x with
+them on. Off, cmplog sees no integer compare from SQLite.
 
 **Frame pointers**: every `compile_*_objects` adds `$FRAME_POINTER`. Without it
 the shim's context walk read junk: the same 36 files gave 8.5k or 10.9k edges

@@ -20,6 +20,7 @@ secp256k1 pattern (library TU compiled separately, without the shim).
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -143,10 +144,11 @@ class TestBuildWiring:
         assert "trace-pc-guard" not in body.split("cov_flag=")[-1], "guard flag hardcoded"
 
     @staticmethod
-    def _object_args(build_src, tmp_path, cmplog: int) -> list[str]:
+    def _object_args(build_src, tmp_path, cmplog: int, tracecmp: str | None = None) -> list[str]:
         """Compiler arguments compile_sqlite_objects passes for sqlite3.c."""
         func = re.search(r"^compile_sqlite_objects\(\) \{.*?\n\}", build_src, re.M | re.S).group(0)
         frame_pointer = re.search(r"^FRAME_POINTER=.*$", build_src, re.M).group(0)
+        default = re.search(r"^SQLITE_TRACECMP=.*$", build_src, re.M).group(0)
         (tmp_path / "sqlite3.c").touch()
         args = tmp_path / "args"
         script = f"""
@@ -154,21 +156,39 @@ class TestBuildWiring:
         fake_cc() {{ echo "$@" > "{args}"; }}
         SQLITE="{tmp_path}" BUILD_LOG=/dev/null WITH_CMPLOG={cmplog}
         {frame_pointer}
+        {default}
         {func}
         compile_sqlite_objects _t "" fake_cc
         """
-        subprocess.run(["bash", "-c", script], check=True, capture_output=True)
+        env = {k: v for k, v in os.environ.items() if k != "SQLITE_TRACECMP"}
+        if tracecmp is not None:
+            env["SQLITE_TRACECMP"] = tracecmp
+
+        subprocess.run(["bash", "-c", script], check=True, capture_output=True, env=env)
         return args.read_text().split()
 
     @pytest.mark.parametrize(("cmplog", "calls"), [(1, 1), (0, 0)])
     def test_regression_library_compares_traced(self, build_src, tmp_path, cmplog, calls):
-        """Without trace-cmp on the amalgamation cmplog saw no integer compare.
+        """Opted in, the amalgamation's integer compares reach cmplog.
 
         Off with cmplog off: the wrapper then has no callbacks to link against.
         """
-        args = self._object_args(build_src, tmp_path, cmplog)
+        args = self._object_args(build_src, tmp_path, cmplog, tracecmp="1")
 
         assert args.count("-fsanitize-coverage=trace-cmp") == calls
+
+    @pytest.mark.parametrize("tracecmp", [None, "0", "", "yes"])
+    def test_trace_cmp_off_by_default(self, build_src, tmp_path, tracecmp):
+        """+56% CPU, no coverage gain: only SQLITE_TRACECMP=1 enables it."""
+        args = self._object_args(build_src, tmp_path, 1, tracecmp)
+
+        assert "-fsanitize-coverage=trace-cmp" not in args
+
+    def test_trace_cmp_flag_parsed_and_documented(self, build_src):
+        parse = build_src.index('[ "$arg" = "--sqlite-tracecmp" ] && SQLITE_TRACECMP=1')
+
+        assert parse < build_src.index('SQLITE_TRACECMP="${SQLITE_TRACECMP:-0}"')
+        assert "--sqlite-tracecmp" in build_src.split("set -e")[0], "missing from the usage header"
 
     @pytest.mark.parametrize("cmplog", [0, 1])
     def test_regression_library_keeps_frame_pointers(self, build_src, tmp_path, cmplog):
