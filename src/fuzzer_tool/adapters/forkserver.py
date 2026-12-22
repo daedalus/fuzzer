@@ -657,7 +657,7 @@ class ForkserverRunner:
             log.warning("Forkserver failed to restart after SHM resize")
 
     @tla.entry()
-    def stop(self):
+    def stop(self) -> None:
         self._stopped = True
         proc = self._proc
         self._proc = None
