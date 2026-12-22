@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Ptrace runs dropped as `exec timeout`** (`services/runner.py`): a garbage collection in the forked child, before `exec`, could outlast the 1 s start cap on a big heap and ran the parent's finalizers. GC is off in that child.
 - **Byte sensitivity** (`core/analyzers/analyzer_sensitivity.py`): the perturbed byte always differs from the original; 1 in 256 execs re-ran the seed and scored the byte 0.
 - **SIMD probe speed** (`afl_shim.c`, opt-in `__AFL_PROBE_ISA`): the lost-claim fix cost 5-13% on deep probes; the retry now redoes the run out of line, back at the earlier speed (ledger #228-#229). Default build unchanged.
 - **RandPool review**: the shared pool locks `reseed`/`inject_entropy`/`deepcopy` and is exempt from the thread check; `weighted_choice` rejects NaN/inf totals; `gammavariate_array` draws per element for a scalar alpha; `randint_list` works past int64; numpy bounds and more `sample` population types accepted. The `rand_pool` TLA+ model now covers two-thread races. Tests: `tests/test_regression_rand_pool_review_2026_12_21.py`, `tests/test_regression_rand_pool_tla.py`.

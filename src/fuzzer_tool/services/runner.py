@@ -11,6 +11,7 @@ Extracted from Fuzzer class (~lines 784-1115). Contains:
 
 import contextlib
 import ctypes
+import gc
 import logging
 import os
 import signal
@@ -628,6 +629,9 @@ class TargetRunner:
         # running as a second, orphaned copy of the parent process.
         # os._exit() must be unconditionally reached on any failure here.
         try:
+            # A collection here copies the whole heap (> 1 s on a big one, past
+            # _INITIAL_STOP_TIMEOUT) and runs the parent's finalizers.
+            gc.disable()
             os.setsid()
             os.dup2(stdin_r, 0)
             os.close(stdin_r)

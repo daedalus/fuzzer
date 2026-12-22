@@ -69,9 +69,9 @@ def test_ptrace_stderr_keeps_tail(tmp_path) -> None:
 
 def test_regression_child_exit_signal_not_crash(tmp_path) -> None:
     # A helper process's SIGCHLD stopped the tracee and was reported as rc -17.
-    rc, _ = _run(tmp_path, "#!/bin/sh\n/bin/true\nexit 3\n")
+    rc, err = _run(tmp_path, "#!/bin/sh\n/bin/true\nexit 3\n")
 
-    assert rc == 3
+    assert rc == 3, err
 
 
 def test_fault_signal_still_crash(tmp_path) -> None:
@@ -79,5 +79,5 @@ def test_fault_signal_still_crash(tmp_path) -> None:
     rc, err = _run(tmp_path, "#!/bin/sh\n/bin/true\nkill -SEGV $$\n")
 
     # -2 is _NOT_RUN ("exec timeout" past the 1 s first-stop cap, or an
-    # infra error): seen once on CI, not reproduced; the reason says which.
+    # infra error); the reason says which.
     assert rc == -11, err
