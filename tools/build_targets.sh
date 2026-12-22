@@ -963,11 +963,11 @@ compile_fgrep_objects() {
     local suffix="$1" flags="$2" cc="${3:-$DEFAULT_CC}" extra_cflags="${4:-}"
     echo "Compiling fgrep objects${suffix:+ ($suffix)}..."
     for src in regex_engine simd cpu; do
-        $cc $flags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags -I"$FGREP/include" -I"$FGREP/src" \
+        $cc $flags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags -I"$FGREP/include" -I"$FGREP/src" \
             -c "$FGREP/src/${src}.c" -o "/tmp/${src}${suffix}.o"
     done
     for src in output search bmh_simd io fileutil; do
-        $cc $flags -fPIC -O2 $DEBUG_CFLAGS -mavx2 $extra_cflags -I"$FGREP/include" -I"$FGREP/src" \
+        $cc $flags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER -mavx2 $extra_cflags -I"$FGREP/include" -I"$FGREP/src" \
             -c "$FGREP/src/${src}.c" -o "/tmp/${src}${suffix}.o"
     done
     ok "fgrep objects${suffix:+ ($suffix)}"
@@ -990,7 +990,7 @@ compile_lz4_objects() {
     echo "Compiling lz4 objects${suffix:+ ($suffix)}..."
     local rc=0
     for src in lz4 lz4frame lz4hc xxhash; do
-        $cc $flags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags -DXXH_NAMESPACE=LZ4_ -I"$LZ4/lib" \
+        $cc $flags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags -DXXH_NAMESPACE=LZ4_ -I"$LZ4/lib" \
             -c "$LZ4/lib/${src}.c" -o "/tmp/${src}${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     done
     if [ $rc -eq 0 ]; then
@@ -1057,7 +1057,7 @@ compile_libbase64_objects() {
         # Probe: this codec alone enabled, so codec.c compiles its intrinsics
         # path and the -m flags are actually exercised.
         write_b64_config "$cfg" "$macro"
-        if ! $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $mflags $inc \
+        if ! $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags $mflags $inc \
             -c "$LIBBASE64/lib/arch/$name/codec.c" -o /dev/null 2>>"$BUILD_LOG"; then
             warn "libbase64: $name codec not buildable here, using the stub"
             disabled="$disabled $name"
@@ -1069,7 +1069,7 @@ compile_libbase64_objects() {
     local src
     for src in lib/lib lib/codec_choose lib/tables/tables lib/arch/generic/codec; do
         local obj="/tmp/b64_$(basename "$src")${suffix}.o"
-        $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $inc \
+        $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags $inc \
             -c "$LIBBASE64/$src.c" -o "$obj" 2>>"$BUILD_LOG" || rc=$?
         echo "$obj" >> "$objlist"
     done
@@ -1083,13 +1083,13 @@ compile_libbase64_objects() {
             *)           mflags="${mflags//,/ }" ;;
         esac
         local obj="/tmp/b64_${name}${suffix}.o"
-        $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $mflags $inc \
+        $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags $mflags $inc \
             -c "$LIBBASE64/lib/arch/$name/codec.c" -o "$obj" 2>>"$BUILD_LOG" || rc=$?
         echo "$obj" >> "$objlist"
     done
     for name in neon32 neon64; do
         local obj="/tmp/b64_${name}${suffix}.o"
-        $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $inc \
+        $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags $inc \
             -c "$LIBBASE64/lib/arch/$name/codec.c" -o "$obj" 2>>"$BUILD_LOG" || rc=$?
         echo "$obj" >> "$objlist"
     done
@@ -1158,7 +1158,7 @@ compile_grep_objects() {
     cov_flag="$(cov_flag_for_cc "$cc")"   # clang: trace-pc-guard; gcc: trace-pc
     local rc=0
     for src in lib/dfa lib/localeinfo src/kwset; do
-        $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags \
+        $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
             -include "$GREP_SRC/config.h" $GREP_INC \
             -c "$GREP_SRC/${src}.c" -o "/tmp/grep_$(basename "$src")${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     done
@@ -1202,7 +1202,7 @@ compile_secp256k1_objects() {
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"   # gcc rejects trace-pc-guard; it gets trace-pc
     for src in secp256k1 precomputed_ecmult precomputed_ecmult_gen; do
-        $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $module_flags \
+        $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags $module_flags \
             -I"$SECP256K1/src" -I"$SECP256K1/include" \
             -c "$SECP256K1/src/${src}.c" -o "/tmp/${src}${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     done
@@ -1238,12 +1238,12 @@ compile_brainflayer_ec_objects() {
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"   # clang: trace-pc-guard; gcc: trace-pc
     local rc=0
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags -Wno-unused-function \
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags -Wno-unused-function \
         -I"$BRAINFLAYER" -c "$BRAINFLAYER/ec_pubkey_fast.c" \
         -o "/tmp/bf_ec_pubkey_fast${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags \
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
         -c "$BRAINFLAYER/mmapf.c" -o "/tmp/bf_mmapf${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags -DHAVE_CONFIG_H=1 \
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags -DHAVE_CONFIG_H=1 \
         -I"$BRAINFLAYER_SECP256K1" -I"$BRAINFLAYER_SECP256K1/src" \
         -I"$BRAINFLAYER_SECP256K1/include" \
         -c "$BRAINFLAYER_SECP256K1/src/secp256k1.c" \
@@ -1270,9 +1270,9 @@ compile_brainflayer_hash_objects() {
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"
     local rc=0
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags \
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
         -c "$BRAINFLAYER/sha256_pub.c" -o "/tmp/bf_sha256_pub${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags \
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
         -c "$BRAINFLAYER/ripemd160_256.c" -o "/tmp/bf_ripemd160_256${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     if [ $rc -eq 0 ]; then
         ok "brainflayer hash objects${suffix:+ ($suffix)}"
@@ -1293,9 +1293,9 @@ compile_brainflayer_bloom_objects() {
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"
     local rc=0
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags \
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
         -c "$BRAINFLAYER/bloom.c" -o "/tmp/bf_bloom${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags \
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
         -c "$BRAINFLAYER/mmapf.c" -o "/tmp/bf_mmapf${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     if [ $rc -eq 0 ]; then
         ok "brainflayer bloom objects${suffix:+ ($suffix)}"
@@ -1448,7 +1448,7 @@ compile_openssl_objects() {
     local cov_flag cmplog_cflags=""
     cov_flag="$(cov_flag_for_cc "$cc")"
     [ "$WITH_CMPLOG" -eq 1 ] && cmplog_cflags="-fsanitize-coverage=trace-cmp"
-    local cflags="$flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION"
+    local cflags="$flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION"
     local version
     version="$(tr '\n' ' ' < "$src/VERSION.dat" 2>/dev/null)"
     # Own checkout only: an in-tree vendor/ would resolve the fuzzer's HEAD.
@@ -1512,7 +1512,7 @@ compile_fuzzgoat_object() {
     # cannot clobber another's before its link.
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"   # clang: trace-pc-guard; gcc: trace-pc
-    $cc $flags $cov_flag -O2 $FUZZGOAT_CFLAGS $DEBUG_CFLAGS $extra_cflags -I"$VENDOR/fuzzgoat" \
+    $cc $flags $cov_flag -O2 $FUZZGOAT_CFLAGS $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags -I"$VENDOR/fuzzgoat" \
         -c "$VENDOR/fuzzgoat/fuzzgoat.c" -o "/tmp/fuzzgoat${suffix}.o" 2>>"$BUILD_LOG"
 }
 
@@ -1529,7 +1529,7 @@ compile_dvcp_object() {
     [ -f "$VENDOR/dvcp/dvcp.c" ] || return 0
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"
-    $cc $flags $cov_flag -O2 $DVCP_CFLAGS $DEBUG_CFLAGS $extra_cflags \
+    $cc $flags $cov_flag -O2 $DVCP_CFLAGS $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
         -c "$VENDOR/dvcp/dvcp.c" -o "/tmp/dvcp${suffix}.o" 2>>"$BUILD_LOG"
 }
 
