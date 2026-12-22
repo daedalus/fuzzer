@@ -116,6 +116,7 @@ _RUN_STAGES = (
     "_classify",
     "_ltl_observe",
     "_scan_coverage",
+    "_sand_check",
     "_observe",
     "_gate_explore",
     "_credit_seed",

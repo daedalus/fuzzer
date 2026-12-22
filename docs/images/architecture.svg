@@ -356,7 +356,7 @@
 <text text-anchor="start" x="1415" y="-409" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">core/local_align (SW/NW&#45;Gotoh) · core/align_chain (anchored global, homology) · core/egg_drop (probe&#45;size)</text>
 <text text-anchor="start" x="1415" y="-398" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">core/crash_explore (&#45;&#45;crash&#45;explore, AFL &#45;C)</text>
 <text text-anchor="start" x="1415" y="-387" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">services/uninit_probe (&#45;&#45;uninit&#45;probe, heap fill diff)</text>
-<text text-anchor="start" x="1415" y="-376" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">services/sand (&#45;&#45;sand&#45;target, new edge sets → sanitizer forkserver)</text>
+<text text-anchor="start" x="1415" y="-376" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">services/sand (&#45;&#45;sand&#45;target, new edge sets + crashes → sanitizer forkserver)</text>
 <text text-anchor="start" x="1415" y="-365" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">core/sarif · services/sarif_export (sarif, &#45;&#45;sarif)</text>
 <text text-anchor="start" x="1415" y="-354" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">core/gadgets (&#45;&#45;rop&#45;gadgets, static ROP triage)</text>
 <text text-anchor="start" x="1415" y="-343" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#5c4227">services/crash_cluster · core/crash_graph (Igor WL clustering)</text>
