@@ -128,6 +128,11 @@ suppress = [
     "src/fuzzer_tool/core/overlap_density.py:_UnionFind.depth",
     "src/fuzzer_tool/core/overlap_density.py:_UnionFind.find",
     "src/fuzzer_tool/core/overlap_density.py:_UnionFind.union",
+    # Same consolidation in edge_components.py: the private _UnionFind is now
+    # core/dsu.DisjointSet. It had no importer outside the module.
+    "src/fuzzer_tool/core/edge_components.py:_UnionFind.connected",
+    "src/fuzzer_tool/core/edge_components.py:_UnionFind.find",
+    "src/fuzzer_tool/core/edge_components.py:_UnionFind.union",
     "src/fuzzer_tool/core/token_superstring.py:find",
     "tests/test_overlap_density.py:TestUnionFind.depth",
     "tests/test_overlap_density.py:TestUnionFind.find",

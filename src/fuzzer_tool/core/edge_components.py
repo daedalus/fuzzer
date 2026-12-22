@@ -5,8 +5,8 @@ Seeds i, j are adjacent when they share an edge. Edges held by more than
 they are dropped first. What remains shows how many independent code
 regions the corpus reaches, and how many seeds reach nothing else.
 
-The algorithm now uses Union-Find (disjoint-set) with path compression and
-union-by-rank for near-linear time connectivity detection, matching the
+Connectivity comes from the shared disjoint-set forest (``core/dsu.py``,
+union by size + path halving), whose near-linear amortized cost matches the
 paper's "linear-time" claim for overlap-graph connectivity.
 """
 
@@ -14,36 +14,10 @@ from __future__ import annotations
 
 import numpy as np
 
+from fuzzer_tool.core.dsu import DisjointSet
+
 STRIP_FRAC = 0.1
 TITLE = "Edge Components"
-
-
-class _UnionFind:
-    """Disjoint-set (union-find) with path compression and union by rank."""
-
-    def __init__(self, size: int):
-        self.parent = list(range(size))
-        self.rank = [0] * size
-
-    def find(self, x: int) -> int:
-        """Return the root representative of set containing x."""
-        if self.parent[x] != x:
-            self.parent[x] = self.find(self.parent[x])
-        return self.parent[x]
-
-    def union(self, x: int, y: int) -> None:
-        """Merge sets containing x and y; keep smaller tree under larger."""
-        rx, ry = self.find(x), self.find(y)
-        if rx == ry:
-            return
-        if self.rank[rx] < self.rank[ry]:
-            rx, ry = ry, rx
-        self.parent[ry] = rx
-        if self.rank[rx] == self.rank[ry]:
-            self.rank[rx] += 1
-
-    def connected(self, x: int, y: int) -> bool:
-        return self.find(x) == self.find(y)
 
 
 def _incidence(edges: dict[str, np.ndarray]) -> tuple[list[str], np.ndarray, np.ndarray]:
@@ -62,8 +36,8 @@ def components(
 ) -> tuple[dict[str, int], int]:
     """Component label per seed key, and the number of edges stripped.
 
-    Uses Union-Find (disjoint-set) with path compression and union by rank
-    for linear-time connected component detection on the seed-overlap graph.
+    Uses the shared disjoint-set forest (``core/dsu.py``) for near-linear
+    connected-component detection on the seed-overlap graph.
     """
     if not 0.0 < strip_frac <= 1.0:
         raise ValueError("strip_frac must be in (0, 1]")
@@ -76,8 +50,8 @@ def components(
     drop = held > strip_frac * len(keys)
     keep = ~drop[dense]
 
-    # Build Union-Find over seed indices 0..len(keys)-1
-    uf = _UnionFind(len(keys))
+    # Build the disjoint-set forest over seed indices 0..len(keys)-1
+    uf = DisjointSet(len(keys))
 
     # For each unique edge ID that survived stripping, find all seed indices
     # that contain it, then union them together.
