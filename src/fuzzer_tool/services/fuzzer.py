@@ -259,7 +259,7 @@ from fuzzer_tool.services.ptrace_coverage import (
     PtraceCoverage,
 )
 from fuzzer_tool.services.runner import TargetRunner
-from fuzzer_tool.services.sand import SandForwarder, start_runner
+from fuzzer_tool.services.sand import SandForwarder, Symbolize, start_runner
 from fuzzer_tool.services.seed_picker import SeedPicker
 from fuzzer_tool.services.seed_stage import SeedStage
 from fuzzer_tool.services.stats import StatsReporter
@@ -10808,23 +10808,24 @@ class Fuzzer:
         return UninitProbe(self.target, self.timeout, self.crashes_dir, target_args=args)
 
     def _build_sand(self, targets: list[str]) -> SandForwarder:
-        """Start one forkserver per sanitizer build (--sand-target)."""
+        """Start two forkservers per sanitizer build: probe and symbolized report."""
         if self.multi_targets or not self.shm_cov:
             raise ValueError("--sand-target needs one target with an SHM coverage map")
 
         from fuzzer_tool.adapters.forkserver import FILE_PLACEHOLDER
 
         argv = (self.target_args or [FILE_PLACEHOLDER]) if self.file_mode else None
-        runners = {}
+        runners, reporters = {}, {}
         try:
             for t in targets:
                 runners[t] = start_runner(t, self.timeout, argv, self._input_file)
+                reporters[t] = start_runner(t, self.timeout, argv, self._input_file, Symbolize.ON)
         except ValueError:
-            for runner in runners.values():
+            for runner in (*runners.values(), *reporters.values()):
                 runner.stop()
             raise
-        print(f"[*] SAND: new execution patterns go to {', '.join(targets)}")
-        return SandForwarder(runners, self._is_crash, self._save_sand_crash)
+        print(f"[*] SAND: new execution patterns and crashes go to {', '.join(targets)}")
+        return SandForwarder(runners, self._is_crash, self._save_sand_crash, reporters)
 
     def _save_sand_crash(self, target: str, data: bytes, returncode: int, stderr: str) -> None:
         self.crash_count += 1
@@ -11563,6 +11564,8 @@ class Fuzzer:
                     self.crash_count += 1
                     self.save_crash(seed, returncode, stderr)
                     self._prune_crash_data()
+                    if self._sand is not None:
+                        self._sand.check_crash(seed, self.shm_cov.edge_id_array(), returncode)
                 elif self._sand is not None and returncode != -1:
                     self._sand.check(seed, self.shm_cov.edge_id_array())
             # Baseline exec_count after initial seed replay — used for

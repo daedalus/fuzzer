@@ -1079,20 +1079,22 @@ class CorpusManager:
         return result
 
     def save_sand_crash(self, target: str, data: bytes, returncode: int, stderr: str) -> str | None:
-        """Save a crash only the sanitizer build *target* shows (--sand-target).
+        """Save a crash the sanitizer build *target* reports (--sand-target).
 
         No repro gate, GDB, shrink or core pass: those re-run the plain
-        build, where this input exits clean.
+        build, which exits clean or crashes elsewhere.
         """
         from fuzzer_tool.adapters.filesystem import classify_crash
         from fuzzer_tool.core.crash_metadata import CrashMetadata
 
         f = self.f
+        # Own set: this input may also have a plain crash record to save.
+        input_hashes: set[str] = set()
         verdict = classify_crash(
             data,
             returncode,
             stderr,
-            f.crash_hashes,
+            input_hashes,
             f.crash_sigs,
             crash_blocklist=f.crash_blocklist or None,
             crash_allowlist=f.crash_allowlist or None,
@@ -1111,7 +1113,7 @@ class CorpusManager:
             returncode,
             stderr,
             f.crashes_dir,
-            f.crash_hashes,
+            input_hashes,
             f.crash_sigs,
             metadata=meta,
             verdict=verdict,

@@ -8385,7 +8385,7 @@ def _build_parser() -> _Parsers:
         default=None,
         metavar="PATH",
         help=(
-            "SAND: fuzz the plain target, re-run inputs with a new edge set on this "
+            "SAND: fuzz the plain target, re-run crashes and new edge sets on this "
             "sanitizer build (executable; repeat for ASAN + MSAN)"
         ),
     )

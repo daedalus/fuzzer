@@ -154,6 +154,94 @@ def test_stop_stops_every_runner():
     assert (a.stopped, b.stopped) == (1, 1)
 
 
+# ── plain crashes ────────────────────────────────────────────────────────
+
+
+def _report(offset, kind="heap-buffer-overflow"):
+    return f"==1==ERROR: AddressSanitizer: {kind} on\n    #0 0x55 (/b/t+{offset:#x})\n"
+
+
+def test_plain_crash_is_forwarded_past_a_seen_pattern():
+    # dvcp: bugs behind one plain SIGABRT share edges and exit code.
+    r = _Runner((1, _report(1)), (1, _report(2)))
+    saved = []
+    fwd = _forwarder(r, saved=saved)
+    fwd.check_crash(b"a", _ids(1), -6)
+    fwd.check_crash(b"b", _ids(1), -6)
+    assert [s[1] for s in saved] == [b"a", b"b"]
+
+
+def test_repeated_plain_crash_backs_off():
+    # Adversarial: one hot crash must not turn the run into all-ASAN.
+    r = _Runner()
+    fwd = _forwarder(r)
+    n = 4 * sand.FIRST_CRASHES
+    for _ in range(n):
+        fwd.check_crash(b"a", _ids(1), -6)
+    # The first ones, then each power of two up to n.
+    assert len(r.ran) == sand.FIRST_CRASHES + 2
+
+
+def test_exit_code_and_edges_are_separate_crash_keys():
+    r = _Runner()
+    fwd = _forwarder(r)
+    for _ in range(sand.FIRST_CRASHES):
+        fwd.check_crash(b"a", _ids(1), -6)
+    fwd.check_crash(b"b", _ids(1), -11)
+    fwd.check_crash(b"c", _ids(2), -6)
+    assert r.ran[-2:] == [b"b", b"c"]
+
+
+def test_crash_table_is_bounded(monkeypatch):
+    monkeypatch.setattr(sand, "MAX_CRASH_KEYS", 4)
+    fwd = _forwarder(_Runner())
+    for i in range(20):
+        fwd.check_crash(b"a", _ids(i), -6)
+    assert len(fwd._crash_counts) <= 4
+
+
+def test_known_site_is_neither_symbolized_nor_saved_again():
+    # Falsification: without the site check the second report costs a symbolizer run.
+    saved = []
+    probe = _Runner((1, _report(1)), (1, _report(1)))
+    full = _Runner((1, "symbolized"), (1, "symbolized"))
+    fwd = SandForwarder(
+        {"san": probe},
+        is_crash=lambda rc, err: rc > 0,
+        save=lambda *a: saved.append(a),
+        reporters={"san": full},
+    )
+    fwd.check(b"a", _ids(1))
+    fwd.check(b"b", _ids(2))
+    assert saved == [("san", b"a", 1, "symbolized")]
+    assert full.ran == [b"a"]
+    assert fwd.crashes == 2
+
+
+def test_unreproduced_report_keeps_the_probe_output():
+    saved = []
+    fwd = SandForwarder(
+        {"san": _Runner((1, _report(1)))},
+        is_crash=lambda rc, err: rc > 0,
+        save=lambda *a: saved.append(a),
+        reporters={"san": _Runner((0, ""))},
+    )
+    fwd.check(b"a", _ids(1))
+    assert saved[0][3] == _report(1)
+
+
+def test_report_without_frames_has_no_site():
+    assert sand.crash_site("ERROR: AddressSanitizer: SEGV on unknown address") is None
+    assert sand.crash_site(_report(1)) != sand.crash_site(_report(2))
+    assert sand.crash_site(_report(1)) != sand.crash_site(_report(1, "SEGV"))
+
+
+def test_probe_env_turns_symbolizing_off():
+    env = child_env({"ASAN_OPTIONS": "symbolize=1"}, sand.Symbolize.OFF)
+    # Sanitizers take the last value of a repeated option.
+    assert env["ASAN_OPTIONS"].split(":")[-1] == "symbolize=0"
+
+
 # ── child environment ────────────────────────────────────────────────────
 
 
@@ -284,6 +372,20 @@ def test_reproducer_names_the_sanitizer_build(builds, tmp_path):
         f._sand.stop()
 
 
+def test_one_input_keeps_both_crash_records(builds, tmp_path):
+    # Dedup by input hash let the first of the two saves drop the other.
+    f = _fuzzer(builds, tmp_path, [CLEAN])
+    try:
+        f.save_crash(BUG, -6, "")
+        f._run_target(BUG)
+        f._sand.check_crash(BUG, f.shm_cov.edge_id_array(), -6)
+        assert _saved(tmp_path) == [BUG, BUG]
+        (report,) = [t for p in (tmp_path / "k").glob("*.txt") if "heap" in (t := p.read_text())]
+        assert "main" in report  # symbolized
+    finally:
+        f._sand.stop()
+
+
 def test_initial_seed_is_checked(builds, tmp_path):
     f = _fuzzer(builds, tmp_path, [CLEAN, BUG])
     f.run(max_execs=1)
@@ -293,10 +395,7 @@ def test_initial_seed_is_checked(builds, tmp_path):
 # ── wiring ───────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    ("crash", "timeout", "calls"), [(False, False, 1), (True, False, 0), (False, True, 0)]
-)
-def test_round_forwards_only_clean_runs(crash, timeout, calls):
+def _sand_round(crash, timeout):
     from fuzzer_tool.services.fuzz_round import FuzzRound
 
     f = MagicMock()
@@ -305,7 +404,21 @@ def test_round_forwards_only_clean_runs(crash, timeout, calls):
     r._scanned_shm = MagicMock()
     r._is_crash, r._is_timeout = crash, timeout
     r._sand_check()
-    assert f._sand.check.call_count == calls
+    return f._sand
+
+
+@pytest.mark.parametrize(
+    ("crash", "timeout", "calls"), [(False, False, 1), (True, False, 0), (False, True, 0)]
+)
+def test_round_forwards_only_clean_runs(crash, timeout, calls):
+    assert _sand_round(crash, timeout).check.call_count == calls
+
+
+@pytest.mark.parametrize(
+    ("crash", "timeout", "calls"), [(False, False, 0), (True, False, 1), (False, True, 0)]
+)
+def test_round_sends_crashes_apart(crash, timeout, calls):
+    assert _sand_round(crash, timeout).check_crash.call_count == calls
 
 
 def test_off_by_default(builds, tmp_path):

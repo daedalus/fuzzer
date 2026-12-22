@@ -140,6 +140,7 @@ class TestRouting:
     def test_new_crash_variant_enters_corpus(self, monkeypatch):
         self._stub_pipeline(monkeypatch, crash=True)
         f = MagicMock()
+        f._sand = None
         f._crash_explorer = CrashExplorer()
         f._current_edges_cache = {7}
         f.corpus = []
@@ -151,6 +152,7 @@ class TestRouting:
     def test_crash_outside_mode_not_queued(self, monkeypatch):
         self._stub_pipeline(monkeypatch, crash=True)
         f = MagicMock()
+        f._sand = None
         f._crash_explorer = None
         f._current_edges_cache = {7}
         r = FuzzRound(f, b"seed")

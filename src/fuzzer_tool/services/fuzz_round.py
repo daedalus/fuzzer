@@ -978,13 +978,17 @@ class FuzzRound:
         )
 
     def _sand_check(self) -> None:
-        # --sand-target: a clean run with a new edge set goes to the sanitizer
-        # build. Its crash is saved there; this round goes on as clean, so an
-        # input past a silent bug can still be admitted.
+        # --sand-target: crashes and new edge sets go to the sanitizer build.
+        # A report is saved there; a clean round goes on as clean, so an input
+        # past a silent bug can still be admitted.
         sand = getattr(self._f, "_sand", None)
-        if sand is None or self._is_crash or self._is_timeout:
+        if sand is None or self._is_timeout:
             return
-        sand.check(self._mutated, self._scanned_shm.edge_id_array())
+        edges = self._scanned_shm.edge_id_array()
+        if self._is_crash:
+            sand.check_crash(self._mutated, edges, self._returncode)
+            return
+        sand.check(self._mutated, edges)
 
     def _poll_multi(self) -> bool:
         # Multi-target without a per-target SHM: every backend, shm included.

@@ -4,17 +4,23 @@ A sanitizer run costs 2-50x a plain one, and most inputs repeat a set of
 edges already seen. The plain build runs every input; the sanitizer build
 runs only inputs whose edge set (hit counts dropped) is new::
 
-    plain exec ── edge ids ── seen? ──yes──> done
-                                └─no──> sanitizer build ── report ──> crashes/
+    plain exec ─┬─ clean ── edge ids seen? ──yes──> done
+                │                └─no──┐
+                └─ crash ── due? ──yes─┴─> sanitizer build ── new site? ──> crashes/
 
-The sanitizer build has its own forkserver and no link to the coverage map.
-A bug whose edge set was already seen without it is missed.
+One plain crash (edge set + exit code) can hide several sanitizer bugs, so its
+first repeats run too, then every power of two.
+
+Each sanitizer build has its own forkservers and no link to the coverage map.
+A bug on a clean run whose edge set was already seen is missed.
 """
 
 import logging
 import os
+import re
 import subprocess
 from collections.abc import Callable, Mapping
+from enum import Enum
 
 import numpy as np
 
@@ -42,6 +48,14 @@ TIMEOUT_FACTOR = 4.0
 # Loader failures in a row before a pattern is given up as unrunnable.
 MAX_FAILURES = 3
 
+# Repeats of one plain crash that always run. dvcp: 28 of 30 (key, bug) pairs
+# showed within the first 16 crashes of their key.
+FIRST_CRASHES = 16
+
+# Bounds (Hard Rule 54); a full table starts over.
+MAX_CRASH_KEYS = 4096
+MAX_SITES = 4096
+
 INFRA_RC = -2  # ForkserverRunner: the loader failed, the input was not judged
 _EXEC_FAILED_RC = 127  # fuzz_loader: execv failed
 _PROBE_INPUT = b"\x00" * 64
@@ -63,7 +77,29 @@ _ASAN_OPTS = (
     ASAN_RELEASE_TO_OS,
 )
 
+# "ERROR: AddressSanitizer: <kind>" and "#0 0x.. (/path/module+0x1f)": the
+# module offset, unlike the address, is the same in every process.
+_KIND_RE = re.compile(r"Sanitizer: ([\w-]+)")
+_FRAME_RE = re.compile(r"#\d+ 0x[0-9a-f]+ .*?\(([^()\s]+\+0x[0-9a-f]+)\)")
+_SITE_FRAMES = 5
+
 SaveCrash = Callable[[str, bytes, int, str], None]
+
+
+class Symbolize(Enum):
+    """Whether a sanitizer child symbolizes its report (about 65 ms each)."""
+
+    OFF = 0
+    ON = 1
+
+
+def crash_site(stderr: str) -> tuple[str, ...] | None:
+    """Kind and top frames of an unsymbolized report; None without frames."""
+    kind = _KIND_RE.search(stderr)
+    frames = _FRAME_RE.findall(stderr)[:_SITE_FRAMES]
+    if kind is None or not frames:
+        return None
+    return (kind[1], *frames)
 
 
 def _with_defaults(current: str, defaults: tuple[str, ...]) -> str:
@@ -73,7 +109,7 @@ def _with_defaults(current: str, defaults: tuple[str, ...]) -> str:
     return ":".join(opts + [d for d in defaults if d.split("=")[0] not in keys])
 
 
-def child_env(parent: Mapping[str, str]) -> dict[str, str]:
+def child_env(parent: Mapping[str, str], symbolize: Symbolize = Symbolize.ON) -> dict[str, str]:
     """*parent* without the fuzzer's channels, with sanitizer defaults filled in."""
     env = {
         k: v
@@ -87,6 +123,8 @@ def child_env(parent: Mapping[str, str]) -> dict[str, str]:
         ("MSAN_OPTIONS", _MSAN_DEFAULTS),
     ):
         env[var] = _with_defaults(env.get(var, ""), defaults)
+        if symbolize is Symbolize.OFF:
+            env[var] += ":symbolize=0"  # last value wins
     return env
 
 
@@ -127,12 +165,14 @@ class PatternFilter:
 
 
 class SandForwarder:
-    """Run new-pattern inputs on each sanitizer build.
+    """Run new-pattern and crashing inputs on each sanitizer build.
 
     Args:
         runners: Sanitizer build path -> started runner.
         is_crash: ``(returncode, stderr) -> bool``, the plain run's verdict.
-        save: Called ``(target, data, returncode, stderr)`` per crash.
+        save: Called ``(target, data, returncode, stderr)`` per new crash site.
+        reporters: Same builds with symbolizing on; re-run a new site's input
+            for its report. Without one the first report is saved.
     """
 
     def __init__(
@@ -140,11 +180,15 @@ class SandForwarder:
         runners: Mapping[str, ForkserverRunner],
         is_crash: Callable[[int, str], bool],
         save: SaveCrash,
+        reporters: Mapping[str, ForkserverRunner] | None = None,
     ):
         self._runners = dict(runners)
         self._is_crash = is_crash
         self._save = save
+        self._reporters = dict(reporters or {})
         self._patterns = PatternFilter()
+        self._crash_counts: dict[tuple[int, int], int] = {}
+        self._sites: set[tuple[str, ...]] = set()
         self._streak = 0  # failed checks in a row
         self.forwarded = 0
         self.crashes = 0
@@ -159,26 +203,57 @@ class SandForwarder:
         if self._patterns.seen(key):
             return
 
-        self.forwarded += 1
-        # A list, not a generator: every build runs even after one failed.
-        judged = all([self._run(t, r, data) for t, r in self._runners.items()])
+        judged = self._forward(data)
         self._streak = 0 if judged else self._streak + 1
 
         # Unjudged: the next input with this pattern gets another chance.
         if judged or self._streak >= MAX_FAILURES:
             self._patterns.add(key)
 
+    def check_crash(self, data: bytes, edges: np.ndarray, returncode: int) -> None:
+        """Sanitize an input that crashed the plain build, if its key is due."""
+        key = (self._patterns.key(edges), returncode)
+        if key not in self._crash_counts and len(self._crash_counts) >= MAX_CRASH_KEYS:
+            self._crash_counts.clear()
+
+        n = self._crash_counts[key] = self._crash_counts.get(key, 0) + 1
+        if n <= FIRST_CRASHES or n.bit_count() == 1:
+            self._forward(data)
+
+    def _forward(self, data: bytes) -> bool:
+        """Run every build; False when one of them did not judge *data*."""
+        self.forwarded += 1
+        # A list, not a generator: every build runs even after one failed.
+        return all([self._run(t, r, data) for t, r in self._runners.items()])
+
     def _run(self, target: str, runner: ForkserverRunner, data: bytes) -> bool:
         """One sanitizer run; False when the loader failed to judge *data*."""
         rc, stderr = runner.run_one(data)
         if self._is_crash(rc, stderr):
             self.crashes += 1
-            self._save(target, data, rc, stderr)
+            self._report(target, data, rc, stderr)
             return True
 
         self.timeouts += rc == -1
         self.failed += rc == INFRA_RC
         return rc != INFRA_RC
+
+    def _report(self, target: str, data: bytes, rc: int, stderr: str) -> None:
+        """Save a crash at a new site, with a symbolized report if it repeats."""
+        site = crash_site(stderr)
+        if site in self._sites:
+            return
+        if site is not None:
+            if len(self._sites) >= MAX_SITES:
+                self._sites.clear()
+            self._sites.add(site)
+
+        reporter = self._reporters.get(target)
+        if reporter is not None:
+            full_rc, full = reporter.run_one(data)
+            if self._is_crash(full_rc, full):
+                rc, stderr = full_rc, full
+        self._save(target, data, rc, stderr)
 
     def summary(self) -> str:
         """``123 forwarded, 4 crashes`` plus timeouts/failures when any."""
@@ -190,7 +265,7 @@ class SandForwarder:
         return text
 
     def stop(self) -> None:
-        for runner in self._runners.values():
+        for runner in (*self._runners.values(), *self._reporters.values()):
             runner.stop()
 
 
@@ -199,6 +274,7 @@ def start_runner(
     timeout: float,
     argv: list[str] | None = None,
     input_file: MemfdInput | None = None,
+    symbolize: Symbolize = Symbolize.OFF,
 ) -> ForkserverRunner:
     """Started forkserver for one sanitizer build.
 
@@ -216,7 +292,7 @@ def start_runner(
         env=mode_env(target),
         argv=argv,
         input_file=input_file,
-        base_env=child_env(os.environ),
+        base_env=child_env(os.environ, symbolize),
     )
     if not runner.start() or runner.run_one(_PROBE_INPUT)[0] in (INFRA_RC, _EXEC_FAILED_RC):
         runner.stop()
