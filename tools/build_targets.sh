@@ -1383,11 +1383,54 @@ compile_sqlite_objects() {
 # Rebuilt when the Configure command, the vendored version or (git trees)
 # the commit changes: master's VERSION.dat stays x.y.0-dev across commits.
 OPENSSL_CONFIG_BASE="no-shared no-tests no-apps no-docs no-module no-dso no-threads"
+# openssl_read only: algorithms off by default, code all the same. Names a
+# release does not know are dropped (Configure rejects them).
+OPENSSL_EXTRA_ALGS="weak-ssl-ciphers rc5 md2 lms ec_explicit_curves tls-deprecated-ec ec_nistp_64_gcc_128 ct-validation"
+# Fixed-shape arithmetic: 80% of all block executions over the seed corpus,
+# the same blocks for every input. Left without edges or trace-cmp (clang).
+OPENSSL_NO_COV="crypto/bn/bn_asm.c crypto/sha/keccak1600.c crypto/sha/sha256.c"
+# Input must not open files, set KDF or primality cost, or read the clock
+# (__wrap_* in openssl_read.c).
+OPENSSL_WRAP="-Wl,--wrap=BIO_new_file -Wl,--wrap=EVP_KDF_derive -Wl,--wrap=EVP_KDF_CTX_set_params -Wl,--wrap=time"
+OPENSSL_WRAP="$OPENSSL_WRAP -Wl,--wrap=EVP_PKEY_param_check -Wl,--wrap=EVP_PKEY_public_check -Wl,--wrap=EVP_PKEY_private_check -Wl,--wrap=EVP_PKEY_pairwise_check"
+# Not harnesses; a constant RNG (fuzz_rand, see openssl_read.c); stateful
+# across execs (hashtable); already in openssl_read.c (cms and on).
+OPENSSL_FUZZ_SKIP=" driver test-corpus fuzz_rand hashtable cms conf crl pkcs12 "
+
+# OpenSSL's fuzz/ harnesses as ossl_h_<name>, one object each, in
+# <bdir>/fuzz_h/. Example: ml-dsa.c -> ossl_h_ml_dsa, ossl_hinit_ml_dsa.
+compile_openssl_harnesses() {
+    local src="$1" bdir="$2" cc="$3" cflags="$4" f name rename
+    local inc="-I$bdir/include -I$src/include -I$bdir -I$src"
+    rm -rf "${bdir:?}/fuzz_h"
+    mkdir -p "$bdir/fuzz_h"
+
+    for f in "$src"/fuzz/*.c; do
+        name="$(basename "$f" .c)"
+        [[ "$OPENSSL_FUZZ_SKIP" == *" $name "* ]] && continue
+        name="${name//-/_}"
+        # Some define time() globally: keep each to itself.
+        rename=""
+        grep -q '^time_t time(' "$f" && rename="-Dtime=ossl_htime_$name"
+        # shellcheck disable=SC2086
+        $cc $cflags $inc -DFuzzerTestOneInput="ossl_h_$name" -DFuzzerInitialize="ossl_hinit_$name" \
+            -DFuzzerCleanup="ossl_hfree_$name" $rename \
+            -c "$f" -o "$bdir/fuzz_h/$name.o" 2>>"$BUILD_LOG" \
+            || warn "openssl harness $name: compile failed, skipping"
+    done
+}
+
 compile_openssl_objects() {
     local suffix="$1" flags="$2" cc="${3:-$DEFAULT_CC}" extra_cflags="${4:-}" variant="${5:-noasm}"
 
     local src="$OPENSSL" bdir="$TARGETS/openssl/build${suffix}" opts="$OPENSSL_CONFIG_BASE no-asm"
+    local libs="libcrypto.a" alg
     case "$variant" in
+        noasm)
+            libs="libcrypto.a libssl.a"
+            for alg in $OPENSSL_EXTRA_ALGS; do
+                grep -q "\"$alg\"" "$src/Configure" 2>/dev/null && opts="$opts enable-$alg"
+            done ;;
         asm)    bdir="$TARGETS/openssl/build_asm${suffix}"; opts="$OPENSSL_CONFIG_BASE" ;;
         master) src="$OPENSSL_MASTER"; bdir="$TARGETS/openssl/build_master${suffix}"; opts="$OPENSSL_CONFIG_BASE" ;;
     esac
@@ -1402,7 +1445,16 @@ compile_openssl_objects() {
     version="$(tr '\n' ' ' < "$src/VERSION.dat" 2>/dev/null)"
     # Own checkout only: an in-tree vendor/ would resolve the fuzzer's HEAD.
     [ -e "$src/.git" ] && version="$version $(git -C "$src" rev-parse HEAD)"
-    local stamp="CC=$cc CFLAGS=$cflags $opts VERSION=$version"
+    local no_cov=""
+    if [ "$variant" = noasm ] && $cc --version 2>/dev/null | grep -q clang; then
+        no_cov="$OPENSSL_NO_COV"
+        cflags="$cflags -fsanitize-coverage-ignorelist=$bdir/no_cov.txt"
+    fi
+    # OpenSSL calls through cast function pointers by design (X509V3 methods).
+    if [[ "$flags" == *undefined* ]] && $cc --version 2>/dev/null | grep -q clang; then
+        cflags="$cflags -fno-sanitize=function"
+    fi
+    local stamp="CC=$cc CFLAGS=$cflags $opts VERSION=$version NO_COV=$no_cov"
 
     # Up to date: same Configure command and source version, archive present.
     if [ -f "$bdir/libcrypto.a" ] && [ "$(cat "$bdir/.fuzz_stamp" 2>/dev/null)" = "$stamp" ]; then
@@ -1414,11 +1466,14 @@ compile_openssl_objects() {
     rm -rf "${bdir:?}"
     # 4.1.0 out-of-tree + no-apps writes apps/include/ without creating it.
     mkdir -p "$bdir/apps/include"
+    # shellcheck disable=SC2086
+    [ -n "$no_cov" ] && printf 'src:*/%s\n' $no_cov > "$bdir/no_cov.txt"
     local rc=0
     # shellcheck disable=SC2086
     (cd "$bdir" && CC="$cc" CFLAGS="$cflags" perl "$src/Configure" $opts \
         && make -j"$(nproc)" build_generated \
-        && make -j"$(nproc)" libcrypto.a) >>"$BUILD_LOG" 2>&1 || rc=$?
+        && make -j"$(nproc)" $libs) >>"$BUILD_LOG" 2>&1 || rc=$?
+    [ $rc -eq 0 ] && [ "$variant" = noasm ] && { compile_openssl_harnesses "$src" "$bdir" "$cc" "$cflags" || rc=$?; }
     if [ $rc -ne 0 ]; then
         warn "$label failed"
         return 1
@@ -2533,7 +2588,7 @@ build_standalone_so_targets() {
     # Generated headers (x509.h, ...) live in the build tree: it goes first.
     local OPENSSL_BDIR="$TARGETS/openssl/build${suffix}"
     local OPENSSL_INC="-I$OPENSSL_BDIR/include -I$OPENSSL/include"
-    local OPENSSL_LIBS="$OPENSSL_BDIR/libcrypto.a -lpthread -Wl,--export-dynamic"
+    local OPENSSL_LIBS="$OPENSSL_BDIR/fuzz_h/*.o $OPENSSL_BDIR/libssl.a $OPENSSL_BDIR/libcrypto.a $OPENSSL_WRAP -lpthread -Wl,--export-dynamic"
     if [ ! -f "${TARGETS_SRC:-$TARGETS}/openssl_read.c" ]; then
         :  # target source absent — nothing to build
     elif [ ! -f "$OPENSSL/Configure" ]; then
