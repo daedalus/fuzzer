@@ -106,6 +106,7 @@ fuzzer, not just the target.
 65. Always look for an O(n) version of any O(n²) algorithm being implemented.
 66. Everytime a bug is fixed ask yourself why didn't the TLA+ models found the bug before.
 67. Never add already completed items to TODOs only pending, we dont want a false sense of accomplishment, and update TODOs on completion.
+68. **Replicate every A/B on a different corpus and a disjoint seed range before trusting it.** One matrix is one sample: rerunning the same cells measures the same draw, not the arm. The second run uses a freshly generated corpus pack and seeds the first run did not use, and the ledger row names both.
 
 ## Corpus Rules
 

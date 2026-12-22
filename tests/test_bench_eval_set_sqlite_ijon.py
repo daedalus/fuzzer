@@ -42,3 +42,9 @@ def test_seeded_from_the_sqlite_ijon_pack():
     pack = SEED_DIRS.get(target)
     assert pack is not None, "cells would start from an empty corpus"
     assert pack.name == "corpus_sqlite_ijon"
+
+
+def test_replication_alias_shares_the_target():
+    """sqlite_ijon_b is the same cells under another results file; the corpus
+    and seeds are what must differ (Hard Rule 68), passed at run time."""
+    assert TARGET_SETS["sqlite_ijon_b"] == TARGET_SETS["sqlite_ijon"]

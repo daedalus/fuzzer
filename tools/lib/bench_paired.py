@@ -687,13 +687,16 @@ def _metric_arg(value: str) -> str:
     raise argparse.ArgumentTypeError(f"unknown metric {value!r}: {_PLAIN_METRICS} or tte_<kind>")
 
 
-def _seed_workdir(target: str, workdir: Path) -> None:
+def _seed_workdir(target: str, workdir: Path, seed_dir: Path | None = None) -> None:
     """Copy *target*'s seed pack (eval_set.SEED_DIRS) into *workdir*.
+
+    *seed_dir* overrides the pack for this invocation: replication runs use a
+    different corpus (Hard Rule 68) without redefining the locked set.
 
     A copy: cells write their corpus there. A listed pack that is missing
     raises rather than running the cell unseeded.
     """
-    pack = SEED_DIRS.get(target)
+    pack = seed_dir if seed_dir is not None else SEED_DIRS.get(target)
     if pack is None:
         return
     try:
@@ -712,14 +715,16 @@ def run_cell(
     timeout: int,
     rep: int = 0,
     scorer: KillScorer | None = None,
+    seed_dir: Path | None = None,
 ) -> dict:
     """Run one campaign and return its parsed outcome.
 
     With *scorer* (``--kill-set``), the final corpus is also scored by the
     mutants it kills, after the timed run: ``secs``/``cpu_user`` exclude it.
+    *seed_dir* overrides the target's seed pack for this cell.
     """
     workdir = Path(tempfile.mkdtemp(prefix=f"paired_{arm}_"))
-    _seed_workdir(target, workdir)
+    _seed_workdir(target, workdir, seed_dir)
     # Per cell: a shared crashes dir re-syncs earlier cells' signatures.
     crashes = workdir / "crashes"
     # Via the LD_PRELOAD wrapper: an ASAN .so needs libasan preloaded; the
@@ -904,7 +909,17 @@ def _run_arm(
             done += 1
             if (target, seed, rep) in have:
                 continue
-            row = run_cell(arm, target, flags, seed, args.iters, args.timeout, rep, scorer)
+            row = run_cell(
+                arm,
+                target,
+                flags,
+                seed,
+                args.iters,
+                args.timeout,
+                rep,
+                scorer,
+                getattr(args, "seed_dir", None),
+            )
             if "log" in row:
                 _keep_early(out, row)
                 continue
@@ -1495,6 +1510,16 @@ def main() -> int:
         ),
     )
     r.add_argument("--iters", type=int, default=DEFAULT_ITERS)
+    r.add_argument(
+        "--seed-dir",
+        type=Path,
+        default=None,
+        help=(
+            "seed pack to copy into every cell instead of eval_set.SEED_DIRS: a "
+            "replication run on a different corpus (Hard Rule 68) without "
+            "redefining the set. Must contain seeds/"
+        ),
+    )
     r.add_argument(
         "--reps",
         type=int,

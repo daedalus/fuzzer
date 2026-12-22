@@ -65,6 +65,25 @@ says so: `Edge id stability: 3 executions of one unmutated seed agreed on
 are not the cause" diagnosis. Remaining suspects per that message:
 uninitialised memory in the target, thread scheduling or time.
 
+## Replication (Hard Rule 68)
+
+Same target and arms, **different corpus** (`~/fuzzing/corpus_sqlite_ijon_b`,
+13 fresh seeds: 4K WAL pages, FTS5/rtree, UTF-16, 512-byte pages, new SQL)
+and **disjoint seeds 10-19**, same 10 × 5k × 3 design.
+
+| arm | cells | W/L | McNemar | med Δ |
+|---|---|---|---|---|
+| ijon | 10 | 3/7 | 0.344 | −158 |
+| ijon-ctl | 10 | 6/4 | 0.754 | +121.5 |
+
+The A/A is clean here (n.s., opposite direction), so this run carries more
+weight than #247. `ijon` is still n.s. but negative, and pairing the two
+post-baseline arms directly gives 2 W / 8 L (median −141). Pooling both
+runs against the control: 7 W / 13 L, McNemar p=0.263. No significant
+effect, point estimate negative.
+
+Verdict: LEAN-, rerun owed.
+
 ## Follow-up
 
 Find the ~1% moving edge ids on `sqlite_read_ijon.so` (try

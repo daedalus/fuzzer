@@ -71,3 +71,21 @@ def test_missing_pack_fails_loudly(seen, tmp_path, monkeypatch) -> None:
 
     with pytest.raises(FileNotFoundError):
         bench_paired.run_cell("baseline", "/t/target.so", "", 1, 10, 10)
+
+
+def test_seed_dir_override_wins(seen, seed_dir, tmp_path) -> None:
+    # Replication runs (Hard Rule 68) use another corpus on the same set.
+    other = tmp_path / "other"
+    (other / "seeds").mkdir(parents=True)
+    (other / "seeds" / "c.bin").write_bytes(b"c")
+
+    bench_paired.run_cell("baseline", "/t/target.so", "", 1, 10, 10, seed_dir=other)
+
+    assert seen["seeds"] == ["c.bin"]
+
+
+def test_adversarial_missing_override_fails_loudly(seen, seed_dir, tmp_path) -> None:
+    with pytest.raises(FileNotFoundError):
+        bench_paired.run_cell(
+            "baseline", "/t/target.so", "", 1, 10, 10, seed_dir=tmp_path / "absent"
+        )

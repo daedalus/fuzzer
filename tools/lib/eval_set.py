@@ -274,6 +274,12 @@ SQLITE_IJON_TARGETS: list[tuple[str, str]] = [
     ),
 ]
 
+# sqlite_ijon_b: same target and flags, an alias so a replication run (Hard
+# Rule 68: different corpus, disjoint seeds) writes its own results file
+# instead of mixing rows with sqlite_ijon's. Pass --seed-dir for the second
+# corpus; SEED_DIRS alone still serves sqlite_ijon's pack.
+SQLITE_IJON_B_TARGETS: list[tuple[str, str]] = list(SQLITE_IJON_TARGETS)
+
 # Target -> seed pack (holds seeds/, the layout load_corpus reads). Listed
 # targets start each cell from a copy of it instead of an empty corpus.
 SEED_DIRS: dict[str, Path] = {
@@ -300,6 +306,7 @@ TARGET_SETS: dict[str, list[tuple[str, str]]] = {
     "ffmpeg_803": FFMPEG_803_TARGETS,
     "gstreamer": GSTREAMER_TARGETS,
     "sqlite_ijon": SQLITE_IJON_TARGETS,
+    "sqlite_ijon_b": SQLITE_IJON_B_TARGETS,
 }
 
 # ── Seeds ──────────────────────────────────────────────────────────────
