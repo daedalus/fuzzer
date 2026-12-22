@@ -340,6 +340,8 @@ def _configuration(f) -> str:
         row("Extra crash codes", ",".join(str(c) for c in sorted(codes)))
     row("ASAN target", getattr(f, "asan_target", None))
     row("UBSAN target", getattr(f, "ubsan_target", None))
+    sand = getattr(f, "_sand", None)
+    row("SAND", None if sand is None else sand.summary())
     row(
         "Cmplog",
         None

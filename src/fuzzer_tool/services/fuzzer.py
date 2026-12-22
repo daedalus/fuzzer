@@ -259,6 +259,7 @@ from fuzzer_tool.services.ptrace_coverage import (
     PtraceCoverage,
 )
 from fuzzer_tool.services.runner import TargetRunner
+from fuzzer_tool.services.sand import SandForwarder, start_runner
 from fuzzer_tool.services.seed_picker import SeedPicker
 from fuzzer_tool.services.seed_stage import SeedStage
 from fuzzer_tool.services.stats import StatsReporter
@@ -1619,6 +1620,7 @@ class Fuzzer:
         crash_explore=False,
         novel_crash_reward=False,
         uninit_probe=False,
+        sand_targets=None,
         i2s_fixpoint=False,
         i2s_fixpoint_iters=8,
         affine_mod=False,
@@ -6073,6 +6075,9 @@ class Fuzzer:
 
         self._respawn_backoff_on = respawn_backoff
         self._attach_backoff()
+
+        # --sand-target: new execution patterns re-run on sanitizer builds.
+        self._sand = self._build_sand(sand_targets) if sand_targets else None
 
     def _cov_env_id(self) -> str | None:
         """SHM id the in-process runner of ``self.target`` attaches to.
@@ -10802,6 +10807,30 @@ class Fuzzer:
             args = self.target_args or ["{file}"]
         return UninitProbe(self.target, self.timeout, self.crashes_dir, target_args=args)
 
+    def _build_sand(self, targets: list[str]) -> SandForwarder:
+        """Start one forkserver per sanitizer build (--sand-target)."""
+        if self.multi_targets or not self.shm_cov:
+            raise ValueError("--sand-target needs one target with an SHM coverage map")
+
+        from fuzzer_tool.adapters.forkserver import FILE_PLACEHOLDER
+
+        argv = (self.target_args or [FILE_PLACEHOLDER]) if self.file_mode else None
+        runners = {}
+        try:
+            for t in targets:
+                runners[t] = start_runner(t, self.timeout, argv, self._input_file)
+        except ValueError:
+            for runner in runners.values():
+                runner.stop()
+            raise
+        print(f"[*] SAND: new execution patterns go to {', '.join(targets)}")
+        return SandForwarder(runners, self._is_crash, self._save_sand_crash)
+
+    def _save_sand_crash(self, target: str, data: bytes, returncode: int, stderr: str) -> None:
+        self.crash_count += 1
+        self._corpus_manager.save_sand_crash(target, data, returncode, stderr)
+        self._prune_crash_data()
+
     def _seed_crash_path(self) -> None:
         """Crash exploration: a crashing seed's path is already explored."""
         explorer = getattr(self, "_crash_explorer", None)
@@ -11534,6 +11563,8 @@ class Fuzzer:
                     self.crash_count += 1
                     self.save_crash(seed, returncode, stderr)
                     self._prune_crash_data()
+                elif self._sand is not None and returncode != -1:
+                    self._sand.check(seed, self.shm_cov.edge_id_array())
             # Baseline exec_count after initial seed replay — used for
             # periodic minimization modulus so it fires at clean intervals
             # regardless of initial corpus size.
@@ -12155,6 +12186,8 @@ class Fuzzer:
             # uuid and the cache directory grew for the life of the machine.
             with contextlib.suppress(Exception):
                 self._cmplog.stop()
+        if self._sand is not None:
+            self._sand.stop()
         if self._push is not None:
             # Lets alerts for crashes found just before stop still go out.
             self._push.close()

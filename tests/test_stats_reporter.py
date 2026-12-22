@@ -447,13 +447,15 @@ class TestPrintStats:
         (e.g. 2.3M execs over 1s).  The session baseline subtracts the
         loaded count, so the displayed eps reflects only this process.
         """
+        now = 1_000.0
         fuzzer = _mock_fuzzer(
             exec_count=1_000_000,
             _resume_baseline_exec=999_900,  # 100 execs this session
-            start_time=time.time() - 10.0,  # 10s of fresh wall time
+            start_time=now - 10.0,  # 10s of fresh wall time
         )
         reporter = StatsReporter(fuzzer)
-        with patch("builtins.print") as mock_print:
+        # Frozen host clock: a 1 s stall read as 9 eps on CI.
+        with patch("time.time", return_value=now), patch("builtins.print") as mock_print:
             reporter.print_stats()
             line = mock_print.call_args[0][0]
         # (1_000_000 - 999_900) / 10 = 10 eps, not 100_000

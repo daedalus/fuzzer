@@ -413,18 +413,7 @@ reading anything into its measured yield. **Effort ~2 hours.**
 
 ## G — Execution substrate
 
-**G1. SAND — decouple sanitization from the fuzzing loop** (`I.1`,
-`wtdcode/sand-aflpp`, ICSE'25, merged upstream as AFL++ PR #2288) — fuzz a plain
-build; forward only inputs with a *unique execution pattern* to separately-built
-ASan/MSan binaries. The sanitizer builds carry sanitizer instrumentation and a
-forkserver but **no coverage instrumentation**, so they never touch the bitmap.
-Authors state the approach is fuzzer-agnostic and easy to port. Lands in
-`build_targets.sh` (a `--san` sibling of the existing `.so` targets),
-`services/runner.py` (second executor), and the interesting-input gate in
-`services/fuzzer.py`. Fits what we have: the bloom filter for execution dedup
-already computes something close to the "execution pattern" predicate, and the
-multi-build target scripts exist. **Effort M. Highest expected value of the
-absent set.**
+**G1. SAND** — shipped: `--sand-target`, DEEP_DIVE §SAND.
 
 **G2. userfaultfd write-protect snapshots** (`#18`, uffd-fuzz 2022) —
 pure-userland dirty-page tracking in wp-mode: pristine bytes memcpy'd back per
