@@ -307,6 +307,32 @@ def test_ffmpeg_configure_gets_the_frame_pointer_flag(script_text):
     assert m, "FFmpeg COV_FLAGS must carry FRAME_POINTER (and stay in COV_FLAGS for cfg_stamp)"
 
 
+def _lines_without_frame_pointer(text: str) -> list[str]:
+    """Compile lines of the library-object builders that drop $FRAME_POINTER.
+
+    Every such line carries $DEBUG_CFLAGS, so that marks them.
+    """
+    return [
+        f"{m[1]}: {line.strip()}"
+        for m in re.finditer(r"^(compile_\w+_objects?)\(\) \{\n(.*?)^\}", text, re.S | re.M)
+        for line in m[2].splitlines()
+        if "$DEBUG_CFLAGS" in line and "$FRAME_POINTER" not in line
+    ]
+
+
+def test_regression_library_objects_keep_frame_pointers(script_text):
+    """The no-sanitizer and ngram builds pass no flags, so the builders must."""
+    assert _lines_without_frame_pointer(script_text) == []
+
+
+def test_frame_pointer_scan_sees_a_dropped_flag(script_text):
+    """The scan must not pass because it matched nothing."""
+    dropped = script_text.replace("$DEBUG_CFLAGS $FRAME_POINTER", "$DEBUG_CFLAGS")
+    names = {line.split(":")[0] for line in _lines_without_frame_pointer(dropped)}
+
+    assert {"compile_lz4_objects", "compile_sqlite_objects", "compile_openssl_objects"} <= names
+
+
 def test_ffmpeg_configure_result_is_checked(script_text):
     assert (
         "warn_if_frame_pointer_omitted"
