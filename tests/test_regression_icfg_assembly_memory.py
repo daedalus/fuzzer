@@ -64,6 +64,7 @@ def _reference_edges(cfgs, idx, entry_of):
 
 
 def _build(monkeypatch, cfgs):
+    monkeypatch.setattr(icfg_mod, "_decode_flat", lambda td: None)
     monkeypatch.setattr(icfg_mod, "_decode_all_cfgs", lambda td: cfgs)
     return icfg_mod.build_interprocedural_cfg(_TD())
 
@@ -150,6 +151,7 @@ def test_assembly_memory_per_block(monkeypatch):
     """Falsification: assembly peak stays under _MAX_BYTES_PER_BLOCK."""
     cfgs = _grid()
     n_blocks = _N_FUNCS * _BLOCKS_PER_FUNC
+    monkeypatch.setattr(icfg_mod, "_decode_flat", lambda td: None)
     monkeypatch.setattr(icfg_mod, "_decode_all_cfgs", lambda td: cfgs)
 
     tracemalloc.start()

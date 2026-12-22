@@ -1109,15 +1109,20 @@ class TargetDistance:
         for name in wanted:
             if name in self._cfgs:
                 continue
-            start, end = self.functions.get(name, (0, 0))
-            if end <= start or end - start > _MAX_CFG_FUNC_SIZE:
+            spec = self.cfg_spec(name)
+            if spec is None:
                 continue
-            off = self._file_offset(start)
-            if off is None:
-                continue
-            specs.append((off, name, start, end))
-            total_bytes += end - start
+            specs.append(spec)
+            total_bytes += spec[3] - spec[2]
         return specs, total_bytes
+
+    def cfg_spec(self, name: str) -> tuple[int, str, int, int] | None:
+        """(file_off, name, start, end) of a decodable function, else None."""
+        start, end = self.functions.get(name, (0, 0))
+        if end <= start or end - start > _MAX_CFG_FUNC_SIZE:
+            return None
+        off = self._file_offset(start)
+        return None if off is None else (off, name, start, end)
 
     def _decode_parallel(self, specs: list[tuple[int, str, int, int]]) -> list[FunctionCFG]:
         """Decode CFGs in a forked process pool (large workloads)."""
@@ -1363,6 +1368,11 @@ class TargetDistance:
     def waypoint_node_table(self, stages: list[frozenset[int]]) -> dict[int, int]:
         """Probe key -> stage index for call sites inside a waypoint block."""
         stage_of = {b: i for i, blocks in enumerate(stages) for b in blocks}
+        # Only target functions are decoded so far; the chain crosses others.
+        # No pool: forking a threaded fuzzer deadlocks.
+        owners = {f for b in stage_of if (f := self._addr_to_function(b))}
+        self._decode_cfgs(sorted(owners), CfgPool.NEVER)
+
         table: dict[int, int] = {}
         for key, call in self._trace_sites():
             func = self._addr_to_function(call)
