@@ -96,7 +96,8 @@ class ByteSensitivityTracker:
         scores = [0.0] * n
         for pos in positions:
             perturbed = bytearray(seed)
-            perturbed[pos] = self._rng.randint(0, 255)
+            # XOR with non-zero: a redrawn original byte would score 0.
+            perturbed[pos] ^= self._rng.randint(1, 255)
             try:
                 perturbed_edges = exec_fn(bytes(perturbed))
                 if original_edges and perturbed_edges:

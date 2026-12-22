@@ -108,6 +108,21 @@ def _cpu_seconds(fn) -> float:
     return best
 
 
+def _cpu_ratio(fn, control) -> float:
+    """Min-of-5 CPU time of *fn* over *control*, samples interleaved.
+
+    Back to back, one slow spell covered every sample of a side: healthy code
+    read 2.40 on CI and 2.97 here under load (interleaved: 1.65 at most).
+    """
+    best = [float("inf")] * 2
+    for _ in range(5):
+        for side, call in enumerate((fn, control)):
+            t = time.thread_time()
+            call()
+            best[side] = min(best[side], time.thread_time() - t)
+    return best[0] / best[1]
+
+
 def test_4k_block_is_fast():
     """Adversarial: the profiled size; naive took ~100 ms here (~4 ms now)."""
     block = _lcg_bytes(4096, 3, 16)
@@ -151,9 +166,10 @@ def test_regression_lz_tokenize_past_window_is_fast():
     """
     window = bytearray(32 << 10)
     past = bytearray(128 << 10)
-    control = _cpu_seconds(lambda: _lz_tokenize(window, _MIN_MATCH, 258))
-    long = _cpu_seconds(lambda: _lz_tokenize(past, _MIN_MATCH, 258))
-    assert long / control < _STALE_RATIO_MAX, (long, control)
+    ratio = _cpu_ratio(
+        lambda: _lz_tokenize(past, _MIN_MATCH, 258), lambda: _lz_tokenize(window, _MIN_MATCH, 258)
+    )
+    assert ratio < _STALE_RATIO_MAX
 
 
 def test_regression_lz_short_match_stale_shift_is_fast():
@@ -168,6 +184,7 @@ def test_regression_lz_short_match_stale_shift_is_fast():
     0.11-0.13 s. Measured: fixed 1.31, shifting chain 3.73.
     """
     block = bytearray(128 << 10)  # all-zero: one chain, entries expire steadily
-    short = _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 8))
-    control = _cpu_seconds(lambda: _lz_tokenize(block, _MIN_MATCH, 258))
-    assert short / control < _SHIFT_RATIO_MAX, (short, control)
+    ratio = _cpu_ratio(
+        lambda: _lz_tokenize(block, _MIN_MATCH, 8), lambda: _lz_tokenize(block, _MIN_MATCH, 258)
+    )
+    assert ratio < _SHIFT_RATIO_MAX
