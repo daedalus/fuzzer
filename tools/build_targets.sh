@@ -17,6 +17,7 @@
 #   tools/build_targets.sh --distance                 # AFLGo distance .so targets (_dist / _dist_asan)
 #   tools/build_targets.sh --ngram                    # png_read k=2/k=3 n-gram flavors (_ng2 / _ng3)
 #   tools/build_targets.sh --frontier                 # clang branch-coverage exes (_cov) for tools/frontier.py
+#   tools/build_targets.sh --sand                     # ASAN exes without coverage (_sand) for fuzzer-tool fuzz --sand-target
 #   tools/build_targets.sh --switch-cases             # add -fno-jump-tables: switch cases keep edges + trace_switch (SWITCH_CASES=1 too)
 #   tools/build_targets.sh --no-sibling-calls         # add -fno-optimize-sibling-calls: a wrapper's `return f()` stays a call, so
 #                                                     # call-site context (CTX) still tells its callers apart (NO_SIBLING_CALLS=1 too)
@@ -393,6 +394,7 @@ WITH_GCC_SCOV=0   # --gcc-scov: gcc -fsanitize-coverage=trace-pc on the targets
 WITH_DISTANCE=0
 WITH_NGRAM=0
 WITH_FRONTIER=0
+WITH_SAND=0
 PROFILE_COV_FLAGS="-fprofile-instr-generate -fcoverage-mapping"  # --frontier
 WITH_MSAN=0
 WITH_TSAN=0
@@ -415,6 +417,7 @@ for arg in "$@"; do
     [ "$arg" = "--distance" ] && WITH_DISTANCE=1
     [ "$arg" = "--ngram" ] && WITH_NGRAM=1
     [ "$arg" = "--frontier" ] && WITH_FRONTIER=1
+    [ "$arg" = "--sand" ] && WITH_SAND=1
     [ "$arg" = "--msan" ] && WITH_MSAN=1
     [ "$arg" = "--tsan" ] && WITH_TSAN=1
     [ "$arg" = "--no-sibling-calls" ] && NO_SIBLING_CALLS=1
@@ -2886,6 +2889,35 @@ verify_vendor_tracecmp() {
 # .so builds) so `--cmplog` keeps the fuzzer in direct_lite mode
 # instead of falling back to the persistent loader, where the tail is
 # not streamed.  Builds ASAN and no-ASAN variants following the repo's
+# ── SAND sanitizer executables (--sand) ──────────────────────────
+# ASAN without coverage or cmplog, for fuzzer-tool fuzz --sand-target. The
+# shim stays: it is the forkserver client. Any other ASAN/MSAN executable
+# works too, only slower.
+build_sand_targets() {
+    if ! command -v clang &>/dev/null; then
+        warn "clang not found — --sand requires clang"
+        return 0
+    fi
+    echo "Building SAND executables (_sand)..."
+    [ "$HAS_FUZZGOAT" -eq 1 ] && build_sand_target fuzzgoat \
+        "$VENDOR/fuzzgoat/fuzzgoat.c" "$FUZZGOAT_CFLAGS -I$VENDOR/fuzzgoat" "-lm" "-I$VENDOR/fuzzgoat"
+    [ "$HAS_DVCP" -eq 1 ] && build_sand_target dvcp "$VENDOR/dvcp/dvcp.c" "$DVCP_CFLAGS" "" ""
+    return 0
+}
+
+# $1 name  $2 library source  $3 library cflags  $4 libs  $5 wrapper cflags
+build_sand_target() {
+    local name="$1" lib_src="$2" cflags="$3" libs="$4" wrap="$5" obj="/tmp/$1_sand.o"
+    local WITH_CMPLOG=0  # build_target reads it: no compare tracing here
+    # shellcheck disable=SC2086
+    if ! clang $ASAN_CFLAGS -O2 $cflags $DEBUG_CFLAGS -c "$lib_src" -o "$obj" 2>>"$BUILD_LOG"; then
+        warn_failed "${name}_read_sand"
+        return 0
+    fi
+    build_target "${TARGETS_SRC:-$TARGETS}/${name}_read.c" "$TARGETS/${name}_read_sand" \
+        "$obj $libs" "$ASAN_CFLAGS" "clang" "$wrap"
+}
+
 # ── Frontier coverage executables (--frontier) ───────────────────
 # clang source-based coverage over wrapper *and* library sources, for
 # tools/frontier.py (branch conditions taken one way only). fuzzgoat -O0;
@@ -3527,6 +3559,8 @@ print_feature_matrix() {
     printf '  %-20s %-12s %s\n' "distance" "$state" "AFLGo SHM-tail distance .so targets (clang)"
     state=$([ "$WITH_FRONTIER" -eq 1 ] && echo "ON" || echo "OFF")
     printf '  %-20s %-12s %s\n' "frontier" "$state" "branch-coverage _cov exes for tools/frontier.py (fuzzgoat, png, ffmpeg; clang)"
+    state=$([ "$WITH_SAND" -eq 1 ] && echo "ON" || echo "OFF")
+    printf '  %-20s %-12s %s\n' "sand" "$state" "ASAN _sand exes without coverage for --sand-target (fuzzgoat, dvcp; clang)"
     state=$([ "$WITH_FFMPEG_SANCOV" -eq 1 ] && echo "ON (default)" || echo "OFF")
     printf '  %-20s %-12s %s\n' "ffmpeg-sancov" "$state" "auto-rebuild vendored FFmpeg with coverage"
     local ffvers
@@ -3622,7 +3656,7 @@ case "$OPTS" in
     --clang-scov) BUILD_ASAN=1; BUILD_NOSAN=1 ;;
     --vendor-tracecmp) [ "$HAS_ASAN_ARG" -eq 1 ] && BUILD_ASAN=1 || BUILD_NOSAN=1 ;;
     --ngram) BUILD_NOSAN=1 ;;
-    --frontier) ;;
+    --frontier|--sand) ;;
     *) BUILD_ASAN=1; BUILD_NOSAN=1 ;;
 esac
 check_asan_runtime
@@ -3758,6 +3792,9 @@ if [ "$WITH_DISTANCE" -eq 1 ]; then
 fi
 if [ "$WITH_FRONTIER" -eq 1 ]; then
     build_frontier_targets
+fi
+if [ "$WITH_SAND" -eq 1 ]; then
+    build_sand_targets
 fi
 if [ "$WITH_NGRAM" -eq 1 ]; then
     build_ngram_so_targets

@@ -242,6 +242,7 @@ class ForkserverRunner:
         argv: list[str] | None = None,
         input_file: MemfdInput | None = None,
         start_timeout: float | None = None,
+        base_env: dict[str, str] | None = None,
     ):
         """*argv*: target arguments, ``{file}`` -> the input path (``-F`` mode).
 
@@ -250,8 +251,10 @@ class ForkserverRunner:
         of our own, so ``$FUZZ_INPUT_PATH`` names what the target reads.
         *start_timeout*: seconds to wait for READY; None is ``_START_DEADLINE``
         (a target whose dlopen or handshake takes longer needs more).
+        *base_env*: environment under *env*; None is os.environ at each start.
         """
         self._start_timeout = start_timeout
+        self._base_env = base_env
         self._shared_input = input_file
         self._argv = argv
         self.target = target
@@ -310,7 +313,8 @@ class ForkserverRunner:
         # Same env treatment run_target_fast() gives its children: merge the
         # caller's overrides over os.environ, then strip the LD_PRELOAD
         # entries that break sanitizer targets.
-        env = _clean_env({**os.environ, **self.env_overrides})
+        base = os.environ if self._base_env is None else self._base_env
+        env = _clean_env({**base, **self.env_overrides})
         if "AFL_MAP_SIZE" not in env:
             env["AFL_MAP_SIZE"] = "8192"
 

@@ -113,25 +113,26 @@ def test_regression_prune_vectorized_falsify_wrong_victim():
 
 
 def test_regression_prune_vectorized_speed():
-    """700 seeds x 1,500 edges: at least 1.4x faster than the Python rule.
+    """300 seeds x 1,000 edges down to 30: over 3x faster than the Python rule.
 
-    Best of 3 on both sides: single runs swing ~2x on a loaded box.
+    A deep prune re-ranks stale losses, the pass that was vectorized: 6-8x
+    here (3.11, 3.13). 700 -> 600 seeds gave 1.5x on 3.11 against a 1.4x bar.
     """
-    base = EdgeTracker(max_tracked_seeds=701)
-    _fill(base, 700, RandPool(seed=3), universe=20_000, width=3000)
+    base = EdgeTracker(max_tracked_seeds=301)
+    _fill(base, 300, RandPool(seed=3), universe=50_000, width=2000)
     snapshot = {k: set(v) for k, v in base.seed_edges.items()}
 
     reference = elapsed = float("inf")
     for _ in range(3):
-        t0 = time.perf_counter()
-        _reference_prune(snapshot, 600)
-        reference = min(reference, time.perf_counter() - t0)
+        t0 = time.thread_time()
+        _reference_prune(snapshot, 30)
+        reference = min(reference, time.thread_time() - t0)
 
         et = copy.deepcopy(base)
-        et.max_tracked_seeds = 600
-        t0 = time.perf_counter()
+        et.max_tracked_seeds = 30
+        t0 = time.thread_time()
         et._maybe_prune()
-        elapsed = min(elapsed, time.perf_counter() - t0)
-        assert len(et.seed_edges) <= 600
+        elapsed = min(elapsed, time.thread_time() - t0)
+        assert len(et.seed_edges) <= 30
 
-    assert elapsed * 1.4 < reference, f"prune {elapsed:.2f}s vs reference {reference:.2f}s"
+    assert elapsed * 3 < reference, f"prune {elapsed:.2f}s vs reference {reference:.2f}s"

@@ -12,7 +12,7 @@ import pytest
 from fuzzer_tool.core.mutations.structured import _lz_tokenize
 
 _MIN_MATCH = 3
-_SHIFT_RATIO_MAX = 2.2  # geometric mean of fixed (1.31) and shifting (3.73)
+_SHIFT_RATIO_MAX = 2.2  # geometric mean of fixed (~1) and shifting (~4.5)
 _STALE_RATIO_MAX = 20.0  # geometric mean of fixed (~4.5) and stale walk (>= 93)
 
 
@@ -177,14 +177,21 @@ def test_regression_lz_short_match_stale_shift_is_fast():
 
     `del chain[:k]` re-copied the surviving chain on every window advance;
     with max_match 8 the outer loop advances every ~8 bytes, so each step
-    shifted the whole chain (~103 ms here before the head index, ~51 after).
+    shifted the whole chain.
 
-    Bounded as a ratio to max_match 258 (advances ~32x rarer, so the shift
-    barely shows): runner speed cancels. An absolute 0.1 s failed on CI at
-    0.11-0.13 s. Measured: fixed 1.31, shifting chain 3.73.
+    Control: the same block and token count under a window nothing leaves, so
+    healthy code reads ~1. A max_match 258 control did other work, and read
+    2.40 and 2.64 on CI against a 2.2 bar. Measured: fixed 0.8-1.4, shifting
+    chain 3.1-5.2 (one sample each, under load).
     """
-    block = bytearray(128 << 10)  # all-zero: one chain, entries expire steadily
-    ratio = _cpu_ratio(
-        lambda: _lz_tokenize(block, _MIN_MATCH, 8), lambda: _lz_tokenize(block, _MIN_MATCH, 258)
-    )
-    assert ratio < _SHIFT_RATIO_MAX
+    import fuzzer_tool.core.mutations.structured as structured
+
+    window, stale = 256 << 10, 32 << 10
+    block = bytearray(window + stale)  # all-zero: one chain, the tail expires entries
+
+    def parse(size: int) -> None:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(structured, "_LZ_WINDOW", size)
+            _lz_tokenize(block, _MIN_MATCH, 8)
+
+    assert _cpu_ratio(lambda: parse(window), lambda: parse(window + stale)) < _SHIFT_RATIO_MAX

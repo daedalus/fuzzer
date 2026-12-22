@@ -986,11 +986,17 @@ int shared_edge(void) {
    real call + real frame. Belt-and-suspenders with -fno-optimize-sibling-calls
    below; either alone is documented (if fragile) compiler behavior, so
    we don't rely on just one. */
-__attribute__((noinline, visibility("default")))
-int caller_a(void) { volatile int r = shared_edge(); return r; }
-
-__attribute__((noinline, visibility("default")))
-int caller_b(void) { volatile int r = shared_edge(); return r; }
+#define CALLER(name) \\
+    __attribute__((noinline, visibility("default"))) \\
+    int name(void) { volatile int r = shared_edge(); return r; }
+CALLER(caller_a)
+CALLER(caller_b)
+CALLER(caller_c)
+CALLER(caller_d)
+CALLER(caller_e)
+CALLER(caller_f)
+CALLER(caller_g)
+CALLER(caller_h)
 """)
 
         shim_path = Path(__file__).parents[1] / "src/fuzzer_tool/adapters/afl_shim.c"
@@ -1026,34 +1032,36 @@ int caller_b(void) { volatile int r = shared_edge(); return r; }
             os.environ["AFL_MAP_SIZE"] = str(cov.num_entries)
             try:
                 lib = ctypes.CDLL(str(so))
-                lib.caller_a.restype = ctypes.c_int
-                lib.caller_b.restype = ctypes.c_int
-                lib.caller_a.argtypes = []
-                lib.caller_b.argtypes = []
+                # Eight callers: the context is 8 bits of a hashed (ASLR'd)
+                # address, so two of them collide 1 time in 256 (hit on CI);
+                # all eight, 1 in 2**56.
+                callers = [getattr(lib, f"caller_{c}") for c in "abcdefgh"]
+                for caller in callers:
+                    caller.restype = ctypes.c_int
+                    caller.argtypes = []
                 # getattr, not lib.__afl_map_reset — a leading double-underscore
                 # attribute inside a class body gets Python name-mangled to
                 # _TestShimEdgeCountEndToEnd__afl_map_reset, which doesn't exist.
                 reset = getattr(lib, "__afl_map_reset")
                 reset.restype = None
 
-                lib.caller_a()
-                _, edges_a = cov.is_new_coverage_with_edges()
-                assert len(edges_a) == 1, f"expected exactly 1 edge, got {edges_a}"
-
                 # Reset the shared edge table AND __afl_prev_loc (both zeroed
-                # by __afl_map_reset) so caller_b starts from the identical
-                # prev_loc=0 state caller_a did — isolating caller_ctx as the
-                # only possible source of difference between the two runs.
-                reset()
-                cov._seen_edge_ids.clear()
+                # by __afl_map_reset) so every caller starts from the identical
+                # prev_loc=0 state — isolating caller_ctx as the only possible
+                # source of difference between the runs.
+                edges = []
+                for caller in callers:
+                    reset()
+                    cov._seen_edge_ids.clear()
+                    caller()
+                    _, hit = cov.is_new_coverage_with_edges()
+                    assert len(hit) == 1, f"expected exactly 1 edge, got {hit}"
+                    edges.append(hit)
+                edges_a = edges[0]
 
-                lib.caller_b()
-                _, edges_b = cov.is_new_coverage_with_edges()
-                assert len(edges_b) == 1, f"expected exactly 1 edge, got {edges_b}"
-
-                assert edges_a != edges_b, (
-                    f"caller_a and caller_b hit the SAME shared function at the "
-                    f"SAME prev_loc but got identical edge_id {edges_a} — "
+                assert any(e != edges_a for e in edges), (
+                    f"8 callers hit the SAME shared function at the SAME "
+                    f"prev_loc but all got edge_id {edges_a} — "
                     "caller_ctx is not disambiguating shared call sites"
                 )
 

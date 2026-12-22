@@ -14,6 +14,7 @@ round. Long-lived state stays on the Fuzzer (``self._f``).
      ├─ _count_ops       selection counts
      ├─ _classify        timeout / crash / interesting / slow
      ├─ _scan_coverage   new edges + novelty confirmation
+     ├─ _sand_check      --sand-target: new pattern -> sanitizer build
      ├─ _observe         side signals (perf, cmp progress, validity, liveness)
      ├─ _credit_seed     seed-arena posteriors
      ├─ _feed_models     cmplog / dict / weizz / MI / katz / tang
@@ -223,6 +224,7 @@ class FuzzRound:
         self._classify()
         self._ltl_observe()
         self._scan_coverage()
+        self._sand_check()
         self._note_path()
         self._observe()
         self._gate_explore()
@@ -974,6 +976,15 @@ class FuzzRound:
             skip=self._is_crash or self._is_timeout,
             primer=self._data,
         )
+
+    def _sand_check(self) -> None:
+        # --sand-target: a clean run with a new edge set goes to the sanitizer
+        # build. Its crash is saved there; this round goes on as clean, so an
+        # input past a silent bug can still be admitted.
+        sand = getattr(self._f, "_sand", None)
+        if sand is None or self._is_crash or self._is_timeout:
+            return
+        sand.check(self._mutated, self._scanned_shm.edge_id_array())
 
     def _poll_multi(self) -> bool:
         # Multi-target without a per-target SHM: every backend, shm included.
@@ -2464,6 +2475,7 @@ class FuzzRound:
         self._periodic()
         self._classify()
         self._lite_scan()
+        self._sand_check()
         self._note_path()
         self._observe_ijon()
         self._record_edges()
