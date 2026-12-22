@@ -1349,7 +1349,8 @@ compile_sqlite_objects() {
     # the wrapper's shim, so off with cmplog off.
     local cmplog_cflags=""
     [ "$WITH_CMPLOG" -eq 1 ] && cmplog_cflags="-fsanitize-coverage=trace-cmp"
-    $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $SQLITE_DEFINES -I"$SQLITE" \
+    # FRAME_POINTER: the shim walks these frames for call context.
+    $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags $SQLITE_DEFINES -I"$SQLITE" \
         -c "$SQLITE/sqlite3.c" -o "/tmp/sqlite3${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     if [ $rc -eq 0 ]; then
         ok "sqlite object${suffix:+ ($suffix)}"
