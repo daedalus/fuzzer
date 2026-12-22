@@ -210,4 +210,13 @@ suppress = [
     "src/fuzzer_tool/core/mutations/reversible_op.py:reversible_op",
     # tcp_seed model: same machine list, tcp_seed tagged slow (~15 s explorer).
     "tests/test_tla_extract.py:test_machine_checks_clean",
+    # The forced-collection fixture and its control (from #589) hung the CI
+    # worker for 300 s; the tests now read gc.isenabled() at exec. Test-only
+    # names, no other user; the module-level pytestmark replaces the skipifs.
+    "tests/test_regression_fork_child_gc.py:_Garbage.rearm",
+    "tests/test_regression_fork_child_gc.py:collecting_fork",
+    "tests/test_regression_fork_child_gc.py:fork",
+    "tests/test_regression_fork_child_gc.py:test_control_fork_does_collect",
+    "tests/test_regression_fork_child_gc.py:test_regression_ptrace_child_no_gc",
+    "tests/test_regression_fork_child_gc.py:test_parent_keeps_gc",
 ]
