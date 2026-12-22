@@ -1345,7 +1345,11 @@ compile_sqlite_objects() {
     # old uninstrumented-object behaviour).
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"
-    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $SQLITE_DEFINES -I"$SQLITE" \
+    # Library compares reach cmplog only if traced here; the callbacks live in
+    # the wrapper's shim, so off with cmplog off.
+    local cmplog_cflags=""
+    [ "$WITH_CMPLOG" -eq 1 ] && cmplog_cflags="-fsanitize-coverage=trace-cmp"
+    $cc $flags $cov_flag $cmplog_cflags -fPIC -O2 $DEBUG_CFLAGS $extra_cflags $SQLITE_DEFINES -I"$SQLITE" \
         -c "$SQLITE/sqlite3.c" -o "/tmp/sqlite3${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     if [ $rc -eq 0 ]; then
         ok "sqlite object${suffix:+ ($suffix)}"

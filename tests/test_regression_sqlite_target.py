@@ -21,6 +21,7 @@ secp256k1 pattern (library TU compiled separately, without the shim).
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -140,3 +141,23 @@ class TestBuildWiring:
         # Gating lives in cov_flag_for_cc (behaviour: tests/test_gcc_trace_pc.py).
         assert 'cov_flag_for_cc "$cc"' in body, "coverage flag must be gated on the compiler"
         assert "trace-pc-guard" not in body.split("cov_flag=")[-1], "guard flag hardcoded"
+
+    @pytest.mark.parametrize(("cmplog", "calls"), [(1, 1), (0, 0)])
+    def test_regression_library_compares_traced(self, build_src, tmp_path, cmplog, calls):
+        """Without trace-cmp on the amalgamation cmplog saw no integer compare.
+
+        Off with cmplog off: the wrapper then has no callbacks to link against.
+        """
+        func = re.search(r"^compile_sqlite_objects\(\) \{.*?\n\}", build_src, re.M | re.S).group(0)
+        (tmp_path / "sqlite3.c").touch()
+        args = tmp_path / "args"
+        script = f"""
+        ok() {{ :; }}; warn() {{ :; }}; cov_flag_for_cc() {{ echo COV; }}
+        fake_cc() {{ echo "$@" > "{args}"; }}
+        SQLITE="{tmp_path}" BUILD_LOG=/dev/null WITH_CMPLOG={cmplog}
+        {func}
+        compile_sqlite_objects _t "" fake_cc
+        """
+        subprocess.run(["bash", "-c", script], check=True, capture_output=True)
+
+        assert args.read_text().split().count("-fsanitize-coverage=trace-cmp") == calls
