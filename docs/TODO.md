@@ -651,6 +651,7 @@ Handover: `docs/handover/handover_codec_mutator_gaps_2026-11-19.md`.
 - Skip: sorting, searching (bisect/numpy), geometry, financial, navigation, unit conversions, classic ciphers, big_integer (Python int), AVL/RB/B-tree/vEB/skip list/treap/segment trees, HLD/centroid/decremental connectivity, Floyd-Warshall/Dinic/PageRank (existing distance/mincut/centrality), ML losses/optimizers, backtracking puzzles, Manacher/Jaro-Winkler/Z/KMP/Boyer-Moore (`bytes.find`), Duval (Booth shipped), Yin (`periodicity.py`).
 
 ## Standing notes
+- [ ] **Impossible differential lab follow-ups** (2026-12-23) — `core/impossible_diff.py`, `tools/impossible_diff.py`, `targets/idiff_read.c` shipped (DEEP_DIVE §Impossible differential lab). Open: MILP/SAT search for AES-size ciphers; the C oracle covers a reduced-round toy SPN and is not wired into a default fuzz campaign; no A/B (not a fuzzing feature).
 - [ ] **Master test debt (2026-11-16)**: `test_perf_group_read.py::test_real_software_counters_count_own_work` fails in this container; `test_regression_end_of_run_persistence.py` lets the probe's KeyboardInterrupt abort the pytest session (later files never run); 16 failures across `test_regression_cli_fuzzer_kwargs`/`elo_all`/`fuzzer`/`one_fifth`/… also red on master.
 - [ ] **`test_regression_novel_crash_reward.py`: 2 failures on master** — stub `SimpleNamespace` lacks `_is_hw_max` (2026-11-16).
 

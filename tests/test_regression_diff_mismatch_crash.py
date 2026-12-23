@@ -35,6 +35,7 @@ DIFF_TARGETS = (
     "ec_pubkey_diff.c",
     "gf256_inv_diff.c",
     "hash_simd_diff.c",
+    "idiff_read.c",
     "libbase64_read.c",
     "openssl_b64_diff.c",
     "p6_flags_diff.c",

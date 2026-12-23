@@ -1822,6 +1822,7 @@ build_simple_targets() {
     build_target "${TARGETS_SRC:-$TARGETS}/proto_target.c" "$TARGETS/proto_target${out_suffix}" "" "$flags" "$cc" "$extra_cflags"
     build_target "${TARGETS_SRC:-$TARGETS}/bithacks_diff.c" "$TARGETS/bithacks_diff${out_suffix}" "-lm" "$flags" "$cc" "$extra_cflags"
     build_target "${TARGETS_SRC:-$TARGETS}/gf256_inv_diff.c" "$TARGETS/gf256_inv_diff${out_suffix}" "" "$flags" "$cc" "$extra_cflags"
+    build_target "${TARGETS_SRC:-$TARGETS}/idiff_read.c" "$TARGETS/idiff_read${out_suffix}" "" "$flags" "$cc" "$extra_cflags"
     build_target "${TARGETS_SRC:-$TARGETS}/ascii_validate_diff.c" "$TARGETS/ascii_validate_diff${out_suffix}" "" "$flags" "$cc" "$extra_cflags"
     build_target "${TARGETS_SRC:-$TARGETS}/p6_flags_diff.c" "$TARGETS/p6_flags_diff${out_suffix}" "" "$flags" "$cc" "$extra_cflags"
     build_target "${TARGETS_SRC:-$TARGETS}/fxt_gates.c" "$TARGETS/fxt_gates${out_suffix}" "" "$flags" "$cc" "$extra_cflags"
@@ -1885,6 +1886,7 @@ build_sanitizer_targets() {
     build_target "${TARGETS_SRC:-$TARGETS}/antifuzz_demo.c" "$TARGETS/antifuzz_demo${suffix}" "" "$common" "clang"
     build_target "${TARGETS_SRC:-$TARGETS}/test_target.c" "$TARGETS/test_target${suffix}" "" "$common" "clang"
     build_target "${TARGETS_SRC:-$TARGETS}/proto_target.c" "$TARGETS/proto_target${suffix}" "" "$common" "clang"
+    build_target "${TARGETS_SRC:-$TARGETS}/idiff_read.c" "$TARGETS/idiff_read${suffix}" "" "$common" "clang"
     build_target "${TARGETS_SRC:-$TARGETS}/grep_read.c" "$TARGETS/grep_read${suffix}" "" "$common" "clang"
     if [ "$HAS_FUZZGOAT" -eq 1 ]; then
         compile_fuzzgoat_object "$1" "$common" "clang" "-I$VENDOR/fuzzgoat"
@@ -2450,6 +2452,7 @@ build_simple_so_targets() {
     build_so_target "${TARGETS_SRC:-$TARGETS}/antifuzz_demo.c" "$TARGETS/antifuzz_demo${out_suffix}.so" "" "$flags" "$cc" "$extra_cflags"
     build_so_target "${TARGETS_SRC:-$TARGETS}/test_target.c" "$TARGETS/test_target${out_suffix}.so" "" "$flags" "$cc" "$extra_cflags"
     build_so_target "${TARGETS_SRC:-$TARGETS}/proto_target.c" "$TARGETS/proto_target${out_suffix}.so" "" "$flags" "$cc" "$extra_cflags"
+    build_so_target "${TARGETS_SRC:-$TARGETS}/idiff_read.c" "$TARGETS/idiff_read${out_suffix}.so" "" "$flags" "$cc" "$extra_cflags"
     build_so_target "${TARGETS_SRC:-$TARGETS}/png_read.c" "$TARGETS/png_read${out_suffix}.so" "$PNG_LIBS" "$flags" "$cc" "$extra_cflags $PNG_INC"
     build_so_target "${TARGETS_SRC:-$TARGETS}/zlib_read.c" "$TARGETS/zlib_read${out_suffix}.so" "$ZLIB_LIBS" "$flags" "$cc" "$extra_cflags $ZLIB_INC"
     build_so_target "${TARGETS_SRC:-$TARGETS}/gzip_read.c" "$TARGETS/gzip_read${out_suffix}.so" "$GZIP_LIBS" "$flags" "$cc" "$extra_cflags $ZLIB_INC"
@@ -3752,6 +3755,7 @@ print_feature_matrix() {
     printf '  %-20s %-12s %s\n' "sand" "$state" "ASAN _sand exes without coverage for --sand-target (fuzzgoat, dvcp; clang)"
     state=$([ "$WITH_FFMPEG_SANCOV" -eq 1 ] && echo "ON (default)" || echo "OFF")
     printf '  %-20s %-12s %s\n' "ffmpeg-sancov" "$state" "auto-rebuild vendored FFmpeg with coverage"
+    printf '  %-20s %-12s %s\n' "idiff_read" "BUILD" "impossible differential certificate oracle (4-round toy SPN; -DIDIFF_BUG falsifies)"
     local ffvers
     ffvers=$(cd "$VENDOR" 2>/dev/null && ls -d ffmpeg-*/ 2>/dev/null | tr -d / | tr '\n' ' ')
     state=$([ -n "$ffvers" ] && [ $((BUILD_ASAN + BUILD_NOSAN)) -gt 0 ] && echo "BUILD" || echo "SKIP")
