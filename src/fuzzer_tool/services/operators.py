@@ -6242,6 +6242,11 @@ class OperatorEngine:
 
         return self._regularity(feistel_scramble, buf)
 
+    def _op_skipjack_scramble(self, buf, _byte_idx, _data):
+        from fuzzer_tool.core.skipjack import skipjack_scramble
+
+        return self._regularity(skipjack_scramble, buf)
+
     def _op_mtf(self, buf, _byte_idx, _data):
         from fuzzer_tool.core.mutations.structured import mtf
 

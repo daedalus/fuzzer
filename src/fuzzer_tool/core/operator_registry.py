@@ -412,6 +412,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "popcount_lock",
         "lmn_lock",
         "feistel_scramble",
+        "skipjack_scramble",
         "mtf",
         "bwt",
         "rle",

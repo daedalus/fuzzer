@@ -2,7 +2,7 @@
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/daedalus/fuzzer)
 
-**Information-dense, coverage-guided binary fuzzer**: 415 mutation operators across 9 categories, 66 operator-scheduling strategies under Elo arbitration, AFL-style forkserver and SHM edge coverage, comparison tracing down to the individual call site, and information-theoretic seed scoring. *(The operator and strategy counts are enforced against the registry by `tests/test_readme_claims.py`.)*
+**Information-dense, coverage-guided binary fuzzer**: 416 mutation operators across 9 categories, 66 operator-scheduling strategies under Elo arbitration, AFL-style forkserver and SHM edge coverage, comparison tracing down to the individual call site, and information-theoretic seed scoring. *(The operator and strategy counts are enforced against the registry by `tests/test_readme_claims.py`.)*
 
 > **Honest caveat**: This is probably the most complex fuzzer from an information-theory standpoint, and also the slowest raw-throughput. The tradeoff is speed for edge-discovery novelty. For production fuzzing at scale, AFL family fuzzers remain the best choice.
 
@@ -82,7 +82,7 @@ fuzzer-tool fuzz ./target --resume
 | `structural` | 37 | `splice_common_prefix`, `crossover`, `elite_fuse`, `tlv_mutate`, `token_shuffle`, `special_strings`, `punctuation_insert`, `versifier_generate` |
 | `radamsa` | 11 | `tree_mutate`, `line_mutate`, `fuse_this`/`fuse_next`/`fuse_old`, `utf8_widen`, `utf8_insert` |
 | `format` | 73 | one `*_chunk_mutate` per container format, plus `format_lock`, `field_repair`, `png_crc_fix`, `recompress_{gzip,zlib}` |
-| `regularity` | 56 | `spectral_peak`, `rank_deficient`, `monotone_fill`, `kmer_saturate`, `popcount_lock`, `birthday_collide`, `gcd_worst_case`, `float_squeeze`, `feistel_scramble` |
+| `regularity` | 57 | `spectral_peak`, `rank_deficient`, `monotone_fill`, `kmer_saturate`, `popcount_lock`, `birthday_collide`, `gcd_worst_case`, `float_squeeze`, `feistel_scramble`, `skipjack_scramble` |
 | `adaptive` | 27 | `havoc`, `redqueen`, `colorization`, `condstmt_solve`, `gradient_descent`, `magic_byte_search`, `crc_learn`, `markov_bytes`, `cem_bytes`, `path_negate`, `skipdet_probe` |
 
 **Regularity operators** are the statistical batteries run backwards: instead of testing a

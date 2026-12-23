@@ -308,6 +308,7 @@ class TestRegularityOperators:
             "delta_sigma",
             "degenerate_geometry",
             "feistel_scramble",
+            "skipjack_scramble",
             "float_squeeze",
             "gcd_worst_case",
             "invariant_break",
