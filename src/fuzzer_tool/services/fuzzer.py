@@ -250,7 +250,7 @@ from fuzzer_tool.services.corpus_manager import TRACE_EDGES, CorpusManager
 from fuzzer_tool.services.crash_gdb import CrashGdbQueue
 from fuzzer_tool.services.crash_shrink import CrashShrinker
 from fuzzer_tool.services.favored_cover import favored_cover
-from fuzzer_tool.services.fuzz_round import FuzzRound
+from fuzzer_tool.services.fuzz_round import SMT_QUEUE_MAX, FuzzRound
 from fuzzer_tool.services.i2s_fixpoint import I2SFixpoint
 from fuzzer_tool.services.ijon_channel import DEFAULT_SCHEDULE_MAXMAP, IjonChannel
 from fuzzer_tool.services.maintenance import MaintenanceJob, MaintenanceQueue
@@ -3078,6 +3078,9 @@ class Fuzzer:
         # SMT solver: arithmetic constraint solving on cmplog pairs
         self._smt_solver = None
         self._enable_smt_z3 = enable_smt_z3
+
+        # Concolic / path-negate solutions: whole inputs, popped by mutate().
+        self._smt_candidates: collections.deque[bytes] = collections.deque(maxlen=SMT_QUEUE_MAX)
 
         # Path-condition negation. Independent of --enable-smt-z3: that flag
         # selects the modulo-solving strategy for cmplog pairs, whereas this

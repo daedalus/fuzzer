@@ -68,6 +68,7 @@ log = logging.getLogger(__name__)
 CRASH_RATE_HISTORY_MAX = 500  # max entries in _crash_rate_execs/_crash_rate_counts
 SEED_SECRETARY_MAX = 500  # max per-seed SecretaryStopping entries
 MATCH_CAP = 50  # redqueen matches kept per seed
+SMT_QUEUE_MAX = 64  # concolic / path-negate solutions awaiting a round (as i2s QUEUE_MAX)
 
 
 def _apply_reward_shape(
@@ -664,8 +665,8 @@ class FuzzRound:
         # early-exits when no new pairs are pending.
         if self._collect_now:
             self._smt_sample(matches, seen)
-            self._concolic(matches)
-            self._path_negate(matches)
+            self._concolic()
+            self._path_negate()
             self._prune_impossible(matches)
         if meta is not None:
             meta["redqueen_matches"] = matches[:MATCH_CAP]
@@ -809,7 +810,7 @@ class FuzzRound:
             if len(matches) >= MATCH_CAP:
                 break
 
-    def _concolic(self, matches: list) -> None:
+    def _concolic(self) -> None:
         # Concolic mode: after accumulating trace entries, solve and inject
         solver = self._f._smt_solver
         if (
@@ -826,11 +827,9 @@ class FuzzRound:
             return
         solver.queries_solved += 1
         solver.batch_solved += 1
-        # Inject the concolic solution as a replacement mutation
-        matches.append((0, mutated, concolic_result))
-        self._smt_found = True
+        self._queue_solution(concolic_result)
 
-    def _path_negate(self, matches: list) -> None:
+    def _path_negate(self) -> None:
         # Path negation: solve for an input that takes the opposite side
         # of a branch this run actually took. Unlike the concolic block
         # above — which pins every byte to a literal, giving a fully
@@ -849,8 +848,14 @@ class FuzzRound:
         mutated = self._mutated
         negated = f._path_solver.solve_first(records, mutated)
         if negated is not None and negated != mutated:
-            matches.append((0, mutated, negated))
-            self._smt_found = True
+            self._queue_solution(negated)
+
+    def _queue_solution(self, solution: bytes) -> None:
+        # A whole input solved for the mutant: no patch on the parent
+        # reproduces it (as a (0, mutant, solution) match it replayed only on
+        # a parent equal to the mutant). mutate() runs it verbatim next.
+        self._f._smt_candidates.append(solution)
+        self._smt_found = True
 
     # ── Bookkeeping and classification ───────────────────────────────
 
