@@ -66,6 +66,7 @@ _EXCLUDED_OPT_IN = frozenset(
         "abort_is_crash",  # redefines a crash (assertions), not a strategy
         "novel_crash_reward",  # unmeasured: A/B pending (docs/AB_PENDING.md)
         "impossible_prune",  # unmeasured: A/B pending (docs/AB_PENDING.md)
+        "rq_sbox",  # unmeasured: A/B pending (docs/AB_PENDING.md)
         "elo_time_credit",  # unmeasured: A/B pending (docs/AB_PENDING.md)
         "prune_cost",  # unmeasured: A/B pending (docs/AB_PENDING.md)
         "packed_edges",  # unmeasured: A/B pending (docs/AB_PENDING.md)

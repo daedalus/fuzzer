@@ -4181,6 +4181,9 @@ def cmd_sweep(args):
 #
 # admit_all (--admit-all) is excluded: needs --tcp-mode direct, rejected otherwise.
 #
+# rq_sbox (--rq-sbox) is excluded until its A/B lands: +18% redqueen call cost
+# for a compare shape (S[x] == c) not yet seen in a real target.
+#
 _HAIL_MARY_FLAGS = (
     "isolate_crash_fields",
     "crash_symbolize",
