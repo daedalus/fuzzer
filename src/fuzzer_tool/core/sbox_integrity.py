@@ -21,7 +21,9 @@ nonzero difference to zero, the property impossible differentials rely on.
 
 AES T-tables (Te0-3/Td0-3 in either byte order, Te4/Td4) are matched per
 32-bit word; their bijectivity and uniformity are those of the S-box the
-table encodes (anchor column divided by its coefficient).
+table encodes (anchor column divided by its coefficient). OpenSSL's
+aes-x86_64 tables in ``.text`` (doubled Te0/Td0 words, Te4/Td4 S-box
+copies) are searched in executable sections.
 
 Scans the target and the shared libraries it links (RUNPATH, then system dirs).
 """
@@ -35,7 +37,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from fuzzer_tool.core.crypto_consts import provider_images
-from fuzzer_tool.core.elf import word_section_spans
+from fuzzer_tool.core.elf import exec_section_spans, word_section_spans
 from fuzzer_tool.core.skipjack import F_TABLE
 
 log = logging.getLogger(__name__)
@@ -263,12 +265,11 @@ def _column_hits(image: bytes, span: tuple[int, int]) -> list[tuple[int, list[st
     return hits
 
 
-def _wide_finding(path: str, name: str, image: bytes, start: int) -> SboxFinding | None:
-    """A finding when the words at *start* differ from layout *name* in 1..8 entries."""
-    ref = _WIDE_REFS[name]
-    size = len(ref.table)
-    window = np.frombuffer(image, dtype=np.uint8, count=size, offset=start).reshape(-1, _WORD)
-    expect = np.frombuffer(ref.table, dtype=np.uint8).reshape(-1, _WORD)
+def _wide_finding(path: str, name: str, ref: _Wide, image: bytes, start: int) -> SboxFinding | None:
+    """A finding when the entries at *start* differ from layout *ref* in 1..8 places."""
+    size, width = len(ref.table), len(ref.coefs)
+    window = np.frombuffer(image, dtype=np.uint8, count=size, offset=start).reshape(-1, width)
+    expect = np.frombuffer(ref.table, dtype=np.uint8).reshape(-1, width)
     bad = np.flatnonzero((window != expect).any(axis=1))
     if bad.size == 0 or bad.size > _WIDE_MAX_BAD:
         return None
@@ -298,7 +299,58 @@ def _scan_wide(image: bytes, spans: list[tuple[int, int]], path: str) -> list[Sb
                 if not in_span or (start, name) in seen:
                     continue
                 seen.add((start, name))
-                hit = _wide_finding(path, name, image, start)
+                hit = _wide_finding(path, name, _WIDE_REFS[name], image, start)
+                if hit is not None:
+                    findings.append(hit)
+    return findings
+
+
+# ---- OpenSSL aes-x86_64.pl tables, emitted into .text ----
+#
+#   Te0 / Td0: each word twice (``.long w,w``), bytes as the ``_be`` layout:
+#     entry x = c6 63 63 a5 c6 63 63 a5 ...   (8 bytes, 256 entries)
+#   Te4: four S-box copies; Td4: four S^-1 copies, each + 32 bytes of masks.
+#
+# Code sections are large, so only these layouts are searched there, by
+# whole-table chunks (no strided copies).
+
+_ASM_COPIES = 2
+_CODE_BYTE_REFS = ("aes", "aes_inv")  # Te4 / Td4 copies
+
+
+def _doubled(ref: _Wide) -> _Wide:
+    """*ref* with every word stored twice."""
+    width = len(ref.coefs)
+    table = b"".join(
+        ref.table[i : i + width] * _ASM_COPIES for i in range(0, len(ref.table), width)
+    )
+    return _Wide(table, ref.base, ref.coefs * _ASM_COPIES, ref.anchor)
+
+
+_ASM_REFS = {
+    "aes_te0_asm": _doubled(_WIDE_REFS["aes_te0_be"]),
+    "aes_td0_asm": _doubled(_WIDE_REFS["aes_td0_be"]),
+}
+
+
+def _scan_code(image: bytes, spans: list[tuple[int, int]], path: str) -> list[SboxFinding]:
+    """Corrupted OpenSSL asm tables (doubled T-tables, S-box copies) in code *spans*."""
+    findings = []
+    for span in spans:
+        for name, ref in _ASM_REFS.items():
+            for start in _candidates(image, span, ref.table, _WIDE_MAX_BAD):
+                hit = _wide_finding(path, name, ref, image, start)
+                if hit is not None:
+                    findings.append(hit)
+
+        for name in _CODE_BYTE_REFS:
+            table = REFERENCES[name]
+            max_bad = max(1, len(table) // _MAX_BAD_DIVISOR)
+            ref_np = np.frombuffer(table, dtype=np.uint8)
+            for start in _candidates(image, span, table, max_bad):
+                hit = _finding(
+                    path, name, ref_np, image[start : start + len(table)], start, max_bad
+                )
                 if hit is not None:
                     findings.append(hit)
     return findings
@@ -319,11 +371,11 @@ def scan_image(image: bytes, spans: list[tuple[int, int]], path: str = "") -> li
 
 
 def check_elf(elf: bytes, path: str = "") -> list[SboxFinding]:
-    """``scan_image`` over the ELF's data sections; non-ELF -> []."""
+    """``scan_image`` over the data sections, OpenSSL asm tables in code; non-ELF -> []."""
     spans = word_section_spans(elf)
-    if not spans:
-        return []
-    return scan_image(elf, spans, path)
+    findings = scan_image(elf, spans, path) if spans else []
+    findings += _scan_code(elf, exec_section_spans(elf), path)
+    return sorted(findings, key=lambda f: (f.offset, f.name))
 
 
 def check_target(target: str) -> list[SboxFinding]:

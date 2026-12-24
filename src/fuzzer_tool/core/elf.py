@@ -1919,6 +1919,21 @@ def word_section_spans(elf: bytes) -> list[tuple[int, int]]:
     return spans
 
 
+def exec_section_spans(elf: bytes) -> list[tuple[int, int]]:
+    """File ``[start, end)`` of each executable PROGBITS section wholly inside the image.
+
+    Example: ``[(0x1040, 0x1185)]`` for a small binary's ``.text`` (plus ``.plt``,
+    ``.init``...). A section cut by truncation is skipped, not clamped: no
+    span the linker never wrote. Non-ELF / malformed -> [].
+    """
+    n = len(elf)
+    return [
+        (off, off + size)
+        for _name, _addr, off, size in _iter_exec_sections(elf)
+        if size and off + size <= n
+    ]
+
+
 def _collect_words(section: bytes, size: int, words: set[int]) -> None:
     """Add every aligned non-noise u64 then u32 of *section* to *words* (capped)."""
     # The declared sh_size can exceed the bytes actually in the file.

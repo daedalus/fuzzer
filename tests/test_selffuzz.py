@@ -104,6 +104,14 @@ class TestTargets:
 
         assert any(d and "reintroduced" in d for d in found)
 
+    def test_falsify_elf_suite_reaches_exec_section_spans(self, monkeypatch):
+        monkeypatch.setattr(targets.elf, "exec_section_spans", _raise(struct.error))
+        data = corpus.elf_seeds()[0]
+
+        found = [targets.run_target(t, data) for t in ("elf_bytes", "elf_path")]
+
+        assert any(d and "reintroduced" in d for d in found)
+
     def test_state_load_never_raises(self):
         assert targets.run_target("state", b"not a pickle") is None
 

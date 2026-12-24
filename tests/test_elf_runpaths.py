@@ -81,3 +81,17 @@ def test_falsify_runpath_kind_none_without_paths(tmp_path):
 @pytest.mark.parametrize("blob", [b"", b"\x7fELF" + b"\0" * 60, b"MZ" * 40])
 def test_adversarial_runpath_kind_malformed(blob):
     assert runpath_kind(blob) is None
+
+
+# ---- exec_section_spans ----
+
+
+def test_exec_section_spans_cover_text(tmp_path):
+    from fuzzer_tool.core.elf import exec_section_spans
+
+    elf = _build(tmp_path)
+    marker = bytes.fromhex("f30f1efa")  # endbr64 / any code byte run lives in a span
+    spans = exec_section_spans(elf)
+
+    assert spans and all(0 <= lo < hi <= len(elf) for lo, hi in spans)
+    assert all(elf.find(marker, lo, hi) != -1 or hi - lo < 64 for lo, hi in spans)

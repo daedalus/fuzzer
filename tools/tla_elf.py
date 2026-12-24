@@ -282,6 +282,7 @@ READERS: dict[str, Reader] = {
     "runpaths": Reader(lambda b, p, i: elf.runpaths(b), (None, ()), _list),
     "runpath_kind": Reader(lambda b, p, i: elf.runpath_kind(b)),
     "word_section_spans": Reader(lambda b, p, i: elf.word_section_spans(b), ([],)),
+    "exec_section_spans": Reader(lambda b, p, i: elf.exec_section_spans(b), ([],)),
     "find_load_segment": Reader(lambda b, p, i: elf.find_load_segment(b, i.addr(".text"))),
     "find_text_section": Reader(lambda b, p, i: elf._find_text_section(b)),
     "exec_sections": Reader(lambda b, p, i: list(elf._iter_exec_sections(b)), ([],)),
@@ -319,6 +320,7 @@ def expected(img: Image) -> dict[str, object]:
         "runpaths": RUNPATH.split(b":"),
         "runpath_kind": elf.RunpathKind.RUNPATH,
         "word_section_spans": span,
+        "exec_section_spans": [(o[".text"], o[".text"] + TEXT_LEN), (o[".plt"], o[".plt"] + 16)],
         "find_load_segment": (BASE, n, n),
         "find_text_section": (TEXT, text, TEXT_LEN),
         "exec_sections": [
@@ -371,8 +373,8 @@ def _subset(got, want, declines) -> bool:
 
 
 def _spans_ok(kind: str, got, n: int) -> bool:
-    """word_section_spans promises spans clamped to the image."""
-    if kind != "word_section_spans" or not isinstance(got, list):
+    """word/exec_section_spans promise spans clamped to the image."""
+    if kind not in ("word_section_spans", "exec_section_spans") or not isinstance(got, list):
         return True
     return all(0 <= lo <= hi <= n for lo, hi in got)
 
