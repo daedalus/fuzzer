@@ -21,6 +21,7 @@ therefore per seed; other seeds still try the patch.
 import enum
 from collections import OrderedDict
 from collections.abc import Sequence
+from typing import Any, Protocol
 
 MIN_PIN = 2  # one-byte operands recur by chance: cannot be placed
 SIEVE_MAX = 4096  # eliminated (seed, offset, needle, repl) keys kept
@@ -29,6 +30,17 @@ NEAR_COST = 400  # input bytes a find scans per window-set entry built (measured
 
 Cond = tuple[bytes, bytes, int | None]  # (op_a, op_b, result), encounter order
 Match = tuple[int, bytes, bytes]  # (offset, needle, repl), as redqueen stores
+Key = tuple[str, int, bytes, bytes]  # (seed hash, offset, needle, repl)
+
+
+class Taint(Protocol):
+    """A colorization region (``TaintRegion``): ``end`` inclusive."""
+
+    start: int
+    end: int
+
+
+Taints = Sequence[Taint] | None
 
 
 class Cause(enum.Enum):
@@ -46,7 +58,7 @@ def locate(data: bytes, operand: bytes) -> int:
     return first
 
 
-def _tainted(taints, off: int, n: int) -> bool:
+def _tainted(taints: Taints, off: int, n: int) -> bool:
     # Wholly inside one region colorization proved unread (end inclusive).
     end = off + n - 1
     return any(t.start <= off and end <= t.end for t in taints or ())
@@ -64,7 +76,7 @@ def _changed(parent: bytes, match: Match) -> list[int] | None:
     return [idx + j for j, b in enumerate(repl) if idx + j < n and parent[idx + j] != b]
 
 
-def _near(parent: bytes, touched: list[int], operand: bytes, cache: dict) -> bool:
+def _near(parent: bytes, touched: list[int], operand: bytes, cache: dict[int, set[bytes]]) -> bool:
     """Whether *operand* occurs in *parent* covering a *touched* offset.
 
     One set of width-w windows around the touched offsets per width, so
@@ -83,7 +95,7 @@ def _near(parent: bytes, touched: list[int], operand: bytes, cache: dict) -> boo
     return operand in windows
 
 
-def _pin(pins: bytearray, run: bytes, parent: bytes, operand: bytes, taints) -> None:
+def _pin(pins: bytearray, run: bytes, parent: bytes, operand: bytes, taints: Taints) -> None:
     # Pin the operand's window when it is placeable and the parent shares it.
     n = len(operand)
     if n < MIN_PIN:
@@ -94,7 +106,9 @@ def _pin(pins: bytearray, run: bytes, parent: bytes, operand: bytes, taints) -> 
     pins[off : off + n] = b"\x01" * n
 
 
-def _by_pair(changed: dict[int, list[int]], matches: Sequence[Match]) -> dict:
+def _by_pair(
+    changed: dict[int, list[int]], matches: Sequence[Match]
+) -> dict[tuple[bytes, bytes], list[int]]:
     # Both orientations: the swapped redqueen pass stores (op_b, op_a).
     by_pair: dict[tuple[bytes, bytes], list[int]] = {}
     for i in changed:
@@ -113,7 +127,7 @@ class _PinMask:
     pending * len(parent) > NEAR_COST * len(touched), is screened first.
     """
 
-    def __init__(self, run: bytes, parent: bytes, touched: list[int], taints) -> None:
+    def __init__(self, run: bytes, parent: bytes, touched: list[int], taints: Taints) -> None:
         self._run = run
         self._parent = parent
         self._touched = touched
@@ -144,7 +158,11 @@ class _PinMask:
 
 
 def doomed(
-    run: bytes, parent: bytes, conds: Sequence[Cond], matches: Sequence[Match], taints=()
+    run: bytes,
+    parent: bytes,
+    conds: Sequence[Cond],
+    matches: Sequence[Match],
+    taints: Taints = None,
 ) -> list[int]:
     """Indices of *matches* that rewrite a parent byte pinned before their compare.
 
@@ -164,7 +182,7 @@ def doomed(
     touched = [o for c in changed.values() for o in c]  # dups only cost a set probe
     mask = _PinMask(run, parent, touched, taints)
 
-    out = []
+    out: list[int] = []
     for op_a, op_b, result in conds:
         if not by_pair:
             break
@@ -222,7 +240,7 @@ class CandidateSieve:
     def __init__(self, identity: bytes, cap: int = SIEVE_MAX) -> None:
         self.identity = identity
         self._cap = cap
-        self._keys: OrderedDict[tuple, None] = OrderedDict()
+        self._keys: OrderedDict[Key, None] = OrderedDict()
         self.stats = {c.value: 0 for c in Cause}
 
     def __len__(self) -> int:
@@ -242,10 +260,10 @@ class CandidateSieve:
         if len(self._keys) > self._cap:
             self._keys.popitem(last=False)
 
-    def state_dict(self) -> dict:
+    def state_dict(self) -> dict[str, Any]:
         return {"identity": self.identity, "keys": list(self._keys)}
 
-    def load_state_dict(self, state: dict) -> None:
+    def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore; ignored for another build, malformed keys dropped."""
         if state.get("identity") != self.identity:
             return
