@@ -26,7 +26,7 @@ FREE = (8, b"FLD1", b"FLD2")
 PC = 0x401000
 PIN_PC = 0x400F00
 EQ_PIN = (b"MAGI", b"MAGI", PIN_PC)  # an equal compare: equal results are logged
-TARGET = (b"MAGX", PC)  # (program-side operand, site pc)
+TARGET = (b"MAGI", b"MAGX", PC)  # (needle, program-side operand, site pc)
 
 
 # ── patched ──────────────────────────────────────────────────────────
@@ -50,11 +50,11 @@ def test_patched_clips_past_end():
 
 def test_site_first_occurrence_either_orientation():
     conds = [(b"x1", b"x2", 1), (b"MAGX", b"MAGI", PC), (b"MAGI", b"MAGX", PC + 4)]
-    assert site(conds, DOOMED) == (b"MAGX", PC)
+    assert site(conds, DOOMED) == (b"MAGI", b"MAGX", PC)
 
 
 def test_site_without_compare_has_no_pc():
-    assert site([(b"x1", b"x2", 1)], DOOMED) == (b"MAGX", None)
+    assert site([(b"x1", b"x2", 1)], DOOMED) == (b"MAGI", b"MAGX", None)
 
 
 # ── witness ──────────────────────────────────────────────────────────
@@ -62,6 +62,20 @@ def test_site_without_compare_has_no_pc():
 
 def test_witness_site_fired_refutes():
     probe = [EQ_PIN, (b"MAGX", b"MAGX", PC)]
+    assert witness(probe, TARGET) is Verdict.REFUTED
+
+
+def test_regression_witness_unmoved_compare_is_not_refuted():
+    """fuzzgoat_tcg: 30/30 'refutations' still compared needle with repl at the
+    site. The patch stayed on the path but did not feed the compare: dead,
+    not a working patch (measured 2026-12-24)."""
+    probe = [EQ_PIN, (b"MAGI", b"MAGX", PC)]
+    assert witness(probe, TARGET) is Verdict.UNMOVED
+
+
+def test_witness_one_moved_firing_refutes():
+    """Adversarial: a site firing twice, once unmoved and once moved, is alive."""
+    probe = [EQ_PIN, (b"MAGX", b"MAGI", PC), (b"MAGX", b"MAGX", PC)]
     assert witness(probe, TARGET) is Verdict.REFUTED
 
 
@@ -81,8 +95,10 @@ def test_witness_without_equal_compares_is_unknown():
 
 
 def test_witness_without_pc_uses_operand():
-    assert witness([EQ_PIN, (b"zz", b"MAGX", None)], (b"MAGX", None)) is Verdict.REFUTED
-    assert witness([EQ_PIN, (b"zz", b"yy", None)], (b"MAGX", None)) is Verdict.CONFIRMED
+    nopc = (b"MAGI", b"MAGX", None)
+    assert witness([EQ_PIN, (b"zz", b"MAGX", None)], nopc) is Verdict.REFUTED
+    assert witness([EQ_PIN, (b"MAGI", b"MAGX", None)], nopc) is Verdict.UNMOVED
+    assert witness([EQ_PIN, (b"zz", b"yy", None)], nopc) is Verdict.CONFIRMED
 
 
 def test_witness_pc_beats_operand():
@@ -132,6 +148,18 @@ def test_refuted_suspect_stays_and_is_not_requeued():
     assert sieve.witness[Verdict.REFUTED.value] == 1
 
 
+def test_unmoved_suspect_is_disproved():
+    sieve, seed = _sieve_with_suspect()
+    key, _, _ = sieve.next_suspect()
+
+    sieve.settle(key, Verdict.UNMOVED)
+
+    assert not sieve.allows(seed, DOOMED)
+    assert sieve.stats[Cause.DISPROVED.value] == 1
+    assert sieve.stats[Cause.DOOMED.value] == 0
+    assert sieve.witness[Verdict.UNMOVED.value] == 1
+
+
 def test_unknown_suspect_can_be_requeued():
     sieve, seed = _sieve_with_suspect()
     key, _, _ = sieve.next_suspect()
@@ -147,7 +175,7 @@ def test_suspects_dedup_and_skip_eliminated():
     sieve, seed = _sieve_with_suspect()
     sieve.suspect(seed, SEED, DOOMED, TARGET)
     sieve.eliminate(seed, FREE, Cause.DISPROVED)
-    sieve.suspect(seed, SEED, FREE, (b"FLD2", None))
+    sieve.suspect(seed, SEED, FREE, (b"FLD1", b"FLD2", None))
 
     assert sieve.next_suspect()[0] == (seed, *DOOMED)
     assert sieve.next_suspect() is None

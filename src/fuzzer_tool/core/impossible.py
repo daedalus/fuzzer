@@ -17,13 +17,17 @@ Heuristic: an equal compare that does not dominate its successor (its
 result does not gate the path) pins bytes it should not. Verdicts are
 therefore per seed; other seeds still try the patch.
 
-So a doomed verdict is only a suspect until a witness run confirms it:
-the patched parent runs under cmplog, and the target compare site
-(its pc, else its program-side operand) still firing refutes it::
+So a doomed verdict is only a suspect until a witness run settles it:
+the patched parent runs under cmplog and the target compare site (its
+pc, else its program-side operand) is looked up::
 
-    doomed ─▶ suspect ─▶ probe(patched parent) ─┬ site silent ─▶ eliminate
-                                                ├ site fired  ─▶ cleared
-                                                └ no evidence ─▶ dropped
+    doomed ─▶ suspect ─▶ probe(patched parent) ─┬ site silent   ─▶ eliminate (doomed)
+                                                ├ site unmoved  ─▶ eliminate (disproved)
+                                                ├ site moved    ─▶ cleared
+                                                └ no evidence   ─▶ dropped
+
+Unmoved: the site still compared needle with repl, so the patch stayed
+on the path but does not feed the compare (fuzzgoat_tcg: 30 of 31 probes).
 """
 
 import enum
@@ -41,7 +45,7 @@ Cond = tuple[bytes, bytes, int | None]  # (op_a, op_b, result), encounter order
 Match = tuple[int, bytes, bytes]  # (offset, needle, repl), as redqueen stores
 Key = tuple[str, int, bytes, bytes]  # (seed hash, offset, needle, repl)
 SiteCond = tuple[bytes, bytes, int | None]  # (op_a, op_b, pc), encounter order
-Site = tuple[bytes, int | None]  # target compare: (program-side operand, pc)
+Site = tuple[bytes, bytes, int | None]  # target compare: (needle, program-side operand, pc)
 
 
 class Taint(Protocol):
@@ -65,7 +69,8 @@ class Verdict(enum.Enum):
     """What a witness run says about a doomed verdict."""
 
     CONFIRMED = "confirmed"  # target site silent: the patch leaves the path
-    REFUTED = "refuted"  # target site fired: the verdict was wrong
+    UNMOVED = "unmoved"  # site fired, still needle vs repl: patch does not feed it
+    REFUTED = "refuted"  # site fired with other operands: the patch moved it
     UNKNOWN = "unknown"  # the log cannot tell (empty, or no equal compare)
 
 
@@ -267,8 +272,8 @@ def site(conds: Sequence[SiteCond], match: Match) -> Site:
     _, needle, repl = match
     for op_a, op_b, pc in conds:
         if (op_a == needle and op_b == repl) or (op_a == repl and op_b == needle):
-            return repl, pc
-    return repl, None
+            return needle, repl, pc
+    return needle, repl, None
 
 
 def witness(probe: Sequence[SiteCond], target: Site) -> Verdict:
@@ -281,12 +286,17 @@ def witness(probe: Sequence[SiteCond], target: Site) -> Verdict:
     if not any(a == b for a, b, _ in probe):
         return Verdict.UNKNOWN
 
-    repl, pc = target
+    needle, repl, pc = target
     if pc is not None:
-        fired = any(c_pc == pc for _, _, c_pc in probe)
+        fired = [(a, b) for a, b, c_pc in probe if c_pc == pc]
     else:
-        fired = any(repl in (a, b) for a, b, _ in probe)
-    return Verdict.REFUTED if fired else Verdict.CONFIRMED
+        fired = [(a, b) for a, b, _ in probe if repl in (a, b)]
+    if not fired:
+        return Verdict.CONFIRMED
+
+    # Every firing still sees the unpatched pair: the patch never reached it.
+    old = {(needle, repl), (repl, needle)}
+    return Verdict.UNMOVED if all(pair in old for pair in fired) else Verdict.REFUTED
 
 
 class CandidateSieve:
@@ -346,6 +356,9 @@ class CandidateSieve:
         seed, off, needle, repl = key
         if verdict is Verdict.CONFIRMED:
             self.eliminate(seed, (off, needle, repl), Cause.DOOMED)
+            return
+        if verdict is Verdict.UNMOVED:
+            self.eliminate(seed, (off, needle, repl), Cause.DISPROVED)
             return
         if verdict is Verdict.REFUTED:
             self._cleared[key] = None
