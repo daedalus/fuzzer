@@ -2785,6 +2785,15 @@ corpus, which says the opposite: the map is close to exhausted. The two were
 not measured the same way, so neither reading is safe to cite until they are;
 `docs/TODO.md` carries the recheck.
 
+**First real campaign (2026-12-24):** 120,567 execs in one hour on the ASAN
+build, 0 crashes and 0 timeouts. The corpus grew 7 -> 37 seeds in the first
+minutes and then stopped; edges sat at 424 of 501 for the rest of the hour
+with `rate: 0.0 ed/kexec` and `P(stall): 100%`. cmplog logged 235.2k compare
+records and solved none of them — every compare in a sponge is on a whole
+64-bit word after full diffusion, so no operand traces back to an input
+field. The oracle is what this target is for; the search contributes
+nothing.
+
 Message input is capped at `KRAKKEN_DIFF_MAX_MSG` (320 B = two full rate
 blocks plus the padded final one) and the state at 256 B, because
 `direct_lite` runs in-process and an adversarial length would stall the
