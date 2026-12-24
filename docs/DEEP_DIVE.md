@@ -2700,6 +2700,66 @@ report (control first each time, Hard Rule 46). The codec the CPU lacks is never
 (`__builtin_cpu_supports` gate), since forcing one is SIGILL rather than a
 mismatch.
 
+### Vendored Krakken-2048 differential target (krakken_diff)
+
+`targets/krakken_diff.so` wraps the Krakken-2048 cryptanalysis challenge
+(`tools/vendor_krakken.sh` → `$FUZZ_VENDOR_ROOT/krakken/`), a 2048-bit
+SPN-ARX permutation (32 x 64-bit words, 8 rounds, 9 layers per round) in a
+sponge with a 1280-bit rate and 768-bit capacity. The reason to fuzz it is
+that the repository ships the construction three times: a scalar reference
+(`krakken.c`), a hand-written AVX2 twin (`krakken_multi.c`) and a separate
+streaming hasher (`tools/khash/`). `.so`-only, same shape as hash_simd_diff.
+
+One family per exec, selected by `(size + buf[0]) % 3`:
+
+| family | reference | under test |
+|---|---|---|
+| P | `krakken_permute_scalar_rounds` | `krakken_permute_avx2_rounds` |
+| H | `krakken_hash_scalar` | `krakken_hash_avx2` |
+| S | chunked sponge absorber in the harness | `krakken_hash_scalar`, one shot |
+
+Family S shares the permutation with its reference on purpose: what it tests
+is the sponge *framing* — absorb loop, padding, squeeze — across a chunk
+split the one-shot path never sees. It encodes the rate block explicitly
+little-endian, where `krakken.c` reads the state through a
+`union { uint64_t w[32]; uint8_t b[256]; }`, i.e. in host order; that is the
+upstream portability divergence rather than a finding, so family S is
+compiled out on a big-endian host.
+
+Family P takes its round count from `1 + size % 8`, so a disagreement
+arrives already localised to a round. Family H cycles the digest length
+through 32/159/160/161/192 — the squeeze boundary, where the padding logic
+branches. The AVX2 side is gated on `__builtin_cpu_supports("avx2")`,
+resolved once: forcing it on a CPU without AVX2 is SIGILL, which the runner
+cannot tell from a finding.
+
+**This is a slow target with flat coverage.** The scalar reference measures
+1.31 MB/s (~120 us per permutation), which is why only one family runs per
+exec; a measured run came in at 0.26 ms/exec in-target, 522 eps end-to-end,
+and 46 edges at 5% saturation over 4k execs. Branch-free ARX code gives the
+scheduler almost nothing to climb — the oracle is the value here, not the
+coverage signal. That also makes it a usable control target for A/Bs that
+ask what a scheduler does when coverage is dead (cf. `antifuzz_demo`,
+`order_sensitivity`).
+
+Message input is capped at `KRAKKEN_DIFF_MAX_MSG` (320 B = two full rate
+blocks plus the padded final one) and the state at 256 B, because
+`direct_lite` runs in-process and an adversarial length would stall the
+campaign rather than one test case. Both library TUs are compiled without
+the shim (Hard Rule 8) and link `-pthread`: the round-constant tables build
+behind a `pthread_once`.
+
+`tests/test_regression_krakken_diff_target.py` pins the wiring and
+falsifies all three oracles: one correct build (the control, asserted first
+— Hard Rule 46) and two with a single implementation deliberately broken,
+then the matrix of which family aborts in which build. Breaking the AVX2
+twin must abort P and H and leave S clean; breaking the one-shot sponge
+(`-Wl,--wrap`) must abort H and S and leave P clean.
+
+Upstream's own `make test` (7 published KAT vectors) and `make avx2-test`
+(16k reduced-round cases, 1k hashes) both pass at the pinned commit, so the
+target starts from a green oracle rather than a known divergence.
+
 ### Vendored Fuzzgoat target (fuzzgoat_read)
 
 `targets/fuzzgoat_read.c` wraps Fuzzgoat (`tools/vendor_fuzzgoat.sh` →

@@ -569,6 +569,14 @@ Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
 - [x] **`crypto_consts` ML-DSA zetas** — shipped (2026-12-12): `CryptoAlgo.MLDSA`, `arm_crypto` arms `mldsa_sig_mutate`. ML-KEM zetas shipped too (`CryptoAlgo.MLKEM`; narrows `ntt_poly_mutate`). ML-KEM key mutator shipped too (`mlkem_key_mutate`, armed by `CryptoAlgo.MLKEM`). Open: an ML-KEM target (`pqc` has none; mlkem-native or pq-crystals `kyber/ref`) and seeds; ek/dk not at the input tail are missed.
 - Skip: Keccak, C-vs-Rust differential, per-exec Python reference.
 
+## Krakken-2048 port candidates (2026-12-24, effjy/krakken-cryptanalysis-challenge @ 5d2e42a)
+Details: `docs/port-backlog.md` §K, `docs/DEEP_DIVE.md` §Vendored Krakken-2048 differential target. `krakken_diff` + `tools/vendor_krakken.sh` shipped 2026-12-24. Ranked:
+- [ ] **`krakken_faster_lattitude_3.c` as a fourth implementation** (K2) — 871 lines, wired into neither upstream's Makefile nor its AVX2 comparison test, so the least-exercised of the four and the likeliest to differ. One object in `compile_krakken_objects`, one arm in family P.
+- [ ] **krakken_diff campaign** — no yield measured yet: 4k-exec smoke run only (0 crashes, 46 edges, 5% saturation, 522 eps). Run it to a real budget on the ASAN build and record edges/crashes; the honest prior is low (upstream's own `make avx2-test` already passes 16k reduced-round cases).
+- [ ] **khash streaming target** (K4) — point family S's oracle at upstream's real streaming hasher (`tools/khash/`, 64 KiB read buffer, own `pending`/`used` carry) instead of the harness-side absorber; needs `fmemopen` for its `FILE*` interface.
+- [ ] **KAT-oracle target** (K3) — the 7 published vectors as a crash-on-mismatch invariant, the 0/1/159/160/161-byte cases as seeds. Cheap, but only catches a build or toolchain fault: it tests the vendored tree against itself.
+- Skip (see port-backlog §K): the collision experiment, the `verify*.py` source scrapers, the 20 research ledgers, a dictionary.
+
 ## ECDSA curve mutators (2026-12-12)
 - [x] **`ecdsa_sig_mutate` / `ec_point_mutate`** — shipped (DEEP_DIVE §In-tree target format mutators). Open: (a) compressed-point sites (02/03 sniff is ~50% false positive); (b) libsecp256k1 52-bit limb detection; (c) measure on `secp256k1_read.c` and `openssl_read.c` against `ecdsa_field_mutate` / `x509_field_mutate`; (d) a point behind ≥ 64 `0x04` bytes is missed (scan cap).
 - [ ] **ECDSA nonce oracle follow-ups** (2026-12-21) — shipped `targets/ecdsa_nonce_oracle.c` + `tools/nonce_audit.py` (DEEP_DIVE §ECDSA nonce oracle target). Open: (a) campaign on `ecdsa_nonce_oracle_noasan.so`, record edges/crashes; (b) A/B `dictionaries/ecdsa.dict` (Hard Rule 59); (c) ECSchnorr/ECDAA/SM2 signers need swtpm or a reference implementation: outside the ECDSA RFC 6979 vector the extractors are only checked against their own equations.
