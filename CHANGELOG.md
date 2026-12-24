@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Redqueen matches used mutant offsets** (`FuzzRound._scan_operand`): matches are stored on the parent and replayed on its copies, but were located in the mutant; on `fuzzgoat_read_tcg.so` 0 of 6815 sat at their parent offset. Now scanned in the parent, with the parent's taints.
 - **Ptrace runs dropped as `exec timeout`** (`services/runner.py`): a garbage collection in the forked child, before `exec`, could outlast the 1 s start cap on a big heap and ran the parent's finalizers. GC is off in that child.
 - **Byte sensitivity** (`core/analyzers/analyzer_sensitivity.py`): the perturbed byte always differs from the original; 1 in 256 execs re-ran the seed and scored the byte 0.
 - **SIMD probe speed** (`afl_shim.c`, opt-in `__AFL_PROBE_ISA`): the lost-claim fix cost 5-13% on deep probes; the retry now redoes the run out of line, back at the earlier speed (ledger #228-#229). Default build unchanged.

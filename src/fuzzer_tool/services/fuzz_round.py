@@ -673,7 +673,8 @@ class FuzzRound:
         # path, so an operand found there is coincidence, not
         # input-to-state. See _colorize_seed(). Cached only: executing here
         # would overwrite this round's coverage before _scan_coverage.
-        taints = f._cached_taints(self._mutated)
+        # The parent's: matches are stored on it and replayed on its copies.
+        taints = f._cached_taints(self._data)
         _pending = f._cmplog.pending_new_pairs() if self._meta is not None else []
         if not _pending:
             return
@@ -683,7 +684,7 @@ class FuzzRound:
             if len(op_a) < 2 or (op_a, op_b) in seen:
                 continue
 
-            # Pass 1: find op_a literally in mutated input (original redqueen)
+            # Pass 1: find op_a literally in the parent (original redqueen)
             matched = self._scan_operand(op_a, op_b, matches, seen, taints)
             if len(matches) >= MATCH_CAP:
                 break
@@ -703,8 +704,12 @@ class FuzzRound:
         f._cmplog.consume_new_pairs(_consumed)
 
     def _scan_operand(self, needle: bytes, repl: bytes, matches: list, seen: set, taints) -> bool:
-        """Append every untainted ``needle`` occurrence; True if any was found."""
-        mutated = self._mutated
+        """Append every untainted ``needle`` occurrence in the parent; True if any.
+
+        Parent offsets: matches go on the parent's meta and replay on its
+        copies (``_rq_replay_matches``), so a mutant offset rarely holds.
+        """
+        mutated = self._data
         pos = 0
         matched = False
         while pos <= len(mutated) - len(needle):

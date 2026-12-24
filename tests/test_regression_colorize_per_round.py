@@ -23,7 +23,8 @@ def _scan_round(taints) -> tuple[MagicMock, list]:
     f = MagicMock()
     f._cached_taints.return_value = taints
     f._cmplog.pending_new_pairs.return_value = [(OPERAND, b"WXYZ")]
-    r = FuzzRound(f, SEED)
+    # The scan reads the parent (matches replay on it); the mutant equals it here.
+    r = FuzzRound(f, MUTANT)
     r._meta = {}
     r._mutated = MUTANT
     matches: list = []
