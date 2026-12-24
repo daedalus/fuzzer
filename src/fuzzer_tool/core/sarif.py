@@ -6,6 +6,9 @@ One result per crash cluster, anchored on the first project frame::
                                                                          ├─► result
     exploitability ─► level, security-severity ─► rule ──────────────────┘
 
+S-box integrity findings (``sbox_integrity.check_target``) come first, one
+result each, anchored on the table's byte offset in the scanned image.
+
 Pure: dicts in, dict out. Reading sidecars and writing the file is
 ``services.sarif_export``'s job.
 """
@@ -19,6 +22,7 @@ from typing import Any
 
 from fuzzer_tool import __version__
 from fuzzer_tool.core.sanitizer import Frame, report_stacks
+from fuzzer_tool.core.sbox_integrity import SboxFinding, describe
 
 SARIF_VERSION = "2.1.0"
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -27,6 +31,8 @@ SRCROOT = "SRCROOT"  # uriBaseId the consumer resolves to its checkout
 MAX_RESULTS = 5000  # GitHub code scanning per-run cap
 FINGERPRINT_KEY = "crashCluster/v1"
 UNKNOWN_RULE = "crash/unknown"
+SBOX_RULE = "sbox/corrupted"
+SBOX_FINGERPRINT_KEY = "sboxFinding/v1"
 
 # Sanitizer runtime frames: never the bug's site.
 _RUNTIME_PREFIXES = ("__asan", "__interceptor_", "__sanitizer", "__ubsan", "__msan", "__tsan")
@@ -49,6 +55,7 @@ _TIERS: dict[str, tuple[Level, float]] = {
     "LOW": (Level.NOTE, 3.0),
 }
 _DEFAULT_TIER = (Level.WARNING, 5.0)
+_SBOX_TIER = (Level.ERROR, 7.0)  # weakened cipher: GitHub "high" band
 _TIER_RANK = {t: i for i, t in enumerate(_TIERS)}
 
 # Crash .json sidecar: heterogeneous JSON.
@@ -168,6 +175,31 @@ def _result(side: Sidecar, src_root: str, rules: dict[str, dict[str, Any]]) -> d
     return res
 
 
+def _sbox_result(f: SboxFinding, src_root: str, rules: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """One SARIF result for a corrupted table; registers ``SBOX_RULE``."""
+    level, score = _SBOX_TIER
+    _add_rule(rules, SBOX_RULE, level, score)
+
+    # Fingerprint on the file name: library paths differ between machines.
+    fingerprint = f"{posixpath.basename(f.image)}:{f.name}:{f.offset:#x}"
+    phys = {"artifactLocation": _artifact(f.image, src_root), "region": {"byteOffset": f.offset}}
+    return {
+        "ruleId": SBOX_RULE,
+        "ruleIndex": list(rules).index(SBOX_RULE),
+        "level": level.value,
+        "message": {"text": describe(f)},
+        "locations": [{"physicalLocation": phys}] if f.image else [],
+        "partialFingerprints": {SBOX_FINGERPRINT_KEY: fingerprint},
+        "properties": {
+            "table": f.name,
+            "entries": list(f.entries),
+            "bijective": f.bijective,
+            "uniformity": f.uniformity,
+            "ref_uniformity": f.ref_uniformity,
+        },
+    }
+
+
 def _add_rule(rules: dict[str, dict[str, Any]], rule_id: str, level: Level, score: float) -> None:
     """Register *rule_id*; its severity is the highest of its results."""
     rule = rules.get(rule_id)
@@ -241,22 +273,27 @@ def _top_clusters(sidecars: Iterable[Sidecar], k: int) -> list[Sidecar]:
     return [v[2] for v in sorted(best.values(), key=lambda v: v[:2])[:k]]
 
 
-def build_sarif(sidecars: Iterable[Sidecar], src_root: str) -> dict[str, Any]:
+def build_sarif(
+    sidecars: Iterable[Sidecar], src_root: str, sbox: Iterable[SboxFinding] = ()
+) -> dict[str, Any]:
     """SARIF log for crash *sidecars* (``CrashMetadata.to_dict()`` shape).
 
     Args:
         sidecars: Crash sidecar dicts; a ``crash_input`` key names the input.
         src_root: Absolute source root frames are made relative to; "" keeps
             absolute ``file://`` URIs.
+        sbox: S-box integrity findings; listed before crashes.
 
     Returns:
-        SARIF 2.1.0 log: one run, one result per cluster, most severe first,
-        at most ``MAX_RESULTS``.
+        SARIF 2.1.0 log: one run, S-box findings then one result per crash
+        cluster, most severe first, at most ``MAX_RESULTS`` in all.
     """
     src_root = posixpath.normpath(src_root) if src_root else ""
 
     rules: dict[str, dict[str, Any]] = {}
-    results = [_result(s, src_root, rules) for s in _top_clusters(sidecars, MAX_RESULTS)]
+    results = [_sbox_result(f, src_root, rules) for f in list(sbox)[:MAX_RESULTS]]
+    room = MAX_RESULTS - len(results)
+    results += [_result(s, src_root, rules) for s in _top_clusters(sidecars, room)]
 
     run: dict[str, Any] = {
         "tool": {

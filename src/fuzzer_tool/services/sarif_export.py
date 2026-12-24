@@ -8,14 +8,23 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from fuzzer_tool.adapters.filesystem import CRASH_SIDECAR_GLOB, iter_crash_sidecars
 from fuzzer_tool.core.sarif import build_sarif
+from fuzzer_tool.core.sbox_integrity import SboxFinding
 
 
-def export_sarif(crashes_dir: str | Path, out_path: str | Path, src_root: str) -> int:
-    """Write the SARIF log of *crashes_dir* to *out_path*; return the result count.
+def export_sarif(
+    crashes_dir: str | Path,
+    out_path: str | Path,
+    src_root: str,
+    sbox: Iterable[SboxFinding] = (),
+) -> int:
+    """Write the SARIF log of *crashes_dir* (plus S-box *sbox* findings) to *out_path*.
+
+    Returns the result count.
 
     The file is written to a dot-temp and renamed, so a reader never sees a
     half-written log.
@@ -32,7 +41,7 @@ def export_sarif(crashes_dir: str | Path, out_path: str | Path, src_root: str) -
         raise ValueError(f"SARIF output would overwrite crash sidecar {out}")
 
     root = os.path.abspath(src_root) if src_root else ""
-    doc = build_sarif(iter_crash_sidecars(Path(crashes_dir)), root)
+    doc = build_sarif(iter_crash_sidecars(Path(crashes_dir)), root, sbox)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.name}.tmp")

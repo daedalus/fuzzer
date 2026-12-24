@@ -1790,6 +1790,9 @@ def data_ranges(elf: bytes) -> DataRanges | None:
 _SHT_DYNAMIC = 6
 _DT_NULL = 0
 _DT_NEEDED = 1
+_DT_RPATH = 15
+_DT_RUNPATH = 29
+_DT_STR_TAGS = (_DT_NEEDED, _DT_RPATH, _DT_RUNPATH)  # d_val is a .dynstr offset
 _DYN_ENTRY = 16  # Elf64_Dyn: d_tag u64, d_val u64
 _SHDR_FULL = 64  # Elf64_Shdr through sh_entsize: sh_link (+40) must be in the entry
 
@@ -1799,6 +1802,46 @@ def needed_libs(elf: bytes) -> tuple[bytes, ...] | None:
 
     None when malformed; ``()`` for a static image without ``.dynamic``.
     """
+    found = _dyn_strings(elf)
+    if found is None:
+        return None
+    return tuple(found.get(_DT_NEEDED, ()))
+
+
+def runpaths(elf: bytes) -> tuple[bytes, ...] | None:
+    """Library search dirs from DT_RUNPATH, else DT_RPATH, in order.
+
+    Example: ``-rpath /opt/a:$ORIGIN/lib`` -> ``(b"/opt/a", b"$ORIGIN/lib")``.
+    Tokens such as ``$ORIGIN`` are left for the caller. None when malformed.
+    """
+    found = _dyn_strings(elf)
+    if found is None:
+        return None
+
+    # The loader ignores DT_RPATH when DT_RUNPATH is present.
+    raw = found.get(_DT_RUNPATH) or found.get(_DT_RPATH) or []
+    return tuple(d for entry in raw for d in entry.split(b":") if d)
+
+
+class RunpathKind(enum.Enum):
+    """Which tag ``runpaths`` read: decides its place in the loader's search."""
+
+    RPATH = "rpath"  # DT_RPATH: searched before LD_LIBRARY_PATH
+    RUNPATH = "runpath"  # DT_RUNPATH: searched after it
+
+
+def runpath_kind(elf: bytes) -> RunpathKind | None:
+    """Tag behind ``runpaths(elf)``; None without search dirs or when malformed."""
+    found = _dyn_strings(elf)
+    if not found:
+        return None
+    if found.get(_DT_RUNPATH):
+        return RunpathKind.RUNPATH
+    return RunpathKind.RPATH if found.get(_DT_RPATH) else None
+
+
+def _dyn_strings(elf: bytes) -> dict[int, list[bytes]] | None:
+    """String-valued ``.dynamic`` entries by tag; ``{}`` for a static image, None if malformed."""
     if not _elf64_le(elf):
         return None
     n = len(elf)
@@ -1822,21 +1865,21 @@ def needed_libs(elf: bytes) -> tuple[bytes, ...] | None:
         s_off, s_size = struct.unpack_from("<QQ", elf, e_shoff + link * e_shentsize + 24)
         if not _payload_in_bounds(n, s_off, s_size):
             return None
-        return _dyn_needed(elf, d_off, d_off + d_size, s_off, s_off + s_size)
-    return ()
+        return _dyn_walk(elf, d_off, d_off + d_size, s_off, s_off + s_size)
+    return {}
 
 
-def _dyn_needed(elf: bytes, pos: int, end: int, s_off: int, s_end: int) -> tuple[bytes, ...]:
-    """Walk Elf64_Dyn entries up to DT_NULL, collecting DT_NEEDED names."""
-    out = []
+def _dyn_walk(elf: bytes, pos: int, end: int, s_off: int, s_end: int) -> dict[int, list[bytes]]:
+    """Walk Elf64_Dyn entries up to DT_NULL, collecting ``_DT_STR_TAGS`` strings."""
+    out: dict[int, list[bytes]] = {}
     while pos + _DYN_ENTRY <= end:
         tag, val = struct.unpack_from("<QQ", elf, pos)
         pos += _DYN_ENTRY
         if tag == _DT_NULL:
             break
-        if tag == _DT_NEEDED and val < s_end - s_off:
-            out.append(_cstr(elf, s_off + val, s_end))
-    return tuple(out)
+        if tag in _DT_STR_TAGS and val < s_end - s_off:
+            out.setdefault(tag, []).append(_cstr(elf, s_off + val, s_end))
+    return out
 
 
 def _word_is_noise(value: int, width: int) -> bool:
@@ -1874,6 +1917,21 @@ def word_section_spans(elf: bytes) -> list[tuple[int, int]]:
             continue
         spans.append((offset, min(offset + size, n)))
     return spans
+
+
+def exec_section_spans(elf: bytes) -> list[tuple[int, int]]:
+    """File ``[start, end)`` of each executable PROGBITS section wholly inside the image.
+
+    Example: ``[(0x1040, 0x1185)]`` for a small binary's ``.text`` (plus ``.plt``,
+    ``.init``...). A section cut by truncation is skipped, not clamped: no
+    span the linker never wrote. Non-ELF / malformed -> [].
+    """
+    n = len(elf)
+    return [
+        (off, off + size)
+        for _name, _addr, off, size in _iter_exec_sections(elf)
+        if size and off + size <= n
+    ]
 
 
 def _collect_words(section: bytes, size: int, words: set[int]) -> None:

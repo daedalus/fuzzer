@@ -124,3 +124,15 @@ def test_regression_data_ranges_unnamed_sections():
     cut = img.off[".shstrtab"] - 1
 
     assert elf.data_ranges(bytes(img.data[:cut])) is None
+
+
+def test_regression_exec_spans_skip_cut_section():
+    """TLC NoPhantom: a code section cut by truncation came back clamped,
+    ``(1312, 1313)`` for the built ``(1312, 1344)``; spans now cover whole sections only."""
+    img = tla_elf.build("first", tla_elf.ENT_FULL)
+    built = tla_elf.expected(img)["exec_section_spans"]
+    lo, hi = built[0]
+
+    assert elf.exec_section_spans(img.data) == built  # control: uncut image
+    assert elf.exec_section_spans(img.data[: lo + 1]) == []
+    assert elf.exec_section_spans(img.data[:hi]) == [built[0]]

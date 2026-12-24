@@ -2924,6 +2924,7 @@ class Fuzzer:
 
         # Crypto tables in the target's data sections; resolves --hlx-algo auto.
         self._sniff_crypto()
+        self._check_sboxes()
 
         # Cmplog: comparison tracing via LD_PRELOAD
         self._cmplog = None
@@ -11106,6 +11107,19 @@ class Fuzzer:
             return
         self.hlx_algo = resolve_hlx(self.hlx_algo, self.crypto_algos)
         print(f"[*] --hlx-algo auto -> {self.hlx_algo or 'off (no MD5/SHA-1/SHA-256 tables)'}")
+
+    def _check_sboxes(self) -> None:
+        """Report near-copies of known S-boxes once at startup.
+
+        A table a few entries off AES / PRESENT / Skipjack F breaks the
+        cipher for every key; no exec can show it. Example line:
+        ``[!] S-box integrity: aes at file offset 0x2010: entries [0x10] ...``.
+        """
+        from fuzzer_tool.core.sbox_integrity import check_target, describe  # noqa: PLC0415
+
+        self.sbox_findings = check_target(self.target)
+        for finding in self.sbox_findings:
+            print(f"[!] S-box integrity: {describe(finding)}")
 
     def _merge_profile_dictionary(self) -> None:
         """Fold the target profile's token channels into ``self.dictionary``.

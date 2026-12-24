@@ -59,6 +59,8 @@ GUARDS = ("__start___sancov_guards", "__stop___sancov_guards")
 GUARD_BYTES = 8
 GLIBC = b"GLIBC_2.34"
 LIBC = b"libc.so.6"
+RUNPATH = b"/opt/lib:$ORIGIN/lib"
+DT_NEEDED, DT_RUNPATH = 1, 29
 BUILD_ID = bytes(range(1, 21))
 RODATA = struct.pack("<QQ", 0x0A1A0A0D474E5089, 0xDEADBEEFCAFEBABE)
 DATA = struct.pack("<QQ", 0x1122334455667788, 0x0123456789ABCDEF)
@@ -136,12 +138,13 @@ def _payloads(img: Image, tail: str) -> None:
     img.place(".note.gnu.build-id", note, 4)
     img.place(".interp", b"/lib/ld.so\x00", 1)
 
-    dynstr, dat = _strtab([LIBC.decode(), "puts", "exported", GLIBC.decode()])
+    dynstr, dat = _strtab([LIBC.decode(), "puts", "exported", GLIBC.decode(), RUNPATH.decode()])
     img.place(".dynstr", dynstr, 1)
     dyn_rows = [(dat["puts"], _GLOBAL_FUNC, 0, 0, 0)]
     dyn_rows.append((dat["exported"], _GLOBAL_FUNC, idx[".text"], img.addr(".text") + 8, 4))
     img.place(".dynsym", _syms(dyn_rows))
-    img.place(".dynamic", struct.pack("<QQQQ", 1, dat[LIBC.decode()], 0, 0))
+    dyn = (DT_NEEDED, dat[LIBC.decode()], DT_RUNPATH, dat[RUNPATH.decode()], 0, 0)
+    img.place(".dynamic", struct.pack("<6Q", *dyn))
     vernaux = struct.pack("<IHHII", 0, 0, 2, dat[GLIBC.decode()], 0)
     img.place(".gnu.version_r", struct.pack("<HHIII", 1, 1, dat[LIBC.decode()], 16, 0) + vernaux)
     img.place(".rela.plt", struct.pack("<QQQ", img.addr(".got"), (1 << 32) | 7, 0))
@@ -276,7 +279,10 @@ READERS: dict[str, Reader] = {
     "plt_map": Reader(lambda b, p, i: elf.plt_map(b), ({},), lambda r: sorted(r.items())),
     "data_ranges": Reader(lambda b, p, i: elf.data_ranges(b), norm=_dr),
     "needed_libs": Reader(lambda b, p, i: elf.needed_libs(b), (None, ()), _list),
+    "runpaths": Reader(lambda b, p, i: elf.runpaths(b), (None, ()), _list),
+    "runpath_kind": Reader(lambda b, p, i: elf.runpath_kind(b)),
     "word_section_spans": Reader(lambda b, p, i: elf.word_section_spans(b), ([],)),
+    "exec_section_spans": Reader(lambda b, p, i: elf.exec_section_spans(b), ([],)),
     "find_load_segment": Reader(lambda b, p, i: elf.find_load_segment(b, i.addr(".text"))),
     "find_text_section": Reader(lambda b, p, i: elf._find_text_section(b)),
     "exec_sections": Reader(lambda b, p, i: list(elf._iter_exec_sections(b)), ([],)),
@@ -311,7 +317,10 @@ def expected(img: Image) -> dict[str, object]:
         "plt_map": [("puts", img.addr(".plt"))],
         "data_ranges": ([(img.addr(".data"), len(DATA))], False),
         "needed_libs": [LIBC],
+        "runpaths": RUNPATH.split(b":"),
+        "runpath_kind": elf.RunpathKind.RUNPATH,
         "word_section_spans": span,
+        "exec_section_spans": [(o[".text"], o[".text"] + TEXT_LEN), (o[".plt"], o[".plt"] + 16)],
         "find_load_segment": (BASE, n, n),
         "find_text_section": (TEXT, text, TEXT_LEN),
         "exec_sections": [
@@ -364,8 +373,8 @@ def _subset(got, want, declines) -> bool:
 
 
 def _spans_ok(kind: str, got, n: int) -> bool:
-    """word_section_spans promises spans clamped to the image."""
-    if kind != "word_section_spans" or not isinstance(got, list):
+    """word/exec_section_spans promise spans clamped to the image."""
+    if kind not in ("word_section_spans", "exec_section_spans") or not isinstance(got, list):
         return True
     return all(0 <= lo <= hi <= n for lo, hi in got)
 

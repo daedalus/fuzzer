@@ -15,7 +15,9 @@ Useful as a keyed, length-preserving bijection for mutation operators
 
 from __future__ import annotations
 
-from fuzzer_tool.core.rand_pool import get_default_rand_pool
+import random
+
+from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 
 BLOCK_SIZE = 8
 KEY_SIZE = 10
@@ -435,7 +437,7 @@ def skipjack_unpermute(data: bytes, key: bytes) -> bytes:
     return bytes(out)
 
 
-def skipjack_scramble(data: bytes, rng=None) -> bytes:
+def skipjack_scramble(data: bytes, rng: RandPool | random.Random | None = None) -> bytes:
     """Mutation-operator entry point: keyed, length-preserving byte scramble.
 
     Draws a fresh 80-bit key from *rng* (a ``RandPool`` or stdlib

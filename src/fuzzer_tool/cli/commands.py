@@ -1776,15 +1776,7 @@ def cmd_fuzz(args):
             Path(args.report).write_text(report)
             print(f"[*] Report saved to {args.report}")
 
-    sarif = getattr(args, "sarif", None)
-    if sarif is not None:
-        from fuzzer_tool.services.sarif_export import export_sarif
-
-        try:
-            n = export_sarif(crashes_dir, sarif, getattr(args, "sarif_src_root", ""))
-            print(f"[*] SARIF: {n} result(s) -> {sarif}")
-        except ValueError as e:
-            print(f"[-] {e}", file=sys.stderr)
+    _fuzz_sarif(args, fuzzer, crashes_dir)
 
     if plot_graph_path is not None:
         from fuzzer_tool.core.plotting import generate_html_report
@@ -2729,6 +2721,22 @@ def _replay_exec(args, data, env):
         if tmp_dir and tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)
     return returncode, stderr
+
+
+def _fuzz_sarif(args, fuzzer, crashes_dir: str) -> None:
+    """``fuzz --sarif``: crashes plus the run's S-box integrity findings."""
+    sarif = getattr(args, "sarif", None)
+    if sarif is None:
+        return
+
+    from fuzzer_tool.services.sarif_export import export_sarif
+
+    sbox = getattr(fuzzer, "sbox_findings", ())
+    try:
+        n = export_sarif(crashes_dir, sarif, getattr(args, "sarif_src_root", ""), sbox)
+        print(f"[*] SARIF: {n} result(s) -> {sarif}")
+    except ValueError as e:
+        print(f"[-] {e}", file=sys.stderr)
 
 
 def cmd_sarif(args):
