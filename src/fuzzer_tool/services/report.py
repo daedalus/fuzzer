@@ -173,6 +173,7 @@ def generate_report(fuzzer, corpus_dir: str, crashes_dir: str) -> str:
     sections.append(_edge_lifetimes(fuzzer))
     sections.append(_corpus_health(fuzzer))
     sections.append(_corpus_overview(fuzzer, corpus_dir))
+    sections.append(_sbox_integrity(fuzzer))
     sections.append(_crash_analysis(fuzzer, crashes_dir))
     sections.append(_crash_signatures(fuzzer))
     sections.append(_crash_exploitability(fuzzer, crashes_dir))
@@ -1925,6 +1926,16 @@ def _shim_health(f) -> str:
     if not issues:
         return ""
     return "\n".join(["", "--- Shim Health ---", *(f"  [!] {x}" for x in issues)])
+
+
+def _sbox_integrity(f) -> str:
+    """Corrupted S-boxes / AES T-tables found at startup; empty when none or never checked."""
+    from fuzzer_tool.core.sbox_integrity import describe  # noqa: PLC0415
+
+    findings = getattr(f, "sbox_findings", ())
+    if not findings:
+        return ""
+    return "\n".join(["", "--- S-box Integrity ---", *(f"  [!] {describe(x)}" for x in findings)])
 
 
 def _runtime_performance(f) -> str:

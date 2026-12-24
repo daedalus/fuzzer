@@ -283,3 +283,41 @@ def test_fuzzer_clean_sbox_prints_nothing(tmp_path, capsys):
 
     assert f.sbox_findings == []
     assert "S-box integrity:" not in capsys.readouterr().out
+
+
+# ---- run report ----
+
+
+def test_report_section_lists_findings(tmp_path):
+    from types import SimpleNamespace
+
+    from fuzzer_tool.core.sbox_integrity import describe
+    from fuzzer_tool.services.report import _sbox_integrity
+
+    findings = check_target(_build(tmp_path, _flip(AES, 0x10), _flip(AES, 0x80)))
+
+    text = _sbox_integrity(SimpleNamespace(sbox_findings=findings))
+
+    assert "--- S-box Integrity ---" in text
+    for finding in findings:
+        assert f"  [!] {describe(finding)}" in text
+
+
+@pytest.mark.parametrize("f", [{"sbox_findings": []}, {}], ids=["clean", "never-checked"])
+def test_falsify_report_section_empty_without_findings(f):
+    from types import SimpleNamespace
+
+    from fuzzer_tool.services.report import _sbox_integrity
+
+    assert _sbox_integrity(SimpleNamespace(**f)) == ""
+
+
+def test_generate_report_includes_sbox_section(tmp_path):
+    from fuzzer_tool.services.report import generate_report
+
+    f = _fuzzer(tmp_path, _build(tmp_path, _flip(AES, 0x10)))
+
+    report = generate_report(f, str(tmp_path / "corpus"), str(tmp_path / "crashes"))
+
+    assert "--- S-box Integrity ---" in report
+    assert "entries [0x10]" in report
