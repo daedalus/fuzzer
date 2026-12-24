@@ -1,0 +1,205 @@
+"""S-box integrity check: near-copies of known cipher S-boxes in a target.
+
+A cipher implementation whose S-box differs from the published table in a
+few entries is broken for every key, and usually silently: encryption still
+round-trips if the inverse table was derived from the corrupted one. This
+scans the target's data sections (``elf.word_section_spans``) for tables
+that are close to, but not equal to, a known S-box::
+
+    .rodata: 63 7c 77 7b f2 6b 6f c5 30 01 67 2b ... 76 | ca 82 ...
+                                              ^^ entry 0x0a: 0x67 expected
+
+Search is O(image) per reference: a copy with at most ``k`` bad entries
+leaves one of ``k + 1`` disjoint reference chunks intact (pigeonhole), so
+``bytes.find`` on each chunk yields every candidate offset; numpy then
+compares the whole window. Exact copies are clean and not reported.
+
+Each finding carries the bad entry indices, whether the table is still a
+permutation, and its differential uniformity (max DDT entry over nonzero
+input differences) beside the reference's: a non-bijective S-box maps some
+nonzero difference to zero, the property impossible differentials rely on.
+
+Scans the target image only, not the shared libraries it links.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import NamedTuple
+
+import numpy as np
+from numpy.typing import NDArray
+
+from fuzzer_tool.core.elf import word_section_spans
+from fuzzer_tool.core.skipjack import F_TABLE
+
+log = logging.getLogger(__name__)
+
+_AES_POLY = 0x11B  # x^8 + x^4 + x^3 + x + 1 (FIPS 197 §4.2)
+_AES_AFFINE = 0x63  # FIPS 197 §5.1.1 affine constant
+_AES_GENERATOR = 3
+_BYTE_VALUES = 256
+# PRESENT 4-bit S-box (Bogdanov et al., CHES 2007), one entry per byte.
+_PRESENT = bytes.fromhex("0c05060b09000a0d030e0f0804070102")
+
+# A near-copy may differ in at most size // 32 entries (8 of 256, 1 of 16):
+# beyond that it is another table, not a corrupted one.
+_MAX_BAD_DIVISOR = 32
+
+
+class SboxFinding(NamedTuple):
+    """One corrupted copy of a reference S-box."""
+
+    name: str
+    offset: int  # file offset of the table's first entry
+    entries: tuple[int, ...]  # indices that differ from the reference
+    bijective: bool
+    uniformity: int
+    ref_uniformity: int
+
+
+def _aes_sbox() -> bytes:
+    """FIPS 197 S-box: GF(2^8) inverse, then the affine map.
+
+    Example: entry 0x00 -> 0x63, entry 0x01 -> 0x7c.
+    """
+    # exp/log tables over generator 3.
+    exp = [0] * _BYTE_VALUES
+    log_ = [0] * _BYTE_VALUES
+    value = 1
+    for power in range(_BYTE_VALUES - 1):
+        exp[power] = value
+        log_[value] = power
+        value ^= value << 1  # multiply by 3 = x + 1
+        if value & 0x100:
+            value ^= _AES_POLY
+
+    out = bytearray(_BYTE_VALUES)
+    for x in range(_BYTE_VALUES):
+        inv = 0 if x == 0 else exp[(_BYTE_VALUES - 1 - log_[x]) % (_BYTE_VALUES - 1)]
+        # b ^ rotl(b,1) ^ rotl(b,2) ^ rotl(b,3) ^ rotl(b,4) ^ 0x63
+        rot = inv
+        for shift in range(1, 5):
+            rot ^= ((inv << shift) | (inv >> (8 - shift))) & 0xFF
+        out[x] = rot ^ _AES_AFFINE
+    return bytes(out)
+
+
+def _inverse(table: bytes) -> bytes:
+    out = bytearray(len(table))
+    for index, value in enumerate(table):
+        out[value] = index
+    return bytes(out)
+
+
+_AES = _aes_sbox()
+
+#: Reference S-boxes, one byte per entry (sizes are powers of two).
+REFERENCES: dict[str, bytes] = {
+    "aes": _AES,
+    "aes_inv": _inverse(_AES),
+    "present": _PRESENT,
+    "skipjack_f": bytes(F_TABLE),
+}
+
+
+def _uniformity(table: bytes) -> int:
+    """Max DDT entry over nonzero input differences.
+
+    Example: AES -> 4. Entries are bytes, so DDT rows are 256 wide whatever
+    the table size; a corrupted 4-bit table may hold values above 15.
+    """
+    s = np.frombuffer(table, dtype=np.uint8).astype(np.intp)
+    x = np.arange(s.size)
+    dx = x[1:, None]
+    out = s[x[None, :] ^ dx] ^ s[None, :]
+    keys = (dx - 1) * _BYTE_VALUES + out
+    return int(np.bincount(keys.ravel()).max(axis=0))
+
+
+_REF_UNIFORMITY = {name: _uniformity(table) for name, table in REFERENCES.items()}
+
+
+def _chunks(size: int, max_bad: int) -> list[tuple[int, int]]:
+    """``max_bad + 1`` disjoint ``[start, end)`` slices covering the table."""
+    count = max_bad + 1
+    step = size // count
+    bounds = [i * step for i in range(count)] + [size]
+    return list(zip(bounds[:-1], bounds[1:], strict=True))
+
+
+def _candidates(image: bytes, span: tuple[int, int], ref: bytes, max_bad: int) -> set[int]:
+    """Table start offsets inside *span* where some reference chunk matches exactly."""
+    lo, hi = span
+    size = len(ref)
+    starts: set[int] = set()
+    for c_lo, c_hi in _chunks(size, max_bad):
+        needle = ref[c_lo:c_hi]
+        pos = image.find(needle, lo, hi)
+        while pos != -1:
+            start = pos - c_lo
+            if start >= lo and start + size <= hi:
+                starts.add(start)
+            pos = image.find(needle, pos + 1, hi)
+    return starts
+
+
+def _finding(
+    name: str, ref: NDArray[np.uint8], window: bytes, start: int, max_bad: int
+) -> SboxFinding | None:
+    """A finding when *window* differs from *ref* in 1..max_bad entries, else None."""
+    bad = np.flatnonzero(np.frombuffer(window, dtype=np.uint8) != ref)
+    if bad.size == 0 or bad.size > max_bad:
+        return None
+    return SboxFinding(
+        name=name,
+        offset=start,
+        entries=tuple(int(i) for i in bad),
+        bijective=len(set(window)) == len(window),
+        uniformity=_uniformity(window),
+        ref_uniformity=_REF_UNIFORMITY[name],
+    )
+
+
+def scan_image(image: bytes, spans: list[tuple[int, int]]) -> list[SboxFinding]:
+    """Corrupted reference S-boxes inside *spans* of *image*, by offset."""
+    findings = []
+    for name, ref in REFERENCES.items():
+        max_bad = max(1, len(ref) // _MAX_BAD_DIVISOR)
+        ref_np = np.frombuffer(ref, dtype=np.uint8)
+        for span in spans:
+            for start in _candidates(image, span, ref, max_bad):
+                hit = _finding(name, ref_np, image[start : start + len(ref)], start, max_bad)
+                if hit is not None:
+                    findings.append(hit)
+    return sorted(findings, key=lambda f: (f.offset, f.name))
+
+
+def check_elf(elf: bytes) -> list[SboxFinding]:
+    """``scan_image`` over the ELF's data sections; non-ELF -> []."""
+    spans = word_section_spans(elf)
+    if not spans:
+        return []
+    return scan_image(elf, spans)
+
+
+def check_target(target: str) -> list[SboxFinding]:
+    """``check_elf`` on the target file; unreadable -> []."""
+    try:
+        with open(target, "rb") as f:
+            elf = f.read()
+    except OSError as exc:
+        log.debug("sbox check: cannot read %s: %s", target, exc)
+        return []
+    return check_elf(elf)
+
+
+def describe(finding: SboxFinding) -> str:
+    """One startup line, e.g. ``aes at 0x2010: entries [0x10], non-bijective, ...``."""
+    entries = ", ".join(f"{i:#04x}" for i in finding.entries)
+    shape = "bijective" if finding.bijective else "non-bijective"
+    return (
+        f"{finding.name} at file offset {finding.offset:#x}: entries [{entries}] "
+        f"differ, {shape}, DDT uniformity {finding.uniformity} "
+        f"(reference {finding.ref_uniformity})"
+    )
