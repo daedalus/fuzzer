@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from fuzzer_tool.core.elf import runpaths
+from fuzzer_tool.core.elf import RunpathKind, runpath_kind, runpaths
 
 pytestmark = pytest.mark.skipif(shutil.which("clang") is None, reason="clang required")
 
@@ -57,3 +57,27 @@ def test_adversarial_corrupt_headers(tmp_path, mangle):
     elf = _build(tmp_path, "-Wl,-rpath,/opt/d")
 
     assert runpaths(mangle(elf)) is None
+
+
+# ---- runpath_kind: RPATH dirs precede LD_LIBRARY_PATH, RUNPATH dirs follow it ----
+
+
+@pytest.mark.parametrize(
+    ("flags", "kind"),
+    [
+        (("-Wl,--enable-new-dtags,-rpath,/opt/a",), RunpathKind.RUNPATH),
+        (("-Wl,--disable-new-dtags,-rpath,/opt/a",), RunpathKind.RPATH),
+    ],
+    ids=["runpath", "rpath"],
+)
+def test_runpath_kind(tmp_path, flags, kind):
+    assert runpath_kind(_build(tmp_path, *flags)) is kind
+
+
+def test_falsify_runpath_kind_none_without_paths(tmp_path):
+    assert runpath_kind(_build(tmp_path)) is None
+
+
+@pytest.mark.parametrize("blob", [b"", b"\x7fELF" + b"\0" * 60, b"MZ" * 40])
+def test_adversarial_runpath_kind_malformed(blob):
+    assert runpath_kind(blob) is None

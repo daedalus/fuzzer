@@ -25,11 +25,18 @@ import enum
 import glob
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
 from fuzzer_tool.core.ec import P256, SECP256K1
-from fuzzer_tool.core.elf import needed_libs, runpaths, word_section_spans
+from fuzzer_tool.core.elf import (
+    RunpathKind,
+    needed_libs,
+    runpath_kind,
+    runpaths,
+    word_section_spans,
+)
+from fuzzer_tool.core.ldcache import load_cache
 
 log = logging.getLogger(__name__)
 
@@ -315,42 +322,77 @@ _LIB_ROOTS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/lib64"
 _ORIGIN_TOKENS = (b"${ORIGIN}", b"$ORIGIN")
 
 
-def _search_dirs(target: str, elf: bytes) -> list[str]:
-    """RUNPATH/RPATH dirs with ``$ORIGIN`` expanded; other ``$`` tokens skipped.
+_LD_CACHE = "/etc/ld.so.cache"
+_ABI_HEAD = 20  # e_ident + e_type + e_machine
 
-    Example: target ``/b/main`` with ``$ORIGIN/lib`` -> ``["/b/lib"]``.
+
+def _abi(head: bytes) -> bytes:
+    """EI_CLASS, EI_DATA and e_machine: what ld.so requires a library to share."""
+    return head[4:6] + head[18:20]
+
+
+def _expand(entries: Iterable[bytes], origin: bytes) -> list[str]:
+    """Dirs with ``$ORIGIN`` expanded; empty entries and other ``$`` tokens skipped.
+
+    Example: origin ``/b`` with ``$ORIGIN/lib`` -> ``["/b/lib"]``.
     """
-    origin = os.path.dirname(os.path.realpath(target)).encode()
     dirs = []
-    for entry in runpaths(elf) or ():
+    for entry in entries:
         for token in _ORIGIN_TOKENS:
             entry = entry.replace(token, origin)
-        if b"$" in entry:
+        if not entry or b"$" in entry:
             continue  # $LIB / $PLATFORM: loader-specific, unresolved here
         dirs.append(os.fsdecode(entry))
     return dirs
 
 
-def _resolve_lib(soname: str, dirs: list[str]) -> str | None:
-    """First ``dir/soname`` that exists, else the newest system-root match."""
-    for d in dirs:
-        path = os.path.join(d, soname)
-        if os.path.isfile(path):
+def _search_dirs(target: str, elf: bytes, env: Mapping[str, str]) -> list[str]:
+    """Dirs ld.so tries before its cache, in its order.
+
+    DT_RPATH, then LD_LIBRARY_PATH, then DT_RUNPATH (RPATH is ignored when
+    RUNPATH is present, so at most one of the two applies).
+    """
+    origin = os.path.dirname(os.path.realpath(target)).encode()
+    own = _expand(runpaths(elf) or (), origin)
+    ld_path = _expand(os.fsencode(env.get("LD_LIBRARY_PATH", "")).split(b":"), origin)
+    if runpath_kind(elf) is RunpathKind.RPATH:
+        return own + ld_path
+    return ld_path + own
+
+
+def _loadable(path: str, abi: bytes) -> bool:
+    """*path* is a readable file of the target's ABI."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(_ABI_HEAD)
+    except OSError:
+        return False
+    return _abi(head) == abi
+
+
+def _resolve_lib(
+    soname: str, dirs: list[str], cache: dict[str, list[str]], abi: bytes
+) -> str | None:
+    """Search dirs, then ld.so.cache, then the newest system-root match; ABI-checked."""
+    for path in [os.path.join(d, soname) for d in dirs] + cache.get(soname, []):
+        if _loadable(path, abi):
             return path
 
     hits: list[str] = []
     for root in _LIB_ROOTS:
         hits += glob.glob(f"{root}/{soname}*")
-    return sorted(hits)[-1] if hits else None
+    return next((h for h in sorted(hits, reverse=True) if _loadable(h, abi)), None)
 
 
-def provider_images(target: str) -> list[tuple[str, bytes]]:
+def provider_images(target: str, env: Mapping[str, str] | None = None) -> list[tuple[str, bytes]]:
     """``(path, image)`` of each shared library the target dynamically links.
 
     A target that calls into a dlopen'd/DT_NEEDED provider (liboqs,
     OpenSSL) usually carries none of the algorithm's tables itself; the
     provider image does (PR #571 review). Libraries resolve through the
-    target's RUNPATH/RPATH first (vendored builds), then system dirs.
+    target in ld.so's order: RPATH, LD_LIBRARY_PATH (from *env*, default
+    the process environment the target inherits), RUNPATH, ld.so.cache,
+    then system dirs; libraries of another ABI are skipped, as ld.so does.
     Best-effort: unreadable entries are skipped.
     """
     try:
@@ -359,10 +401,12 @@ def provider_images(target: str) -> list[tuple[str, bytes]]:
     except OSError:
         return []
 
-    dirs = _search_dirs(target, elf)
+    dirs = _search_dirs(target, elf, os.environ if env is None else env)
+    cache = load_cache(_LD_CACHE)
+    abi = _abi(elf[:_ABI_HEAD])
     out: list[tuple[str, bytes]] = []
     for soname in needed_libs(elf) or ():
-        path = _resolve_lib(soname.decode(errors="replace"), dirs)
+        path = _resolve_lib(soname.decode(errors="replace"), dirs, cache, abi)
         if path is None:
             continue
         try:

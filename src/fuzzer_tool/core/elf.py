@@ -1823,6 +1823,23 @@ def runpaths(elf: bytes) -> tuple[bytes, ...] | None:
     return tuple(d for entry in raw for d in entry.split(b":") if d)
 
 
+class RunpathKind(enum.Enum):
+    """Which tag ``runpaths`` read: decides its place in the loader's search."""
+
+    RPATH = "rpath"  # DT_RPATH: searched before LD_LIBRARY_PATH
+    RUNPATH = "runpath"  # DT_RUNPATH: searched after it
+
+
+def runpath_kind(elf: bytes) -> RunpathKind | None:
+    """Tag behind ``runpaths(elf)``; None without search dirs or when malformed."""
+    found = _dyn_strings(elf)
+    if not found:
+        return None
+    if found.get(_DT_RUNPATH):
+        return RunpathKind.RUNPATH
+    return RunpathKind.RPATH if found.get(_DT_RPATH) else None
+
+
 def _dyn_strings(elf: bytes) -> dict[int, list[bytes]] | None:
     """String-valued ``.dynamic`` entries by tag; ``{}`` for a static image, None if malformed."""
     if not _elf64_le(elf):

@@ -96,6 +96,7 @@ def _run_elf_bytes(data: bytes) -> None:
     list(elf._iter_exec_sections(data))  # gadget sweep
     elf.needed_libs(data)
     elf.runpaths(data)
+    elf.runpath_kind(data)
 
 
 def _with_file(data: bytes, fn: Callable[[str], Any]) -> None:

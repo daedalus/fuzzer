@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from fuzzer_tool.core import crypto_consts
 from fuzzer_tool.core.crypto_consts import (
     CryptoAlgo,
     provider_images,
@@ -20,6 +21,7 @@ from fuzzer_tool.core.crypto_consts import (
     sniff_elf,
     sniff_target,
 )
+from tests.support.ldcache_writer import write_cache
 
 pytestmark = pytest.mark.skipif(shutil.which("clang") is None, reason="clang required")
 
@@ -349,3 +351,125 @@ def test_fuzzer_arms_mldsa_sig_mutate_from_target(tmp_path):
         live[key] = getattr(f, "_live_formats", set())
     assert "mldsa_sig_mutate" in live["mldsa"]
     assert "mldsa_sig_mutate" not in live["crc"]
+
+
+# ---- loader search order: RPATH, LD_LIBRARY_PATH, RUNPATH, ld.so.cache, dirs ----
+
+_EM_OFFSET = 18  # e_machine
+_EM_AARCH64 = 183
+
+
+def _prov(d: Path) -> str:
+    """``d/libprov.so`` (soname libprov.so)."""
+    d.mkdir(parents=True, exist_ok=True)
+    src = d / "prov.c"
+    src.write_text("int prov(void) { return 0; }\n")
+    lib = d / "libprov.so"
+    subprocess.run(
+        ["clang", "-shared", "-fPIC", "-Wl,-soname,libprov.so", "-o", str(lib), str(src)],
+        check=True,
+    )
+    return str(lib)
+
+
+def _main(tmp_path, link_dir: str, *ldflags: str) -> str:
+    """Target linking libprov.so from *link_dir*, with extra *ldflags*."""
+    src = tmp_path / "main.c"
+    src.write_text("int prov(void);\nint main(void) { return prov(); }\n")
+    target = tmp_path / "main"
+    subprocess.run(
+        ["clang", "-o", str(target), str(src), f"-L{link_dir}", "-lprov", *ldflags], check=True
+    )
+    return str(target)
+
+
+def _paths(target: str, **env: str) -> list[str]:
+    """Resolved libprov.so paths (libc also resolves; it is not under test)."""
+    return [path for path, _ in provider_images(target, env) if path.endswith("/libprov.so")]
+
+
+@pytest.fixture
+def no_cache(tmp_path, monkeypatch):
+    """System ld.so.cache replaced by an empty one."""
+    cache = tmp_path / "empty.cache"
+    cache.write_bytes(write_cache([]))
+    monkeypatch.setattr(crypto_consts, "_LD_CACHE", str(cache))
+
+
+def test_provider_found_via_ld_library_path(tmp_path, no_cache):
+    lib = _prov(tmp_path / "env")
+    target = _main(tmp_path, str(tmp_path / "env"))
+
+    assert _paths(target, LD_LIBRARY_PATH=f"/nonexistent::{tmp_path / 'env'}") == [lib]
+    assert _paths(target) == []  # falsification: no env, no rpath, no cache entry
+
+
+def test_ld_library_path_defaults_to_process_env(tmp_path, no_cache, monkeypatch):
+    lib = _prov(tmp_path / "env")
+    target = _main(tmp_path, str(tmp_path / "env"))
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path / "env"))
+
+    assert lib in [path for path, _ in provider_images(target)]
+
+
+def test_ld_library_path_origin_expands(tmp_path, no_cache):
+    lib = _prov(tmp_path / "env")
+    target = _main(tmp_path, str(tmp_path / "env"))
+
+    assert _paths(target, LD_LIBRARY_PATH="$ORIGIN/env") == [lib]
+
+
+def test_ld_library_path_precedes_runpath(tmp_path, no_cache):
+    _prov(tmp_path / "rp")
+    lib = _prov(tmp_path / "env")
+    target = _main(
+        tmp_path, str(tmp_path / "rp"), f"-Wl,--enable-new-dtags,-rpath,{tmp_path / 'rp'}"
+    )
+
+    assert _paths(target, LD_LIBRARY_PATH=str(tmp_path / "env")) == [lib]
+
+
+def test_rpath_precedes_ld_library_path(tmp_path, no_cache):
+    lib = _prov(tmp_path / "rp")
+    _prov(tmp_path / "env")
+    target = _main(
+        tmp_path, str(tmp_path / "rp"), f"-Wl,--disable-new-dtags,-rpath,{tmp_path / 'rp'}"
+    )
+
+    assert _paths(target, LD_LIBRARY_PATH=str(tmp_path / "env")) == [lib]
+
+
+def test_provider_found_via_ld_cache(tmp_path, monkeypatch):
+    lib = _prov(tmp_path / "cached")
+    target = _main(tmp_path, str(tmp_path / "cached"))
+    cache = tmp_path / "ld.so.cache"
+    cache.write_bytes(write_cache([(b"libprov.so", lib.encode())]))
+    monkeypatch.setattr(crypto_consts, "_LD_CACHE", str(cache))
+
+    assert _paths(target) == [lib]
+
+    cache.write_bytes(write_cache([(b"libother.so", lib.encode())]))
+    assert _paths(target) == []  # falsification: soname not cached
+
+
+def test_adversarial_wrong_abi_library_is_skipped(tmp_path, no_cache):
+    """ld.so skips a same-named library of another machine; so must we."""
+    lib = _prov(tmp_path / "rp")
+    foreign = Path(_prov(tmp_path / "env"))
+    data = bytearray(foreign.read_bytes())
+    data[_EM_OFFSET : _EM_OFFSET + 2] = _EM_AARCH64.to_bytes(2, "little")
+    foreign.write_bytes(bytes(data))
+    target = _main(
+        tmp_path, str(tmp_path / "rp"), f"-Wl,--enable-new-dtags,-rpath,{tmp_path / 'rp'}"
+    )
+
+    assert _paths(target, LD_LIBRARY_PATH=str(tmp_path / "env")) == [lib]
+
+
+def test_adversarial_cached_path_missing_falls_through(tmp_path, monkeypatch):
+    target = _main(tmp_path, str(Path(_prov(tmp_path / "gone")).parent))
+    cache = tmp_path / "ld.so.cache"
+    cache.write_bytes(write_cache([(b"libprov.so", str(tmp_path / "nowhere.so").encode())]))
+    monkeypatch.setattr(crypto_consts, "_LD_CACHE", str(cache))
+
+    assert _paths(target) == []
