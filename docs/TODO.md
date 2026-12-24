@@ -570,10 +570,10 @@ Details: `docs/handover/handover_pqc_mldsa_port_2026-12-12.md`. Ranked:
 - Skip: Keccak, C-vs-Rust differential, per-exec Python reference.
 
 ## Krakken-2048 port candidates (2026-12-24, effjy/krakken-cryptanalysis-challenge @ 5d2e42a)
-Details: `docs/port-backlog.md` §K, `docs/DEEP_DIVE.md` §Vendored Krakken-2048 differential target. `krakken_diff` + `tools/vendor_krakken.sh` shipped 2026-12-24. Ranked:
-- [ ] **`krakken_faster_lattitude_3.c` as a fourth implementation** (K2) — 871 lines, wired into neither upstream's Makefile nor its AVX2 comparison test, so the least-exercised of the four and the likeliest to differ. One object in `compile_krakken_objects`, one arm in family P.
-- [ ] **krakken_diff campaign** — no yield measured yet: 4k-exec smoke run only (0 crashes, 46 edges, 5% saturation, 522 eps). Run it to a real budget on the ASAN build and record edges/crashes; the honest prior is low (upstream's own `make avx2-test` already passes 16k reduced-round cases).
-- [ ] **khash streaming target** (K4) — point family S's oracle at upstream's real streaming hasher (`tools/khash/`, 64 KiB read buffer, own `pending`/`used` carry) instead of the harness-side absorber; needs `fmemopen` for its `FILE*` interface.
+Details: `docs/port-backlog.md` §K, `docs/DEEP_DIVE.md` §Vendored Krakken-2048 differential target. `krakken_diff` + `tools/vendor_krakken.sh` shipped 2026-12-24, with all four implementations merged into the one target (scalar, AVX2, AVX2+AES-NI, khash framing). Open:
+- [ ] **krakken_diff campaign** — no yield measured yet: 12k execs of smoke runs only (0 crashes, 46 edges, 5% saturation, 615 eps, 0.31 ms/exec). Run it to a real budget on the ASAN build and record edges/crashes; the honest prior is low (upstream's own `make avx2-test` already passes 16k reduced-round cases, and all three permutation implementations agreed on first contact).
+- [ ] **khash carry path unreached** — family S covers khash's absorb, padding and squeeze but not its `pending`/`used` carry, which needs one `fread` to return a partial rate block, i.e. a message past its 64 KiB read buffer (~410 permutations). Either accept the gap or drive khash through a pipe-backed `FILE*` that returns short reads.
+- [ ] **ASAN variant unbuilt here** — `libclang_rt.asan_static-x86_64.a` is missing in the dev container, so only the no-sanitizer build has been exercised. The ASAN `.so` is what the campaign above needs.
 - [ ] **KAT-oracle target** (K3) — the 7 published vectors as a crash-on-mismatch invariant, the 0/1/159/160/161-byte cases as seeds. Cheap, but only catches a build or toolchain fault: it tests the vendored tree against itself.
 - Skip (see port-backlog §K): the collision experiment, the `verify*.py` source scrapers, the 20 research ledgers, a dictionary.
 

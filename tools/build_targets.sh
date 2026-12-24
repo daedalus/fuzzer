@@ -1320,33 +1320,69 @@ compile_brainflayer_bloom_objects() {
 
 # ── Compile krakken_diff objects ───────────────────────────────────
 # Vendored via tools/vendor_krakken.sh (clones the challenge repository to
-# vendor/krakken/). krakken.c is the scalar reference permutation and
-# sponge; krakken_multi.c is the hand-written AVX2 version the differential
-# target compares it against, and needs -mavx2 at compile time even though
-# the harness gates the call on a runtime CPU check.
+# vendor/krakken/). Three implementations of one permutation, all linked
+# into the differential target:
+#   krakken.c                     scalar reference
+#   krakken_multi.c               hand-written AVX2
+#   krakken_faster_lattitude_3.c  AVX2 + AES-NI, separate unrolled 8-round path
+#
+# The two vectorised ones need -mavx2 at compile time (and -maes for the
+# AES-NI path) even though the harness gates the calls on a runtime CPU
+# check. krakken.h hands every includer a static S-box table and a static
+# inline lookup, hence -Wno-unused-*.
+#
+# krakken_faster_lattitude_3.c exports the SAME four symbols as
+# krakken_multi.c (init_rc_vectors_avx2, krakken_permute_avx2[_rounds],
+# krakken_hash_avx2) plus krakken_hash_avx2_parallel, so linking both is a
+# multiple-definition error. objcopy renames its five exports to krakken_v3_*
+# after the compile, which is what the harness declares. A rename list that
+# drifts from its exports fails the link rather than silently dropping an
+# implementation — keep KRAKKEN_V3_RENAMES in step with `nm -g --defined-only`.
 #
 # Same shim discipline as the lz4/secp256k1 objects (Hard Rule 8): compiled
 # WITHOUT `-include $SHIM`, since that flag applies to every .c on a command
 # line and compiling these alongside krakken_diff.c would emit
 # __afl_map_shm / __afl_area / __afl_guarded_call into each object and fail
-# the link with multiple-definition errors.
+# the link with multiple-definition errors. khash.c is not here: its
+# hash_file() is static, so the harness #includes it instead.
 #
-# Both round-constant tables are built behind a pthread_once, so the link
+# Every round-constant table is built behind a pthread_once, so the link
 # needs -pthread (added at link in build_standalone_so_targets).
+KRAKKEN_V3_RENAMES="init_rc_vectors_avx2=krakken_v3_init_rc
+krakken_permute_avx2_rounds=krakken_v3_permute_rounds
+krakken_permute_avx2=krakken_v3_permute
+krakken_hash_avx2=krakken_v3_hash
+krakken_hash_avx2_parallel=krakken_v3_hash_parallel"
+
 compile_krakken_objects() {
     local suffix="$1" flags="$2" cc="${3:-$DEFAULT_CC}" extra_cflags="${4:-}"
     [ -f "$KRAKKEN/krakken.c" ] || return 1
     [ -f "$KRAKKEN/krakken_multi.c" ] || return 1
+    [ -f "$KRAKKEN/krakken_faster_lattitude_3.c" ] || return 1
     echo "Compiling krakken objects${suffix:+ ($suffix)}..."
     local cov_flag
     cov_flag="$(cov_flag_for_cc "$cc")"
+    local quiet="-Wno-unused-function -Wno-unused-const-variable"
     local rc=0
     $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
-        -Wno-unused-function -Wno-unused-const-variable -I"$KRAKKEN" \
+        $quiet -I"$KRAKKEN" \
         -c "$KRAKKEN/krakken.c" -o "/tmp/krakken${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
     $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
-        -mavx2 -Wno-unused-function -Wno-unused-const-variable -I"$KRAKKEN" \
+        -mavx2 $quiet -I"$KRAKKEN" \
         -c "$KRAKKEN/krakken_multi.c" -o "/tmp/krakken_multi${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
+    $cc $flags $cov_flag -fPIC -O2 $DEBUG_CFLAGS $FRAME_POINTER $extra_cflags \
+        -mavx2 -maes $quiet -I"$KRAKKEN" \
+        -c "$KRAKKEN/krakken_faster_lattitude_3.c" \
+        -o "/tmp/krakken_v3_raw${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
+    if [ $rc -eq 0 ]; then
+        local redefine=()
+        local pair
+        while read -r pair; do
+            [ -n "$pair" ] && redefine+=(--redefine-sym "$pair")
+        done <<< "$KRAKKEN_V3_RENAMES"
+        objcopy "${redefine[@]}" "/tmp/krakken_v3_raw${suffix}.o" \
+            "/tmp/krakken_v3${suffix}.o" 2>>"$BUILD_LOG" || rc=$?
+    fi
     if [ $rc -eq 0 ]; then
         ok "krakken objects${suffix:+ ($suffix)}"
     else
@@ -2694,13 +2730,15 @@ build_standalone_so_targets() {
         warn "brainflayer_read${out_suffix}.so: vendor/brainflayer not found, skipping (run tools/vendor_brainflayer.sh)"
     fi
 
-    # krakken_diff — Krakken-2048's scalar permutation/sponge vs its
-    # hand-written AVX2 twin, plus an independent chunked sponge framing
-    # reference in the harness. Same object discipline. -pthread for the
-    # pthread_once round-constant init in both library objects; the
-    # -Wno-unused-* pair is for krakken.h, which hands every includer a
-    # static S-box table and a static inline lookup the harness never calls.
-    local KRAKKEN_OBJS="/tmp/krakken${suffix}.o /tmp/krakken_multi${suffix}.o"
+    # krakken_diff — every Krakken-2048 implementation the challenge ships,
+    # against each other: scalar, AVX2, AVX2+AES-NI (renamed krakken_v3_*),
+    # khash's streaming framing (#included by the harness), and an
+    # independent chunked absorber in the harness. Same object discipline.
+    # -pthread for the pthread_once round-constant init in the library
+    # objects; the -Wno-unused-* pair is for krakken.h, which hands every
+    # includer a static S-box table and a static inline lookup the harness
+    # never calls.
+    local KRAKKEN_OBJS="/tmp/krakken${suffix}.o /tmp/krakken_multi${suffix}.o /tmp/krakken_v3${suffix}.o"
     local KRAKKEN_INC="-I$KRAKKEN -Wno-unused-function -Wno-unused-const-variable"
     if [ ! -f "${TARGETS_SRC:-$TARGETS}/krakken_diff.c" ]; then
         :  # target source absent — nothing to build
@@ -3864,7 +3902,7 @@ print_feature_matrix() {
     state=$([ -f "$BRAINFLAYER/bloom.c" ] && echo "BUILD" || echo "SKIP")
     printf '  %-20s %-12s %s\n' "brainflayer_read" "$state" "$([ -f "$BRAINFLAYER/bloom.c" ] && echo "found at $BRAINFLAYER" || echo "not vendored — run tools/vendor_brainflayer.sh")"
     state=$([ -f "$KRAKKEN/krakken.c" ] && echo "BUILD" || echo "SKIP")
-    printf '  %-20s %-12s %s\n' "krakken_diff" "$state" "$([ -f "$KRAKKEN/krakken.c" ] && echo "scalar vs AVX2 permutation + sponge framing" || echo "not vendored — run tools/vendor_krakken.sh")"
+    printf '  %-20s %-12s %s\n' "krakken_diff" "$state" "$([ -f "$KRAKKEN/krakken.c" ] && echo "scalar vs AVX2 vs AES-NI, + khash/harness sponge framing" || echo "not vendored — run tools/vendor_krakken.sh")"
     echo ""
 }
 

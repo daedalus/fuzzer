@@ -1,23 +1,31 @@
-"""``targets/krakken_diff.c`` must keep its three oracles and its build wiring.
+"""``targets/krakken_diff.c`` must keep every oracle and its build wiring.
 
-The target runs Krakken-2048's scalar permutation/sponge against its
-hand-written AVX2 twin, and the one-shot sponge against an independent
-chunked absorber written in the harness. A differential target that stops
-comparing does not fail — it runs clean forever and tests nothing, so the
-oracles are pinned two ways:
+One target, every Krakken-2048 implementation the challenge repository
+ships: the scalar reference permutation/sponge, the hand-written AVX2 twin,
+the AVX2+AES-NI third implementation (linked under renamed symbols), khash's
+streaming framing, and an independent chunked absorber in the harness.
 
-* source/wiring assertions, which always run (CI vendors nothing);
-* a falsification matrix, which runs wherever the sources are vendored: three
-  builds of the *same* harness, one correct and two with a single
+A differential target that stops comparing does not fail — it runs clean
+forever and tests nothing, and with six comparisons in one target, losing one
+is invisible. So the oracles are pinned two ways:
+
+* source/wiring assertions, which always run (CI vendors nothing), including
+  that each implementation is still called and each comparison still carries
+  its own edge;
+* a falsification matrix, which runs wherever the sources are vendored: five
+  builds of the *same* harness, one correct and four with a single
   implementation deliberately broken, and the matrix of which family aborts
   in which build. The correct build is the control (Hard Rule 46) and is
   asserted first — an oracle that cannot fail on a broken build is not an
   oracle, and one that fires on the correct build is measuring something
   else.
 
-Hard Rule 8 is the second load-bearing contract: ``krakken.c`` and
-``krakken_multi.c`` must be compiled WITHOUT ``-include afl_shim.c`` or the
-link fails on multiple definitions of the shim symbols.
+Two build contracts are load-bearing. Hard Rule 8: the library TUs are
+compiled WITHOUT ``-include afl_shim.c`` or the link fails on multiple
+definitions of the shim symbols. And the AES-NI implementation exports the
+same four symbols as the AVX2 one, so it is only linkable after
+``objcopy --redefine-sym``; a rename list that drifts from its exports leaves
+the harness calling a symbol nobody defines.
 """
 
 from __future__ import annotations
@@ -73,22 +81,44 @@ class TestSource:
     def test_entry_point_exported(self, src):
         assert "int fuzz_shm_run(const unsigned char *buf, size_t size)" in src
 
-    def test_all_three_implementations_are_called(self, src):
-        # family P
+    def test_every_implementation_is_called(self, src):
+        """One target, every implementation the challenge ships. Dropping one
+        silently is the failure this guards: the target would still run clean
+        and still look like a differential."""
+        # family P: scalar reference, AVX2, AVX2+AES-NI
         assert "krakken_permute_scalar_rounds(" in src
         assert "krakken_permute_avx2_rounds(" in src
-        # family H
+        assert "krakken_v3_permute_rounds(" in src
+        # family H: same three, through the sponge
         assert "krakken_hash_scalar(" in src
         assert "krakken_hash_avx2(" in src
-        # family S reference absorbs through the scalar permutation
+        assert "krakken_v3_hash(" in src
+        # family S: harness absorber (via the scalar permutation) and khash
         assert "krakken_permute_scalar(" in src
+        assert 'include "tools/khash/khash.c"' in src
+        assert "hash_file(" in src
 
-    def test_each_family_aborts_on_mismatch(self, src):
-        """raise(SIGABRT), not abort(): the shim rewrites abort() into a
-        return, which would swallow the finding."""
-        for edge in ("0xC102", "0xC202", "0xC301"):
-            assert re.search(rf"__afl_map_edge\({edge}\);\s*raise\(SIGABRT\);", src), (
-                f"oracle at edge {edge} no longer aborts"
+    def test_each_oracle_aborts_on_mismatch(self, src):
+        """Every comparison routes through expect_state/expect_digest, which
+        raise(SIGABRT) — not abort(), which the shim rewrites into a return
+        and would swallow the finding. Each implementation carries its own
+        edge so the crash says which one disagreed."""
+        for helper in ("expect_state", "expect_digest"):
+            body = re.search(rf"static void {helper}\(.*?\n\}}", src, re.S)
+            assert body, f"{helper} not found"
+            assert "raise(SIGABRT)" in body.group(0), f"{helper} no longer aborts"
+
+        edges = {
+            "0xC102": "AVX2 permutation",
+            "0xC104": "AES-NI permutation",
+            "0xC202": "AVX2 hash",
+            "0xC204": "AES-NI hash",
+            "0xC301": "one-shot sponge",
+            "0xC303": "khash streaming",
+        }
+        for edge, what in edges.items():
+            assert re.search(rf"expect_(state|digest)\([^;]*{edge}\)", src), (
+                f"the {what} oracle ({edge}) is gone"
             )
 
     def test_work_is_bounded(self, src):
@@ -136,11 +166,37 @@ class TestBuildWiring:
         assert m, "compile_krakken_objects not found"
         assert "-include" not in m.group(1)
 
-    def test_avx2_object_gets_mavx2(self, build_src):
+    def test_vector_objects_get_their_isa_flags(self, build_src):
         m = re.search(r"compile_krakken_objects\(\)\s*\{(.*?)\n\}", build_src, re.S)
         body = m.group(1)
-        assert "-mavx2" in body, "krakken_multi.c needs -mavx2 at compile time"
-        assert body.count("-mavx2") == 1, "only the AVX2 TU should carry -mavx2"
+        assert body.count("-mavx2") == 2, "both vectorised TUs need -mavx2"
+        assert body.count("-maes") == 1, "only the AES-NI TU needs -maes"
+
+    def test_third_implementation_is_renamed(self, build_src):
+        """krakken_faster_lattitude_3.c exports the same four symbols as
+        krakken_multi.c; without the rename the link fails on multiple
+        definitions, and a rename list that drifts from its exports leaves
+        the harness referencing a symbol nobody defines."""
+        m = re.search(r"compile_krakken_objects\(\)\s*\{(.*?)\n\}", build_src, re.S)
+        body = m.group(1)
+        assert "krakken_faster_lattitude_3.c" in body
+        assert "objcopy" in body and "--redefine-sym" in body
+
+        renames = re.search(r'KRAKKEN_V3_RENAMES="(.*?)"', build_src, re.S)
+        assert renames, "KRAKKEN_V3_RENAMES not found"
+        mapped = dict(line.split("=") for line in renames.group(1).split("\n") if line)
+        assert mapped == {
+            "init_rc_vectors_avx2": "krakken_v3_init_rc",
+            "krakken_permute_avx2_rounds": "krakken_v3_permute_rounds",
+            "krakken_permute_avx2": "krakken_v3_permute",
+            "krakken_hash_avx2": "krakken_v3_hash",
+            "krakken_hash_avx2_parallel": "krakken_v3_hash_parallel",
+        }
+
+    def test_third_implementation_is_linked(self, build_src):
+        assert "/tmp/krakken_v3${suffix}.o" in build_src, (
+            "the renamed object must reach the target's link line"
+        )
 
     def test_target_is_built_and_links_pthread(self, build_src):
         assert 'build_so_target "${TARGETS_SRC:-$TARGETS}/krakken_diff.c"' in build_src
@@ -156,8 +212,10 @@ class TestBuildWiring:
 # ── Behavioural tests: need the vendored sources and clang ──────────
 
 pytestmark_build = pytest.mark.skipif(
-    shutil.which("clang") is None or not (KRAKKEN / "krakken.c").is_file(),
-    reason="needs clang and tools/vendor_krakken.sh",
+    shutil.which("clang") is None
+    or shutil.which("objcopy") is None
+    or not (KRAKKEN / "krakken.c").is_file(),
+    reason="needs clang, objcopy and tools/vendor_krakken.sh",
 )
 
 #: A no-op stand-in for the shim's edge logger, so the harness links without
@@ -183,8 +241,27 @@ BREAK_AVX2 = textwrap.dedent("""
     }
 """)
 
+#: Breaks the AVX2+AES-NI implementation only (it is linked under the
+#: krakken_v3_* names): families P and H must notice, S must not.
+BREAK_V3 = textwrap.dedent("""
+    #include <stdint.h>
+    #include <stddef.h>
+    void krakken_permute_scalar_rounds(uint64_t s[32], int r);
+    void krakken_hash_scalar(uint8_t *o, size_t ol, const uint8_t *i, size_t il);
+    void krakken_v3_permute_rounds(uint64_t s[32], int r) {
+        krakken_permute_scalar_rounds(s, r);
+        s[31] ^= 1u;
+    }
+    void krakken_v3_hash(uint8_t *o, size_t ol, const uint8_t *i, size_t il) {
+        krakken_hash_scalar(o, ol, i, il);
+        if (ol) { o[ol - 1] ^= 1u; }
+    }
+""")
+
 #: Breaks the one-shot sponge as the harness sees it (--wrap), leaving the
-#: real AVX2 twin in place: families H and S must notice, P must not.
+#: real vectorised implementations in place: families H and S must notice
+#: (H compares against it as the reference, S as an implementation under
+#: test), P must not.
 BREAK_SCALAR = textwrap.dedent("""
     #include <stdint.h>
     #include <stddef.h>
@@ -192,6 +269,18 @@ BREAK_SCALAR = textwrap.dedent("""
     void __wrap_krakken_hash_scalar(uint8_t *o, size_t ol, const uint8_t *i, size_t il) {
         __real_krakken_hash_scalar(o, ol, i, il);
         if (ol) { o[0] ^= 1u; }
+    }
+""")
+
+#: Breaks only what khash is handed — one byte short of the message — so the
+#: khash comparison is the single thing that can notice. Everything else in
+#: the target reads the buffer directly, so only family S aborts.
+BREAK_KHASH = textwrap.dedent("""
+    #include <stdio.h>
+    #include <stddef.h>
+    FILE *__real_fmemopen(void *buf, size_t size, const char *mode);
+    FILE *__wrap_fmemopen(void *buf, size_t size, const char *mode) {
+        return __real_fmemopen(buf, size ? size - 1 : size, mode);
     }
 """)
 
@@ -219,53 +308,63 @@ def _probe_input(family: int, length: int = PROBE_LEN) -> bytes:
     return probe
 
 
+#: Mirrors compile_krakken_objects(): the AES-NI implementation exports the
+#: same names as the AVX2 one, so it is renamed before it can be linked.
+V3_RENAMES = (
+    ("init_rc_vectors_avx2", "krakken_v3_init_rc"),
+    ("krakken_permute_avx2_rounds", "krakken_v3_permute_rounds"),
+    ("krakken_permute_avx2", "krakken_v3_permute"),
+    ("krakken_hash_avx2", "krakken_v3_hash"),
+    ("krakken_hash_avx2_parallel", "krakken_v3_hash_parallel"),
+)
+
+
+def _compile_impl(src: Path, obj: Path, isa: list[str]) -> None:
+    _compile(
+        [
+            "-O2",
+            "-fPIC",
+            *isa,
+            f"-I{KRAKKEN}",
+            "-Wno-unused-function",
+            "-Wno-unused-const-variable",
+            "-c",
+            str(src),
+            "-o",
+            str(obj),
+        ]
+    )
+
+
 @pytest.fixture(scope="module")
 def libs(tmp_path_factory) -> dict[str, Path]:
-    """One correct build and two single-oracle-broken builds."""
+    """One correct build and four single-oracle-broken builds."""
     out = tmp_path_factory.mktemp("krakken")
-    scalar_o, avx2_o = out / "krakken.o", out / "krakken_multi.o"
-    _compile(
-        [
-            "-O2",
-            "-fPIC",
-            f"-I{KRAKKEN}",
-            "-Wno-unused-function",
-            "-Wno-unused-const-variable",
-            "-c",
-            str(KRAKKEN / "krakken.c"),
-            "-o",
-            str(scalar_o),
-        ]
-    )
-    _compile(
-        [
-            "-O2",
-            "-fPIC",
-            "-mavx2",
-            f"-I{KRAKKEN}",
-            "-Wno-unused-function",
-            "-Wno-unused-const-variable",
-            "-c",
-            str(KRAKKEN / "krakken_multi.c"),
-            "-o",
-            str(avx2_o),
-        ]
-    )
+    scalar_o = out / "krakken.o"
+    avx2_o = out / "krakken_multi.o"
+    v3_raw, v3_o = out / "krakken_v3_raw.o", out / "krakken_v3.o"
+
+    _compile_impl(KRAKKEN / "krakken.c", scalar_o, [])
+    _compile_impl(KRAKKEN / "krakken_multi.c", avx2_o, ["-mavx2"])
+    _compile_impl(KRAKKEN / "krakken_faster_lattitude_3.c", v3_raw, ["-mavx2", "-maes"])
+
+    renames = [arg for old, new in V3_RENAMES for arg in ("--redefine-sym", f"{old}={new}")]
+    subprocess.run(["objcopy", *renames, str(v3_raw), str(v3_o)], check=True, capture_output=True)
 
     (out / "stub.c").write_text(EDGE_STUB)
     (out / "break_avx2.c").write_text(EDGE_STUB + BREAK_AVX2)
+    (out / "break_v3.c").write_text(EDGE_STUB + BREAK_V3)
     (out / "break_scalar.c").write_text(EDGE_STUB + BREAK_SCALAR)
+    (out / "break_khash.c").write_text(EDGE_STUB + BREAK_KHASH)
 
+    whole = [str(scalar_o), str(avx2_o), str(v3_o)]
     built = {
-        "good": [str(out / "stub.c"), str(scalar_o), str(avx2_o)],
-        # no krakken_multi.o: the broken twin replaces it
-        "broken_avx2": [str(out / "break_avx2.c"), str(scalar_o)],
-        "broken_scalar": [
-            "-Wl,--wrap=krakken_hash_scalar",
-            str(out / "break_scalar.c"),
-            str(scalar_o),
-            str(avx2_o),
-        ],
+        "good": [str(out / "stub.c"), *whole],
+        # the broken implementation replaces its object, it does not join it
+        "broken_avx2": [str(out / "break_avx2.c"), str(scalar_o), str(v3_o)],
+        "broken_v3": [str(out / "break_v3.c"), str(scalar_o), str(avx2_o)],
+        "broken_scalar": ["-Wl,--wrap=krakken_hash_scalar", str(out / "break_scalar.c"), *whole],
+        "broken_khash": ["-Wl,--wrap=fmemopen", str(out / "break_khash.c"), *whole],
     }
     paths = {}
     for name, extra in built.items():
@@ -320,9 +419,15 @@ class TestOracleFalsification:
             ("broken_avx2", FAMILY_PERMUTE, True),
             ("broken_avx2", FAMILY_HASH, True),
             ("broken_avx2", FAMILY_STREAM, False),  # S never touches the AVX2 twin
+            ("broken_v3", FAMILY_PERMUTE, True),
+            ("broken_v3", FAMILY_HASH, True),
+            ("broken_v3", FAMILY_STREAM, False),  # nor the AES-NI one
             ("broken_scalar", FAMILY_PERMUTE, False),  # P never touches the sponge
             ("broken_scalar", FAMILY_HASH, True),
             ("broken_scalar", FAMILY_STREAM, True),
+            ("broken_khash", FAMILY_PERMUTE, False),  # only family S hands khash anything
+            ("broken_khash", FAMILY_HASH, False),
+            ("broken_khash", FAMILY_STREAM, True),
         ],
     )
     def test_broken_implementation_is_caught(self, libs, lib_name, family, aborts):

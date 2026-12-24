@@ -557,29 +557,34 @@ SPN-ARX permutation and sponge hash. Same axis as J: this improves the
 *targets*, not the loop.
 
 What makes it worth anything is not the cryptanalysis — it is that the
-repository ships the same construction four times (scalar `krakken.c`,
-AVX2 `krakken_multi.c`, `krakken_faster_lattitude_3.c`, and a second copy
-of the permutation under `tools/khash/`). That is an N-version differential
-for free.
+repository implements the same construction four times: scalar `krakken.c`,
+AVX2 `krakken_multi.c`, AVX2+AES-NI `krakken_faster_lattitude_3.c`, and
+`tools/khash/khash.c`'s streaming framing. That is an N-version differential
+for free. (`tools/khash/krakken.c` and `krakken_multi.c` are byte-identical
+copies of the top-level ones — only the framing there is new.)
 
-**K1. krakken_diff (landed 2026-12-24).** `targets/krakken_diff.c` +
-`tools/vendor_krakken.sh`. Three oracles: permutation scalar vs AVX2 at a
-round count taken from the input, sponge hash scalar vs AVX2 across the
-squeeze boundary, and one-shot sponge vs an independent chunked absorber in
-the harness. See `docs/DEEP_DIVE.md` § Vendored Krakken-2048 differential
-target. **Unmeasured for yield**, and the honest prior is low: upstream's
-own `make avx2-test` already compares 16k reduced-round cases and 1k hashes
-and passes, the memory-safety surface is near zero (fixed-size stack
-buffers, no attacker-controlled length arithmetic past `rem`), and the
-target is slow — 1.31 MB/s scalar, 0.26 ms/exec, 46 edges at 5% saturation
-over 4k execs. What this adds over upstream's test is ASAN, cmplog and a
-directed search instead of random draws.
+**K1. krakken_diff (landed 2026-12-24, extended the same day).**
+`targets/krakken_diff.c` + `tools/vendor_krakken.sh`. One target, every
+implementation the repo ships: scalar reference, AVX2, AVX2+AES-NI (K2,
+below), khash's streaming framing, and an independent chunked absorber in the
+harness — six comparisons across three families. See `docs/DEEP_DIVE.md`
+§ Vendored Krakken-2048 differential target. **Unmeasured for yield**, and
+the honest prior is low: upstream's own `make avx2-test` already compares 16k
+reduced-round cases and 1k hashes and passes, the memory-safety surface is
+near zero (fixed-size stack buffers, no attacker-controlled length arithmetic
+past `rem`), and the target is slow — 1.31 MB/s scalar, 0.31 ms/exec, 46
+edges at 5% saturation. What this adds over upstream's test is ASAN, cmplog
+and a directed search instead of random draws.
 
-**K2. `krakken_faster_lattitude_3.c` as a fourth implementation.** 871
-lines, not wired into the challenge's own Makefile or its AVX2 comparison
-test, which makes it the least-exercised of the four and therefore the most
-likely to differ. Dropping it into family P is a one-object change to
-`compile_krakken_objects`. **Effort S.** Do this before anything else here.
+**K2. `krakken_faster_lattitude_3.c` as a third implementation (landed
+2026-12-24, part of K1).** 871 lines, wired into neither upstream's Makefile
+nor its AVX2 comparison test, which made it the least-exercised of the three
+permutation implementations. It exports the same four symbols as
+`krakken_multi.c`, so the build renames them with `objcopy --redefine-sym`;
+that rename list is the fragile part and the test pins it. Its AES-NI path
+(a separate unrolled eight-round code path) is what runs on any host with
+AES-NI, and it agreed with the scalar reference on rounds 1-8 and lengths
+0-321 at first contact.
 
 **K3. KAT-oracle target.** The seven published hash vectors
 (`docs/TEST_VECTORS.md`) as a crash-on-mismatch invariant, and the
@@ -587,12 +592,15 @@ likely to differ. Dropping it into family P is a one-object change to
 boundaries. Cheap, but it tests the vendored tree against itself, so it
 only catches a build or toolchain fault, not a design one. **Effort S.**
 
-**K4. khash streaming target.** `tools/khash/` is a second, independent
-implementation of the sponge framing over a 64 KiB read buffer, with its
-own `pending`/`used` carry logic. Family S in K1 approximates it with a
-harness-side absorber; pointing the oracle at the real one is strictly
-better. Needs the `FILE*` interface fed from memory (`fmemopen`).
-**Effort S.**
+**K4. khash streaming oracle (landed 2026-12-24, part of K1).**
+`tools/khash/khash.c` is an independent implementation of the sponge framing
+over a 64 KiB read buffer with its own `pending`/`used` carry. `hash_file()`
+is `static`, so the harness `#include`s the translation unit and drives it
+through `fmemopen` rather than linking an object. Its copies of `krakken.c`
+and `krakken_multi.c` turned out to be **byte-identical** to the top-level
+ones, so the framing was the only thing there to take. Open: the carry path
+needs a message past 64 KiB (~410 permutations), so family S covers khash's
+absorb, padding and squeeze but not its carry.
 
 Checked and **not** taken:
 
