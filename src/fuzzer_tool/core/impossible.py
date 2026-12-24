@@ -17,11 +17,13 @@ Heuristic: an equal compare that does not dominate its successor (its
 result does not gate the path) pins bytes it should not. Verdicts are
 therefore per seed; other seeds still try the patch.
 
-So a doomed verdict is only a suspect until a witness run settles it:
-the patched parent runs under cmplog and the target compare site (its
-pc, else its program-side operand) is looked up::
+The pins proved a poor predictor (png_tcg: 57% of doomed picks dead,
+83% of random picks), so the fuzzer no longer calls ``doomed``: every
+redqueen patch is a suspect until a witness run settles it. The patched
+parent runs under cmplog and the target compare site (its pc, else its
+program-side operand) is looked up::
 
-    doomed ─▶ suspect ─▶ probe(patched parent) ─┬ site silent   ─▶ eliminate (doomed)
+    patch  ─▶ suspect ─▶ probe(patched parent) ─┬ site silent   ─▶ eliminate (doomed)
                                                 ├ site unmoved  ─▶ eliminate (disproved)
                                                 ├ site moved    ─▶ cleared
                                                 └ no evidence   ─▶ dropped
@@ -39,7 +41,8 @@ MIN_PIN = 2  # one-byte operands recur by chance: cannot be placed
 SIEVE_MAX = 4096  # eliminated (seed, offset, needle, repl) keys kept
 NEAR_MAX = 32  # widest operand pre-screened by window set; wider: locate
 NEAR_COST = 400  # input bytes a find scans per window-set entry built (measured)
-WITNESS_MAX = 64  # doomed verdicts awaiting a probe; each holds its parent
+WITNESS_MAX = 64  # patches awaiting a probe; each holds its parent
+WITNESS_EVERY = 32  # execs per witness probe: ~3% of the budget
 
 Cond = tuple[bytes, bytes, int | None]  # (op_a, op_b, result), encounter order
 Match = tuple[int, bytes, bytes]  # (offset, needle, repl), as redqueen stores
@@ -268,12 +271,20 @@ def patched(parent: bytes, match: Match) -> bytes:
 
 
 def site(conds: Sequence[SiteCond], match: Match) -> Site:
-    """The compare *match* targets: its first pair, either orientation (as ``doomed``)."""
-    _, needle, repl = match
+    """The compare *match* targets; one-match form of ``targets``."""
+    return targets(conds, [match])[0]
+
+
+def targets(conds: Sequence[SiteCond], matches: Sequence[Match]) -> list[Site]:
+    """The compare each match targets: its pair's first occurrence, either orientation.
+
+    One pass over the log, then a lookup per match: O(conds + matches).
+    """
+    first: dict[tuple[bytes, bytes], int | None] = {}
     for op_a, op_b, pc in conds:
-        if (op_a == needle and op_b == repl) or (op_a == repl and op_b == needle):
-            return needle, repl, pc
-    return needle, repl, None
+        first.setdefault((op_a, op_b), pc)
+        first.setdefault((op_b, op_a), pc)
+    return [(needle, repl, first.get((needle, repl))) for _, needle, repl in matches]
 
 
 def witness(probe: Sequence[SiteCond], target: Site) -> Verdict:

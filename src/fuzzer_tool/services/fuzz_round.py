@@ -8,7 +8,7 @@ round. Long-lived state stays on the Fuzzer (``self._f``).
      ├─ _begin           reset the Fuzzer's per-round fields
  ├─ _search_fixpoint --i2s-fixpoint, seed's first round only
  ├─ _search_affine   --affine-mod, seed's first round only
- ├─ _witness_doomed  --impossible-prune: probe one doomed verdict
+ ├─ _witness         --impossible-prune: probe one redqueen patch
      ├─ _execute         mutate, timed target run, cmp counters
      ├─ _mine_cmplog     tokens, learners, dictionary cap, redqueen/SMT,
      │                   --impossible-prune
@@ -46,7 +46,14 @@ from fuzzer_tool.core.cadence import due
 from fuzzer_tool.core.clock import clock_of
 from fuzzer_tool.core.cmplog import CmplogRecords, CountsDrain
 from fuzzer_tool.core.crash_cov import SigNovelty
-from fuzzer_tool.core.impossible import Cause, disproved, doomed, patched, site, witness
+from fuzzer_tool.core.impossible import (
+    WITNESS_EVERY,
+    Cause,
+    disproved,
+    patched,
+    targets,
+    witness,
+)
 from fuzzer_tool.core.nb_gate import Outcome as NBOutcome
 from fuzzer_tool.core.one_fifth import Outcome as FifthOutcome
 from fuzzer_tool.core.orbit_dedup import run_probe
@@ -120,6 +127,9 @@ class RoundOutcome(enum.Enum):
     ADMITTED = "admitted"
     BORING = "boring"
     TIMEOUT = "timeout"  # --tcp-mode direct only; rounds count timeouts as boring
+
+
+_WITNESS_SITE = "impossible.witness"  # cadence phase key (core/cadence.py)
 
 
 def _sites(conds) -> list[tuple[bytes, bytes, int | None]]:
@@ -223,7 +233,7 @@ class FuzzRound:
         self._begin()
         self._search_fixpoint()
         self._search_affine()
-        self._witness_doomed()
+        self._witness()
         self._generalize()
         self._colorize()
         self._sensitize()
@@ -295,19 +305,20 @@ class FuzzRound:
             return
         affine.search(self._data)
 
-    def _witness_doomed(self) -> None:
-        # --impossible-prune: one doomed verdict per round runs as the patched
-        # parent under cmplog; the target site still firing refutes it.
-        # Before _execute for the same reason as _search_fixpoint.
-        sieve = getattr(self._f, "_impossible", None)
-        if sieve is None:
+    def _witness(self) -> None:
+        # --impossible-prune: one queued redqueen patch per WITNESS_EVERY execs
+        # runs as the patched parent under cmplog; the target site silent or
+        # unmoved kills it. Before _execute for the same reason as
+        # _search_fixpoint.
+        f = self._f
+        sieve = getattr(f, "_impossible", None)
+        if sieve is None or not due(f.exec_count, WITNESS_EVERY, _WITNESS_SITE):
             return
         item = sieve.next_suspect()
         if item is None:
             return
 
         key, parent, target = item
-        f = self._f
         pairs = f._i2s_probe(patched(parent, key[1:]))
         # An empty drain leaves last_conds stale: read them only after pairs.
         probe = _sites(f._cmplog.last_conds) if pairs else []
@@ -676,7 +687,7 @@ class FuzzRound:
     def _prune_impossible(self, matches: list) -> None:
         # --impossible-prune: drop patches this exec shows did not move their
         # compare (disproved), and every patch the sieve already holds for
-        # this seed. Doomed ones (pinned earlier) wait for _witness_doomed.
+        # this seed. The rest queue for _witness.
         sieve = getattr(self._f, "_impossible", None)
         if sieve is None or not matches:
             return
@@ -686,14 +697,13 @@ class FuzzRound:
         conds = [(c.base.op_a, c.base.op_b, c.base.result) for c in last]
         seed = hash_data(parent)
 
-        hits = doomed(run, parent, conds, matches, f._cached_taints(parent))
-        sites = _sites(last) if hits else []
-        for i in hits:
-            sieve.suspect(seed, parent, matches[i], site(sites, matches[i]))
         for i in disproved(parent, run, conds, matches):
             sieve.eliminate(seed, matches[i], Cause.DISPROVED)
-
         matches[:] = [m for m in matches if sieve.allows(seed, m)]
+
+        # Queue after eliminating: suspect() skips settled keys anyway.
+        for m, target in zip(matches, targets(_sites(last), matches), strict=True):
+            sieve.suspect(seed, parent, m, target)
 
     def _redqueen_scan(self, matches: list, seen: set) -> None:
         f = self._f

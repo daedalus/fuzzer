@@ -8,16 +8,19 @@ import pytest
 
 from fuzzer_tool.adapters.filesystem import hash_data
 from fuzzer_tool.adapters.track_parser import conds_from_tuples
+from fuzzer_tool.core.cadence import due
 from fuzzer_tool.core.impossible import (
+    WITNESS_EVERY,
     WITNESS_MAX,
     CandidateSieve,
     Cause,
     Verdict,
     patched,
     site,
+    targets,
     witness,
 )
-from fuzzer_tool.services.fuzz_round import FuzzRound
+from fuzzer_tool.services.fuzz_round import _WITNESS_SITE, FuzzRound
 from fuzzer_tool.services.report import _impossible_lines
 
 SEED = b"MAGI\x00\x00\x00\x00FLD1\x00\x00"
@@ -50,11 +53,36 @@ def test_patched_clips_past_end():
 
 def test_site_first_occurrence_either_orientation():
     conds = [(b"x1", b"x2", 1), (b"MAGX", b"MAGI", PC), (b"MAGI", b"MAGX", PC + 4)]
-    assert site(conds, DOOMED) == (b"MAGI", b"MAGX", PC)
+    assert targets(conds, [DOOMED]) == [(b"MAGI", b"MAGX", PC)]
 
 
 def test_site_without_compare_has_no_pc():
-    assert site([(b"x1", b"x2", 1)], DOOMED) == (b"MAGI", b"MAGX", None)
+    assert targets([(b"x1", b"x2", 1)], [DOOMED]) == [(b"MAGI", b"MAGX", None)]
+
+
+def test_site_is_targets_of_one():
+    conds = [(b"MAGX", b"MAGI", PC)]
+    assert site(conds, DOOMED) == targets(conds, [DOOMED])[0] == (b"MAGI", b"MAGX", PC)
+
+
+def test_targets_match_linear_scan():
+    """Oracle: the one-pass index equals a per-match scan of the log (control first)."""
+
+    def scan(conds, m):
+        _, needle, repl = m
+        for a, b, pc in conds:
+            if (a, b) in ((needle, repl), (repl, needle)):
+                return needle, repl, pc
+        return needle, repl, None
+
+    conds = [(bytes([i % 7, 1]), bytes([i % 5, 2]), i) for i in range(200)]
+    matches = [(i, bytes([i % 7, 1]), bytes([i % 5, 2])) for i in range(40)]
+    matches += [(0, bytes([i % 5, 2]), bytes([i % 7, 1])) for i in range(10)]  # swapped
+    matches.append((0, b"no", b"ne"))  # absent
+    expected = [scan(conds, m) for m in matches]
+
+    assert [scan(conds, m) for m in matches] == expected  # control
+    assert targets(conds, matches) == expected
 
 
 # ── witness ──────────────────────────────────────────────────────────
@@ -206,6 +234,18 @@ def _round(conds, mutated=SEED) -> tuple[FuzzRound, list]:
     return r, [DOOMED, FREE]
 
 
+def test_every_match_is_suspected():
+    """Direct probing: an unpinned match is queued too (pins pick worse than random)."""
+    r, matches = _round([(b"FLD1", b"FLD2", 4, -1, PC + 8)])
+
+    r._prune_impossible(matches)
+
+    queued = [r._f._impossible.next_suspect()[0] for _ in range(2)]
+    seed = hash_data(SEED)
+    assert queued == [(seed, *DOOMED), (seed, *FREE)]
+    assert r._f._impossible.next_suspect() is None
+
+
 def test_doomed_match_is_suspected_not_dropped():
     pin = (b"MAGI", b"MAGI", 4, 0, PIN_PC)
     target = (b"MAGI", b"MAGX", 4, -1, PC)
@@ -219,8 +259,12 @@ def test_doomed_match_is_suspected_not_dropped():
     assert (parent, tgt) == (SEED, TARGET)
 
 
+DUE = next(n for n in range(WITNESS_EVERY) if due(n, WITNESS_EVERY, _WITNESS_SITE))
+
+
 def _witness_round(probe_conds) -> FuzzRound:
     r, _ = _round([])
+    r._f.exec_count = DUE
     r._f._impossible.suspect(hash_data(SEED), SEED, DOOMED, TARGET)
     pairs = [(c[0], c[1]) for c in probe_conds]
     r._f._i2s_probe.return_value = pairs
@@ -231,7 +275,7 @@ def _witness_round(probe_conds) -> FuzzRound:
 def test_witness_confirms_and_prunes():
     r = _witness_round([(b"MAGI", b"MAGI", 4, 0, PIN_PC)])
 
-    r._witness_doomed()
+    r._witness()
 
     r._f._i2s_probe.assert_called_once_with(patched(SEED, DOOMED))
     assert not r._f._impossible.allows(hash_data(SEED), DOOMED)
@@ -240,7 +284,7 @@ def test_witness_confirms_and_prunes():
 def test_witness_refutes_and_keeps():
     r = _witness_round([(b"MAGI", b"MAGI", 4, 0, PIN_PC), (b"MAGX", b"MAGX", 4, 0, PC)])
 
-    r._witness_doomed()
+    r._witness()
 
     assert r._f._impossible.allows(hash_data(SEED), DOOMED)
     assert r._f._impossible.witness[Verdict.REFUTED.value] == 1
@@ -251,7 +295,7 @@ def test_witness_empty_probe_is_unknown():
     r = _witness_round([])
     r._f._cmplog.last_conds = conds_from_tuples([(b"MAGI", b"MAGI", 4, 0, PIN_PC)])
 
-    r._witness_doomed()
+    r._witness()
 
     assert r._f._impossible.allows(hash_data(SEED), DOOMED)
     assert r._f._impossible.witness[Verdict.UNKNOWN.value] == 1
@@ -262,14 +306,26 @@ def test_witness_idle_runs_nothing(sieve):
     """Off, or nothing suspected: no exec."""
     r, _ = _round([])
     r._f._impossible = sieve
-    r._witness_doomed()
+    r._f.exec_count = DUE
+    r._witness()
     r._f._i2s_probe.assert_not_called()
+
+
+def test_witness_waits_for_its_cadence():
+    """Budget: one probe per WITNESS_EVERY execs, not one per round."""
+    r = _witness_round([(b"MAGI", b"MAGI", 4, 0, PIN_PC)])
+    r._f.exec_count = DUE + 1
+
+    r._witness()
+
+    r._f._i2s_probe.assert_not_called()
+    assert r._f._impossible.next_suspect() is not None
 
 
 def test_witness_runs_before_execute():
     """The probe overwrites the coverage map: it must precede this round's exec."""
     src = inspect.getsource(FuzzRound._steps)
-    assert src.index("self._witness_doomed()") < src.index("self._execute()")
+    assert src.index("self._witness()") < src.index("self._execute()")
 
 
 def test_report_lists_witness_counts():
