@@ -1052,7 +1052,8 @@ def _impossible_lines(f) -> list[str]:
     if sieve is None:
         return []
     causes = ", ".join(f"{k}={v}" for k, v in sieve.stats.items())
-    return ["", f"  Impossible prune: {causes}, {len(sieve)} held"]
+    probes = ", ".join(f"{k}={v}" for k, v in sieve.witness.items())
+    return ["", f"  Impossible prune: {causes}, {len(sieve)} held; witness {probes}"]
 
 
 def _affine_mod_lines(f) -> list[str]:

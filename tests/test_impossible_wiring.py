@@ -8,7 +8,7 @@ import pytest
 
 from fuzzer_tool.adapters.filesystem import hash_data
 from fuzzer_tool.adapters.track_parser import conds_from_tuples
-from fuzzer_tool.core.impossible import CandidateSieve, Cause
+from fuzzer_tool.core.impossible import CandidateSieve, Cause, Verdict
 from fuzzer_tool.services.fuzz_round import FuzzRound
 from fuzzer_tool.services.fuzzer import Fuzzer
 from tests import test_commands_extended
@@ -51,14 +51,20 @@ def _round(conds, mutated=SEED, matches=(DOOMED, FREE)) -> tuple[FuzzRound, list
 
 
 def test_doomed_match_is_dropped_and_remembered():
+    """Doomed waits as a suspect; once a witness confirms it, it is dropped."""
     target = (b"MAGI", b"MAGX", 4, -1, None)
     free = (b"FLD1", b"FLD2", 4, -1, None)
     r, matches = _round([PIN, target, free])
 
     r._prune_impossible(matches)
+    assert matches == [DOOMED, FREE]
+
+    sieve = r._f._impossible
+    key, _, _ = sieve.next_suspect()
+    sieve.settle(key, Verdict.CONFIRMED)
+    r._prune_impossible(matches)
 
     assert matches == [FREE]
-    sieve = r._f._impossible
     assert not sieve.allows(hash_data(SEED), DOOMED)
     assert sieve.stats[Cause.DOOMED.value] == 1
 
