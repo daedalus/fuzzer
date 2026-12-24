@@ -8172,6 +8172,13 @@ class OperatorEngine:
             self._reset_round_ops(data, candidate)
             return candidate
 
+        # Concolic / path-negate solutions (FuzzRound._queue_solution): same path.
+        solved = getattr(f, "_smt_candidates", None)
+        if solved:
+            candidate = solved.popleft()
+            self._reset_round_ops(data, candidate)
+            return candidate
+
         # --joint-liveness probe: off the bandit tournament like the format
         # queue above. _reset_round_ops publishes offset 0, which would credit
         # region 0 with a diff two regions caused; None skips the single-region

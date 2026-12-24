@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Concolic / path-negate solutions never ran** (`FuzzRound._queue_solution`): stored as a `(0, mutant, solution)` redqueen match on the parent, they replayed only on a parent equal to the mutant (0 of 147 on fuzzgoat_tcg). Now queued and run verbatim by `mutate()` (136 of 136).
 - **Redqueen matches used mutant offsets** (`FuzzRound._scan_operand`): matches are stored on the parent and replayed on its copies, but were located in the mutant; on `fuzzgoat_read_tcg.so` 0 of 6815 sat at their parent offset. Now scanned in the parent, with the parent's taints.
 - **Ptrace runs dropped as `exec timeout`** (`services/runner.py`): a garbage collection in the forked child, before `exec`, could outlast the 1 s start cap on a big heap and ran the parent's finalizers. GC is off in that child.
 - **Byte sensitivity** (`core/analyzers/analyzer_sensitivity.py`): the perturbed byte always differs from the original; 1 in 256 execs re-ran the seed and scored the byte 0.
