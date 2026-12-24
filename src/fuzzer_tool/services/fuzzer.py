@@ -102,6 +102,7 @@ from fuzzer_tool.core.format_seed_generator import FormatSeedGenerator
 from fuzzer_tool.core.fox_newton import SecantLog
 from fuzzer_tool.core.gravity import GravityModel, SpliceDonor
 from fuzzer_tool.core.hashing import key16
+from fuzzer_tool.core.impossible import CandidateSieve
 from fuzzer_tool.core.markov import MARKOV_SECTION, MarkovChain, MarkovEnsemble
 from fuzzer_tool.core.metropolis import accept_prob, path_energy
 from fuzzer_tool.core.mi import MI_MAX_POSITIONS, MutualInformationTracker
@@ -1623,6 +1624,7 @@ class Fuzzer:
         sand_targets=None,
         i2s_fixpoint=False,
         i2s_fixpoint_iters=8,
+        impossible_prune=False,
         affine_mod=False,
         affine_mod_execs=AFFINE_MOD_EXECS,
         derived_cmp=False,
@@ -3048,6 +3050,7 @@ class Fuzzer:
                     ("enable-smt-z3", enable_smt_z3),
                     ("affine-mod", affine_mod),
                     ("i2s-fixpoint", i2s_fixpoint),
+                    ("impossible-prune", impossible_prune),
                     ("fox-newton", fox_newton),
                 )
                 if on
@@ -3062,6 +3065,7 @@ class Fuzzer:
             affine_mod = False
             derived_cmp = False
             i2s_fixpoint = False
+            impossible_prune = False
             fox_newton = False
 
         # self.checksum_learner: constructed by analyzer_registry.wire_all()
@@ -4504,6 +4508,13 @@ class Fuzzer:
         self._i2s_fixpoint = (
             I2SFixpoint(self._i2s_probe, i2s_fixpoint_iters) if i2s_fixpoint else None
         )
+        # --impossible-prune: per-seed sieve of dead redqueen patches, keyed
+        # to this build so a rebuilt target never reuses old eliminations.
+        self._impossible = None
+        if impossible_prune:
+            self._impossible = CandidateSieve(_build_identity(target))
+            if self.resume:
+                self._impossible.load_state_dict(self._state_store.get("impossible", {}))
         # --advisors: zero-cost proposals per stage, drained by mutate().
         self._advisors = AdvisorStage(default_advisors()) if advisors else None
         # --affine-mod: solve (a*x + b) % m == t compares on admitted inputs;
@@ -6530,6 +6541,8 @@ class Fuzzer:
             self._state_store.set("waypoints", self._waypoints.state_dict())
         if self._dead_verdicts is not None:
             self._state_store.set("dead_verdicts", self._dead_verdicts.state_dict())
+        if self._impossible is not None:
+            self._state_store.set("impossible", self._impossible.state_dict())
         self._state_store.set("novelty_hist", self._novelty_hist.to_dict())
         self._state_store.set("crash_cov", self._crash_cov.to_dict())
         if self._ijon is not None:

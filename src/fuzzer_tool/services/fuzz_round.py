@@ -9,7 +9,8 @@ round. Long-lived state stays on the Fuzzer (``self._f``).
  ├─ _search_fixpoint --i2s-fixpoint, seed's first round only
  ├─ _search_affine   --affine-mod, seed's first round only
      ├─ _execute         mutate, timed target run, cmp counters
-     ├─ _mine_cmplog     tokens, learners, dictionary cap, redqueen/SMT
+     ├─ _mine_cmplog     tokens, learners, dictionary cap, redqueen/SMT,
+     │                   --impossible-prune
      ├─ _periodic        RSS / EPS / crash-rate bookkeeping
      ├─ _count_ops       selection counts
      ├─ _classify        timeout / crash / interesting / slow
@@ -35,6 +36,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from fuzzer_tool.adapters import libc_mem
+from fuzzer_tool.adapters.filesystem import hash_data
 from fuzzer_tool.core import z3_budget
 from fuzzer_tool.core.analyzers.analyzer_distance import _NO_VALUE_DISTANCE
 from fuzzer_tool.core.analyzers.analyzer_pll import Series as PLLSeries
@@ -43,6 +45,7 @@ from fuzzer_tool.core.cadence import due
 from fuzzer_tool.core.clock import clock_of
 from fuzzer_tool.core.cmplog import CmplogRecords, CountsDrain
 from fuzzer_tool.core.crash_cov import SigNovelty
+from fuzzer_tool.core.impossible import Cause, disproved, doomed
 from fuzzer_tool.core.nb_gate import Outcome as NBOutcome
 from fuzzer_tool.core.one_fifth import Outcome as FifthOutcome
 from fuzzer_tool.core.orbit_dedup import run_probe
@@ -638,10 +641,30 @@ class FuzzRound:
             self._smt_sample(matches, seen)
             self._concolic(matches)
             self._path_negate(matches)
+            self._prune_impossible(matches)
         if meta is not None:
             meta["redqueen_matches"] = matches[:MATCH_CAP]
             # Keep legacy field for state compat
             meta["redqueen_offsets"] = [m[0] for m in meta["redqueen_matches"]]
+
+    def _prune_impossible(self, matches: list) -> None:
+        # --impossible-prune: drop patches this exec shows cannot reach their
+        # compare (pinned earlier: doomed) or did not move it (disproved),
+        # and every patch the sieve already holds for this seed.
+        sieve = getattr(self._f, "_impossible", None)
+        if sieve is None or not matches:
+            return
+        f = self._f
+        parent, run = self._data, self._mutated
+        conds = [(c.base.op_a, c.base.op_b, c.base.result) for c in f._cmplog.last_conds]
+        seed = hash_data(parent)
+
+        for i in doomed(run, parent, conds, matches, f._cached_taints(parent)):
+            sieve.eliminate(seed, matches[i], Cause.DOOMED)
+        for i in disproved(parent, run, conds, matches):
+            sieve.eliminate(seed, matches[i], Cause.DISPROVED)
+
+        matches[:] = [m for m in matches if sieve.allows(seed, m)]
 
     def _redqueen_scan(self, matches: list, seen: set) -> None:
         f = self._f
