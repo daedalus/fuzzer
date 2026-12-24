@@ -2769,15 +2769,21 @@ buffer — ~410 permutations, far beyond `KRAKKEN_DIFF_MAX_MSG`. Family S
 covers khash's absorb, padding and squeeze, not its carry. The harness
 reference does cover arbitrary chunk splits.
 
-**This is a slow target with flat coverage.** The scalar reference measures
-1.31 MB/s (~120 us per permutation), which is why only one family runs per
-exec. Measured in-run: 0.31 ms/exec in-target, 615 eps, 46 edges at 5%
-saturation. Adding the third implementation and khash cost ~19% of exec time
-and changed the edge count not at all — branch-free ARX code gives the
-scheduler nothing to climb, so the oracle is the value here, not the
-coverage signal. That also makes it a usable control target for A/Bs that ask
-what a scheduler does when coverage is dead (cf. `antifuzz_demo`,
-`order_sensitivity`).
+**This is a slow target.** The scalar reference measures 1.31 MB/s (~120 us
+per permutation), which is why only one family runs per exec. Adding the
+third implementation and khash cost ~19% of exec time. Under ASAN it is the
+slowest target in the tree: 21-37 ms/exec and ~33 eps, against 0.31 ms and
+615 eps without a sanitizer.
+
+**Its coverage profile is build-dependent and not yet settled.** A
+hand-rolled no-sanitizer build showed 46 edges at 5% saturation - the reading
+behind the "flat coverage, the oracle is the value here" claim, and behind
+treating it as a control target for A/Bs that ask what a scheduler does when
+coverage is dead (cf. `antifuzz_demo`, `order_sensitivity`). The build
+script's ASAN target shows **424 edges at 85% saturation** on the same
+corpus, which says the opposite: the map is close to exhausted. The two were
+not measured the same way, so neither reading is safe to cite until they are;
+`docs/TODO.md` carries the recheck.
 
 Message input is capped at `KRAKKEN_DIFF_MAX_MSG` (320 B = two full rate
 blocks plus the padded final one) and the state at 256 B, because

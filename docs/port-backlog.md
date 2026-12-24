@@ -602,6 +602,40 @@ ones, so the framing was the only thing there to take. Open: the carry path
 needs a message past 64 KiB (~410 permutations), so family S covers khash's
 absorb, padding and squeeze but not its carry.
 
+**K5. Primitive claims independently verified (2026-12-24).** The compendium's
+cheaply checkable claims were recomputed from the tables in `krakken.h` /
+`krakken.c` with purpose-written Walsh / Moebius / GF(2^8) / bit-matrix code
+— not by running the repo's own scripts, which would test the tree against
+itself. All hold exactly:
+
+| claim | recomputed |
+|---|---|
+| S-box nonlinearity 112, max abs Walsh 32, degree 7, differential uniformity 4, boomerang 6 | all five exact |
+| MDS 12,869 square minors, none singular; branch 9; order 408; `M^8 = 0x1c*I` | 12,869 / 0; 9; 408; `0x1C*I` |
+| Butterfly order 192, fixed dimension 10, word branch 2 | 192; 10; 2 |
+| Theta order 2 | 2 |
+
+Controls (Hard Rule 46): the AES S-box reproduced the textbook 112/32/7/4/6,
+identity failed every bound, and a non-MDS circulant showed 3,032 singular
+minors. Two traps worth recording for anyone repeating this: the MDS layer
+reduces with **`0x1D`**, not AES's `0x1B` (`gf28_double_word`), and a branch
+sweep that only tries the word value `1` misses the minimum, which the
+all-ones word attains.
+
+**The result the compendium does not state:** the S-box is not the AES table
+(1 of 256 entries coincide) and is not `A(x^-1)` for any affine `A` (that
+composition has degree 7, not 1) — but its DDT and Walsh spectra multisets
+are **identical to AES's**, and those are affine-equivalence invariants. So
+its entire claimed profile is the AES inverse function's profile; nothing in
+it beats AES. General `A o inv o B` equivalence was not tested (needs
+Biryukov's algorithm).
+
+Not checked, and they carry the security weight: the eight-round degree
+bounds, first-Chi `2^-322`, linear `V8 < 2^-293`, the invariant-subspace
+exclusions, the `2^22` digest-prefix injectivity, "188/188 NIST STS rows".
+The document itself scopes these as local, selected or finite-domain rather
+than global eight-round bounds.
+
 Checked and **not** taken:
 
 - `experiments/collision/collision_experiment.c` — truncated-prefix
@@ -610,6 +644,13 @@ Checked and **not** taken:
 - `research/reproduce3/verify*.py` — regex-scrapes tables out of the C
   source to rebuild a model of it. `tools/tla_extract.py` does this
   properly, from a declared machine rather than from `re.search`.
+- The `research/reproduce2..5` trees (136 Python scripts, 21 MB). **57 of
+  them build their program by string-splitting a neighbouring script's
+  source and `exec()`ing the fragments** — `witness12.py` entire:
+  `exec(open('experiments/rows12.py').read().split('\nfor y in [')[0])`, then
+  the same for `shift11.py`. A whitespace edit next door silently changes
+  what the experiment computes, so the log is not reproducible whatever its
+  results are.
 - The twenty research ledgers / 198 "entries". No fuzzing technique in
   them. Self-published, single author, no external peer review, and the
   challenge's own status section says so.
