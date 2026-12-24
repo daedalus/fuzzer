@@ -19,6 +19,10 @@ permutation, and its differential uniformity (max DDT entry over nonzero
 input differences) beside the reference's: a non-bijective S-box maps some
 nonzero difference to zero, the property impossible differentials rely on.
 
+AES T-tables (Te0-3/Td0-3 in either byte order, Te4/Td4) are matched per
+32-bit word; their bijectivity and uniformity are those of the S-box the
+table encodes (anchor column divided by its coefficient).
+
 Scans the target and the shared libraries it links (RUNPATH, then system dirs).
 """
 
@@ -164,9 +168,145 @@ def _finding(
     )
 
 
-def scan_image(image: bytes, spans: list[tuple[int, int]], path: str = "") -> list[SboxFinding]:
-    """Corrupted reference S-boxes inside *spans* of *image* (file *path*), by offset."""
+# ---- AES T-tables: 256 u32 words, each byte a GF(2^8) multiple of S[x] ----
+#
+#   Te_k word (MSB first) = coefs (2,1,1,3) rotated right k bytes, times S[x]
+#   Td_k word             = coefs (e,9,d,b) rotated right k bytes, times S^-1[x]
+#   Te4 / Td4             = (1,1,1,1): the S-box byte replicated
+#
+# Laid out little- or big-endian. Every layout holds one "anchor column" (every
+# 4th byte) equal to S, S^-1 or 9*S^-1: search that column, then verify words.
+
+_WORD = 4
+_TE_COEFS = (2, 1, 1, 3)
+_TD_COEFS = (0x0E, 0x09, 0x0D, 0x0B)
+_REPLICATED = (1, 1, 1, 1)
+_TD_ANCHOR = 0x09  # Td0-3 hold no coefficient 1; each holds 9 once
+
+
+def _gmul(a: int, b: int) -> int:
+    """GF(2^8) product modulo the AES polynomial. Example: _gmul(0x57, 0x13) == 0xFE."""
+    out = 0
+    while b:
+        if b & 1:
+            out ^= a
+        a <<= 1
+        if a & 0x100:
+            a ^= _AES_POLY
+        b >>= 1
+    return out
+
+
+def _gdiv_table(coef: int) -> bytes:
+    """Byte map v -> v / coef: undoes a column's coefficient (bijection)."""
+    out = bytearray(_BYTE_VALUES)
+    for x in range(_BYTE_VALUES):
+        out[_gmul(x, coef)] = x
+    return bytes(out)
+
+
+class _Wide(NamedTuple):
+    """One T-table layout: memory bytes, the S-box it encodes, its anchor column."""
+
+    table: bytes
+    base: bytes
+    coefs: tuple[int, ...]  # per byte position in memory
+    anchor: int  # byte position of the anchor column
+
+
+def _wide(base: bytes, coefs: tuple[int, ...]) -> _Wide:
+    table = bytes(_gmul(s, c) for s in base for c in coefs)
+    anchor = coefs.index(1) if 1 in coefs else coefs.index(_TD_ANCHOR)
+    return _Wide(table, base, coefs, anchor)
+
+
+def _wide_refs() -> dict[str, _Wide]:
+    """Te0-3/Td0-3 in both byte orders, plus Te4/Td4. Example key: ``aes_te1_le``."""
+    out = {}
+    families = (("te", _AES, _TE_COEFS), ("td", _inverse(_AES), _TD_COEFS))
+    for family, base, coefs in families:
+        for k in range(_WORD):
+            rot = coefs[-k:] + coefs[:-k] if k else coefs
+            out[f"aes_{family}{k}_be"] = _wide(base, rot)
+            out[f"aes_{family}{k}_le"] = _wide(base, rot[::-1])
+        out[f"aes_{family}4"] = _wide(base, _REPLICATED)
+    return out
+
+
+_WIDE_REFS = _wide_refs()
+_WIDE_MAX_BAD = _BYTE_VALUES // _MAX_BAD_DIVISOR
+
+
+def _columns() -> dict[bytes, list[str]]:
+    """Anchor column bytes -> layouts sharing it: one search serves several."""
+    out: dict[bytes, list[str]] = {}
+    for name, ref in _WIDE_REFS.items():
+        out.setdefault(ref.table[ref.anchor :: _WORD], []).append(name)
+    return out
+
+
+_COLUMNS = _columns()
+
+
+def _column_hits(image: bytes, span: tuple[int, int]) -> list[tuple[int, list[str]]]:
+    """``(file offset of column entry 0, layouts)`` for every anchor-column hit.
+
+    One strided copy per alignment, searched for every column (copies dominate).
+    """
+    lo, hi = span
+    hits = []
+    for phase in range(_WORD):
+        strided = image[lo + phase : hi : _WORD]
+        for column, names in _COLUMNS.items():
+            for j in _candidates(strided, (0, len(strided)), column, _WIDE_MAX_BAD):
+                hits.append((lo + phase + _WORD * j, names))
+    return hits
+
+
+def _wide_finding(path: str, name: str, image: bytes, start: int) -> SboxFinding | None:
+    """A finding when the words at *start* differ from layout *name* in 1..8 entries."""
+    ref = _WIDE_REFS[name]
+    size = len(ref.table)
+    window = np.frombuffer(image, dtype=np.uint8, count=size, offset=start).reshape(-1, _WORD)
+    expect = np.frombuffer(ref.table, dtype=np.uint8).reshape(-1, _WORD)
+    bad = np.flatnonzero((window != expect).any(axis=1))
+    if bad.size == 0 or bad.size > _WIDE_MAX_BAD:
+        return None
+
+    # The S-box this table encodes: anchor column divided by its coefficient.
+    sbox = window[:, ref.anchor].tobytes().translate(_gdiv_table(ref.coefs[ref.anchor]))
+    return SboxFinding(
+        image=path,
+        name=name,
+        offset=start,
+        entries=tuple(int(i) for i in bad),
+        bijective=len(set(sbox)) == len(sbox),
+        uniformity=_uniformity(sbox),
+        ref_uniformity=_uniformity(ref.base),
+    )
+
+
+def _scan_wide(image: bytes, spans: list[tuple[int, int]], path: str) -> list[SboxFinding]:
+    """Corrupted AES T-tables inside *spans*: anchor-column search, then word compare."""
+    seen: set[tuple[int, str]] = set()
     findings = []
+    for span in spans:
+        for q, names in _column_hits(image, span):
+            for name in names:
+                start = q - _WIDE_REFS[name].anchor
+                in_span = span[0] <= start and start + len(_WIDE_REFS[name].table) <= span[1]
+                if not in_span or (start, name) in seen:
+                    continue
+                seen.add((start, name))
+                hit = _wide_finding(path, name, image, start)
+                if hit is not None:
+                    findings.append(hit)
+    return findings
+
+
+def scan_image(image: bytes, spans: list[tuple[int, int]], path: str = "") -> list[SboxFinding]:
+    """Corrupted reference S-boxes and AES T-tables in *spans* of *image*, by offset."""
+    findings = _scan_wide(image, spans, path)
     for name, ref in REFERENCES.items():
         max_bad = max(1, len(ref) // _MAX_BAD_DIVISOR)
         ref_np = np.frombuffer(ref, dtype=np.uint8)
