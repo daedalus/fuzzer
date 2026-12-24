@@ -199,6 +199,13 @@ FUZZGOAT_TCG_TARGETS: list[tuple[str, str]] = [
     ("/root/fuzzing/builds/fuzzgoat_read_tcg.so", "-D dictionaries/json.dict"),
 ]
 
+# png_tcg: png_read over libpng/zlib rebuilt with trace-cmp (build_targets.sh
+# --vendor-tracecmp). png_read_noasan.so links the system libpng, whose compares
+# never reach cmplog (0 redqueen patches in 5k execs). Flags as container_signal.
+PNG_TCG_TARGETS: list[tuple[str, str]] = [
+    ("/root/fuzzing/builds/png_read_tracecmp.so", "-D dictionaries/png.dict -m 65536"),
+]
+
 # fuzzgoat_dir279 / fuzzgoat_dir258: ASAN trace-pc fuzzgoat (build_targets.sh
 # --distance), directed at one planted bug; read with analyse --metric tte_<kind>:
 # fuzzgoat.c:279 -> tte_bad-free (empty string), :258 -> tte_heap-buffer-overflow
@@ -285,6 +292,9 @@ SQLITE_IJON_B_TARGETS: list[tuple[str, str]] = list(SQLITE_IJON_TARGETS)
 SEED_DIRS: dict[str, Path] = {
     FFMPEG_803_TARGETS[0][0]: Path.home() / "fuzzing" / "ffmpeg_803_potential_crashes",
     SQLITE_IJON_TARGETS[0][0]: Path.home() / "fuzzing" / "corpus_sqlite_ijon",
+    # Even-indexed half of tools/corpus_png.py's (deterministic) output; the odd
+    # half, pack_png_tcg_b, is the replication corpus (Hard Rule 68).
+    PNG_TCG_TARGETS[0][0]: Path.home() / "fuzzing" / "pack_png_tcg_a",
 }
 
 TARGET_SETS: dict[str, list[tuple[str, str]]] = {
@@ -297,6 +307,7 @@ TARGET_SETS: dict[str, list[tuple[str, str]]] = {
     "fuzzgoat_asan": FUZZGOAT_ASAN_TARGETS,
     "fuzzgoat_katz": FUZZGOAT_KATZ_TARGETS,
     "fuzzgoat_tcg": FUZZGOAT_TCG_TARGETS,
+    "png_tcg": PNG_TCG_TARGETS,
     "fuzzgoat_dir279": FUZZGOAT_DIR279_TARGETS,
     "fuzzgoat_dir258": FUZZGOAT_DIR258_TARGETS,
     "ffmpeg": FFMPEG_TARGETS,

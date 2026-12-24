@@ -3439,11 +3439,13 @@ build_vendored_tracecmp_targets() {
 
     # ── zlib ────────────────────────────────────────────────────────
     if [ -f "$VENDOR_ZLIB_DIR/configure" ]; then
+        # Configure plain, build the library alone with trace-cmp: configure's
+        # probes and zlib's test programs link without the sancov callbacks,
+        # so traced flags fail them (configure then drops vsnprintf/strerror).
         echo "  [1/3] Compiling vendor/zlib with trace-cmp..."
         (cd "$VENDOR_ZLIB_DIR" && \
-            CC=clang CFLAGS="-O2 $DEBUG_CFLAGS -fPIC $CTX_FLAGS $TRACE_FLAGS" \
-            ./configure --static 2>/dev/null && \
-            make -j$(nproc) -s 2>/dev/null) && \
+            CC=clang CFLAGS="-O2 -fPIC" ./configure --static 2>/dev/null && \
+            make -j$(nproc) -s CFLAGS="-O2 $DEBUG_CFLAGS -fPIC $CTX_FLAGS $TRACE_FLAGS" libz.a 2>/dev/null) && \
             ok "vendor/zlib (trace-cmp)" || warn "vendor/zlib build failed"
     else
         warn "vendor/zlib not found — skipping"
@@ -3453,12 +3455,14 @@ build_vendored_tracecmp_targets() {
     # ── libpng ──────────────────────────────────────────────────────
     if [ -f "$VENDOR_LIBPNG_DIR/configure" ]; then
         echo "  [2/3] Compiling vendor/libpng with trace-cmp..."
+        # Same split as zlib. The -lz probe links the traced libz.a, so it
+        # fails on the callbacks: answer it from the autoconf cache.
         (cd "$VENDOR_LIBPNG_DIR" && \
-            CC=clang CPPFLAGS="-I../zlib" \
-            CFLAGS="-O2 $DEBUG_CFLAGS -fPIC $CTX_FLAGS $TRACE_FLAGS -I../zlib" \
-            LDFLAGS="-L../zlib" \
+            ac_cv_lib_z_zlibVersion=yes CC=clang CPPFLAGS="-I../zlib" \
+            CFLAGS="-O2 -fPIC -I../zlib" LDFLAGS="-L../zlib" \
             ./configure --enable-shared=no --quiet 2>/dev/null && \
-            make -j$(nproc) -s 2>/dev/null) && \
+            make -j$(nproc) -s CFLAGS="-O2 $DEBUG_CFLAGS -fPIC $CTX_FLAGS $TRACE_FLAGS -I../zlib" \
+                libpng16.la 2>/dev/null) && \
             ok "vendor/libpng (trace-cmp)" || warn "vendor/libpng build failed"
     else
         warn "vendor/libpng not found — skipping"
