@@ -112,6 +112,7 @@ def test_regression_single_corrupt_aes_entry(tmp_path):
 
     assert findings == [
         SboxFinding(
+            image=path,
             name="aes",
             offset=_elf(path).find(bad),
             entries=(0x10,),
@@ -167,6 +168,50 @@ def test_adversarial_exact_and_corrupt_copy(tmp_path):
     findings = check_target(_build(tmp_path, AES, _flip(AES, 42)))
 
     assert [f.entries for f in findings] == [(42,)]
+
+
+def _linked(tmp_path, table: bytes) -> tuple[str, str]:
+    """(target, lib): the table lives in ``libprov.so``, found via $ORIGIN RUNPATH."""
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    init = ",".join(str(b) for b in table)
+    lib_src = tmp_path / "prov.c"
+    lib_src.write_text(
+        "#include <stdint.h>\n"
+        f"__attribute__((used)) const uint8_t tab[{len(table)}] = {{{init}}};\n"
+        "int prov(int i) { return tab[i]; }\n"
+    )
+    lib = lib_dir / "libprov.so"
+    subprocess.run(
+        ["clang", "-shared", "-fPIC", "-Wl,-soname,libprov.so", "-o", str(lib), str(lib_src)],
+        check=True,
+    )
+    src = tmp_path / "main.c"
+    src.write_text(
+        "int prov(int);\nint main(int argc, char **argv) { (void)argv; return prov(argc); }\n"
+    )
+    target = tmp_path / "main"
+    subprocess.run(
+        ["clang", "-o", str(target), str(src), f"-L{lib_dir}", "-lprov",
+         "-Wl,--enable-new-dtags,-rpath,$ORIGIN/lib"],
+        check=True,
+    )  # fmt: skip
+    return str(target), str(lib)
+
+
+def test_detects_corruption_in_linked_library(tmp_path):
+    target, lib = _linked(tmp_path, _flip(AES, 0x33))
+
+    findings = check_target(target)
+
+    assert [(f.image, f.name, f.entries) for f in findings] == [(lib, "aes", (0x33,))]
+    assert findings[0].offset == _elf(lib).find(_flip(AES, 0x33))
+
+
+def test_control_exact_table_in_linked_library_is_clean(tmp_path):
+    target, _lib = _linked(tmp_path, AES)
+
+    assert check_target(target) == []
 
 
 # ---- falsification ----

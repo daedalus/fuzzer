@@ -5,13 +5,21 @@ published constants (FIPS 180-4, RFC 1321/7539/7693, Keccak reference).
 The expected sets are literals, not derived from the module under test.
 """
 
+import os
 import shutil
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from fuzzer_tool.core.crypto_consts import CryptoAlgo, resolve_hlx, sniff_elf, sniff_target
+from fuzzer_tool.core.crypto_consts import (
+    CryptoAlgo,
+    provider_images,
+    resolve_hlx,
+    sniff_elf,
+    sniff_target,
+)
 
 pytestmark = pytest.mark.skipif(shutil.which("clang") is None, reason="clang required")
 
@@ -220,6 +228,54 @@ def test_adversarial_table_straddling_section_end(tmp_path):
     k = (0x428A2F98).to_bytes(4, "little")
     cut = elf.find(k) + 6
     assert sniff_elf(elf[:cut]) == frozenset()
+
+
+def _linked(tmp_path, decl: str, rpath: str = "$ORIGIN/lib") -> tuple[str, str]:
+    """(target, lib): target holds no table, links ``libprov.so`` via RUNPATH."""
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    lib_src = tmp_path / "prov.c"
+    lib_src.write_text(
+        f"#include <stdint.h>\n__attribute__((used)) {decl}\nint prov(void) {{ return 0; }}\n"
+    )
+    lib = lib_dir / "libprov.so"
+    subprocess.run(
+        ["clang", "-shared", "-fPIC", "-Wl,-soname,libprov.so", "-o", str(lib), str(lib_src)],
+        check=True,
+    )
+    src = tmp_path / "main.c"
+    src.write_text("int prov(void);\nint main(void) { return prov(); }\n")
+    target = tmp_path / "main"
+    subprocess.run(
+        ["clang", "-o", str(target), str(src), f"-L{lib_dir}", "-lprov",
+         f"-Wl,--enable-new-dtags,-rpath,{rpath}"],
+        check=True,
+    )  # fmt: skip
+    return str(target), str(lib)
+
+
+def test_regression_provider_found_via_runpath(tmp_path):
+    """$ORIGIN RUNPATH libs were missed: only system dirs were searched."""
+    target, lib = _linked(tmp_path, AES)
+
+    assert sniff_elf(Path(target).read_bytes()) == frozenset()
+    assert A.AES in sniff_target(target)
+    assert lib in [path for path, _ in provider_images(target)]
+
+
+def test_falsify_missing_runpath_lib_is_skipped(tmp_path):
+    target, lib = _linked(tmp_path, AES)
+    os.remove(lib)
+
+    assert lib not in [path for path, _ in provider_images(target)]
+    assert A.AES not in sniff_target(target)
+
+
+def test_adversarial_unresolved_runpath_token_is_skipped(tmp_path):
+    """``$LIB``/``$PLATFORM`` are loader-specific: skip, never glob them."""
+    target, lib = _linked(tmp_path, AES, rpath="$PLATFORM/x:$ORIGIN/lib")
+
+    assert lib in [path for path, _ in provider_images(target)]
 
 
 def test_missing_target_is_empty(tmp_path):

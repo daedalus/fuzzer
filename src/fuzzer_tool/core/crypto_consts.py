@@ -22,12 +22,14 @@ hash, which arms ``hash_len_ext``.
 from __future__ import annotations
 
 import enum
+import glob
 import logging
+import os
 from collections.abc import Iterable
 from typing import NamedTuple
 
 from fuzzer_tool.core.ec import P256, SECP256K1
-from fuzzer_tool.core.elf import word_section_spans
+from fuzzer_tool.core.elf import needed_libs, runpaths, word_section_spans
 
 log = logging.getLogger(__name__)
 
@@ -308,38 +310,66 @@ def sniff_elf(elf: bytes) -> frozenset[CryptoAlgo]:
     return _classify(_marks(elf, spans))
 
 
-def _provider_images(target: str) -> list[bytes]:
-    """Images of the shared libraries the target dynamically links.
+# System dirs searched after the target's RUNPATH, newest-wins by name.
+_LIB_ROOTS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
+_ORIGIN_TOKENS = (b"${ORIGIN}", b"$ORIGIN")
+
+
+def _search_dirs(target: str, elf: bytes) -> list[str]:
+    """RUNPATH/RPATH dirs with ``$ORIGIN`` expanded; other ``$`` tokens skipped.
+
+    Example: target ``/b/main`` with ``$ORIGIN/lib`` -> ``["/b/lib"]``.
+    """
+    origin = os.path.dirname(os.path.realpath(target)).encode()
+    dirs = []
+    for entry in runpaths(elf) or ():
+        for token in _ORIGIN_TOKENS:
+            entry = entry.replace(token, origin)
+        if b"$" in entry:
+            continue  # $LIB / $PLATFORM: loader-specific, unresolved here
+        dirs.append(os.fsdecode(entry))
+    return dirs
+
+
+def _resolve_lib(soname: str, dirs: list[str]) -> str | None:
+    """First ``dir/soname`` that exists, else the newest system-root match."""
+    for d in dirs:
+        path = os.path.join(d, soname)
+        if os.path.isfile(path):
+            return path
+
+    hits: list[str] = []
+    for root in _LIB_ROOTS:
+        hits += glob.glob(f"{root}/{soname}*")
+    return sorted(hits)[-1] if hits else None
+
+
+def provider_images(target: str) -> list[tuple[str, bytes]]:
+    """``(path, image)`` of each shared library the target dynamically links.
 
     A target that calls into a dlopen'd/DT_NEEDED provider (liboqs,
-    OpenSSL) usually carries none of the algorithm's names itself; the
-    provider image does. Reading the mapped images of the DT_NEEDED set
-    covers it (PR #571 review). Best-effort: unreadable entries are
-    skipped, so detection degrades to the executable alone, as before.
+    OpenSSL) usually carries none of the algorithm's tables itself; the
+    provider image does (PR #571 review). Libraries resolve through the
+    target's RUNPATH/RPATH first (vendored builds), then system dirs.
+    Best-effort: unreadable entries are skipped.
     """
-    import glob
-
-    from fuzzer_tool.core.elf import needed_libs
-
     try:
         with open(target, "rb") as f:
             elf = f.read()
     except OSError:
         return []
-    needed = needed_libs(elf) or ()
-    # Candidate roots, newest-wins by name: ld.so cache paths, common dirs.
-    roots = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
-    out: list[bytes] = []
-    for soname in needed:
-        hits: list[str] = []
-        for root in roots:
-            hits += glob.glob(f"{root}/{soname.decode(errors='replace')}*")
-        for hit in sorted(hits)[-1:]:
-            try:
-                with open(hit, "rb") as f:
-                    out.append(f.read())
-            except OSError:
-                continue
+
+    dirs = _search_dirs(target, elf)
+    out: list[tuple[str, bytes]] = []
+    for soname in needed_libs(elf) or ():
+        path = _resolve_lib(soname.decode(errors="replace"), dirs)
+        if path is None:
+            continue
+        try:
+            with open(path, "rb") as f:
+                out.append((path, f.read()))
+        except OSError:
+            continue
     return out
 
 
@@ -356,7 +386,7 @@ def sniff_target(target: str) -> frozenset[CryptoAlgo]:
         log.debug("crypto sniff: cannot read %s: %s", target, exc)
         return frozenset()
     algos = sniff_elf(elf)
-    for image in _provider_images(target):
+    for _path, image in provider_images(target):
         algos = algos | sniff_elf(image)
     return algos
 

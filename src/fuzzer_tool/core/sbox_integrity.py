@@ -19,7 +19,7 @@ permutation, and its differential uniformity (max DDT entry over nonzero
 input differences) beside the reference's: a non-bijective S-box maps some
 nonzero difference to zero, the property impossible differentials rely on.
 
-Scans the target image only, not the shared libraries it links.
+Scans the target and the shared libraries it links (RUNPATH, then system dirs).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from fuzzer_tool.core.crypto_consts import provider_images
 from fuzzer_tool.core.elf import word_section_spans
 from fuzzer_tool.core.skipjack import F_TABLE
 
@@ -50,6 +51,7 @@ _MAX_BAD_DIVISOR = 32
 class SboxFinding(NamedTuple):
     """One corrupted copy of a reference S-box."""
 
+    image: str  # path of the target or linked library holding the table
     name: str
     offset: int  # file offset of the table's first entry
     entries: tuple[int, ...]  # indices that differ from the reference
@@ -145,13 +147,14 @@ def _candidates(image: bytes, span: tuple[int, int], ref: bytes, max_bad: int) -
 
 
 def _finding(
-    name: str, ref: NDArray[np.uint8], window: bytes, start: int, max_bad: int
+    image: str, name: str, ref: NDArray[np.uint8], window: bytes, start: int, max_bad: int
 ) -> SboxFinding | None:
     """A finding when *window* differs from *ref* in 1..max_bad entries, else None."""
     bad = np.flatnonzero(np.frombuffer(window, dtype=np.uint8) != ref)
     if bad.size == 0 or bad.size > max_bad:
         return None
     return SboxFinding(
+        image=image,
         name=name,
         offset=start,
         entries=tuple(int(i) for i in bad),
@@ -161,45 +164,54 @@ def _finding(
     )
 
 
-def scan_image(image: bytes, spans: list[tuple[int, int]]) -> list[SboxFinding]:
-    """Corrupted reference S-boxes inside *spans* of *image*, by offset."""
+def scan_image(image: bytes, spans: list[tuple[int, int]], path: str = "") -> list[SboxFinding]:
+    """Corrupted reference S-boxes inside *spans* of *image* (file *path*), by offset."""
     findings = []
     for name, ref in REFERENCES.items():
         max_bad = max(1, len(ref) // _MAX_BAD_DIVISOR)
         ref_np = np.frombuffer(ref, dtype=np.uint8)
         for span in spans:
             for start in _candidates(image, span, ref, max_bad):
-                hit = _finding(name, ref_np, image[start : start + len(ref)], start, max_bad)
+                hit = _finding(path, name, ref_np, image[start : start + len(ref)], start, max_bad)
                 if hit is not None:
                     findings.append(hit)
     return sorted(findings, key=lambda f: (f.offset, f.name))
 
 
-def check_elf(elf: bytes) -> list[SboxFinding]:
+def check_elf(elf: bytes, path: str = "") -> list[SboxFinding]:
     """``scan_image`` over the ELF's data sections; non-ELF -> []."""
     spans = word_section_spans(elf)
     if not spans:
         return []
-    return scan_image(elf, spans)
+    return scan_image(elf, spans, path)
 
 
 def check_target(target: str) -> list[SboxFinding]:
-    """``check_elf`` on the target file; unreadable -> []."""
+    """``check_elf`` on the target, then on each library it links.
+
+    Libraries resolve as in ``crypto_consts.provider_images`` (RUNPATH,
+    then system dirs). Unreadable target -> [].
+    """
     try:
         with open(target, "rb") as f:
             elf = f.read()
     except OSError as exc:
         log.debug("sbox check: cannot read %s: %s", target, exc)
         return []
-    return check_elf(elf)
+
+    findings = check_elf(elf, target)
+    for path, image in provider_images(target):
+        findings += check_elf(image, path)
+    return findings
 
 
 def describe(finding: SboxFinding) -> str:
-    """One startup line, e.g. ``aes at 0x2010: entries [0x10], non-bijective, ...``."""
+    """One startup line, e.g. ``aes in /t/main at file offset 0x2010: entries [0x10] ...``."""
     entries = ", ".join(f"{i:#04x}" for i in finding.entries)
     shape = "bijective" if finding.bijective else "non-bijective"
     return (
-        f"{finding.name} at file offset {finding.offset:#x}: entries [{entries}] "
+        f"{finding.name} in {finding.image} at file offset {finding.offset:#x}: "
+        f"entries [{entries}] "
         f"differ, {shape}, DDT uniformity {finding.uniformity} "
         f"(reference {finding.ref_uniformity})"
     )
