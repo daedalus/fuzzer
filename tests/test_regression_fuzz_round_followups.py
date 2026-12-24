@@ -11,6 +11,7 @@
    collect rounds. Miners are gated on ``_collect_now`` like the learners.
 """
 
+import collections
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -174,6 +175,7 @@ def _mining_round(collect_now: bool):
         _cmplog=cmplog,
         _rng=_NoShuffle(),
         _cached_taints=lambda data: None,
+        _smt_candidates=collections.deque(),
     )
     rnd = FuzzRound(f, b"seed")
     rnd._mutated = b"xxABxx"
