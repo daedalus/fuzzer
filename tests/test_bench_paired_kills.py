@@ -88,7 +88,7 @@ def stubbed(monkeypatch, tmp_path):
     calls: list[str] = []
     workdirs: list[Path] = []
 
-    def seed(target: str, workdir: Path) -> None:
+    def seed(target: str, workdir: Path, seed_dir: Path | None = None) -> None:
         (workdir / "seeds").mkdir()
         (workdir / "seeds" / "s0").write_bytes(b"corpus-input")
         workdirs.append(workdir)
