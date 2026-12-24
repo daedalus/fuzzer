@@ -384,8 +384,8 @@ def check_elf(elf: bytes, path: str = "") -> list[SboxFinding]:
     return sorted(findings, key=lambda f: (f.offset, f.name))
 
 
-def check_target(target: str) -> list[SboxFinding]:
-    """``check_elf`` on the target, then on each library it links.
+def _images(target: str) -> list[tuple[str, bytes]]:
+    """(path, bytes) of the target, then of each library it links.
 
     Libraries resolve as in ``crypto_consts.provider_images`` (RUNPATH,
     then system dirs). Unreadable target -> [].
@@ -396,11 +396,53 @@ def check_target(target: str) -> list[SboxFinding]:
     except OSError as exc:
         log.debug("sbox check: cannot read %s: %s", target, exc)
         return []
+    return [(target, elf), *provider_images(target)]
 
-    findings = check_elf(elf, target)
-    for path, image in provider_images(target):
+
+def check_target(target: str) -> list[SboxFinding]:
+    """``check_elf`` on the target, then on each library it links."""
+    findings: list[SboxFinding] = []
+    for path, image in _images(target):
         findings += check_elf(image, path)
     return findings
+
+
+# Byte-wide references only: a 4-bit table (PRESENT) maps nibbles, not bytes.
+_BYTE_REFS = {name: ref for name, ref in REFERENCES.items() if len(ref) == _BYTE_VALUES}
+
+
+def _image_byte_tables(image: bytes, spans: list[tuple[int, int]]) -> list[tuple[str, bytes]]:
+    """(label, table) for exact and near copies of a byte reference in *spans*.
+
+    Label is the reference name for an exact copy, ``name@0xOFF`` for a
+    corrupted one: the target looks up its own table, corruption included.
+    """
+    max_bad = _BYTE_VALUES // _MAX_BAD_DIVISOR
+    out = []
+    for name, ref in _BYTE_REFS.items():
+        ref_np = np.frombuffer(ref, dtype=np.uint8)
+        for span in spans:
+            for start in sorted(_candidates(image, span, ref, max_bad)):
+                window = image[start : start + _BYTE_VALUES]
+                bad = int(np.count_nonzero(np.frombuffer(window, dtype=np.uint8) != ref_np))
+                if bad > max_bad:
+                    continue
+                out.append((name if bad == 0 else f"{name}@{start:#x}", window))
+    return out
+
+
+def byte_tables(target: str) -> list[tuple[str, bytes]]:
+    """Byte S-boxes the target or its libraries hold, one per distinct table.
+
+    Data and executable sections (OpenSSL keeps Te4/Td4 in ``.text``).
+    Example: a binary with the FIPS 197 table -> ``[("aes", AES)]``.
+    """
+    seen: dict[bytes, str] = {}
+    for _path, image in _images(target):
+        spans = word_section_spans(image) + exec_section_spans(image)
+        for label, table in _image_byte_tables(image, spans):
+            seen.setdefault(table, label)
+    return [(label, table) for table, label in seen.items()]
 
 
 def describe(finding: SboxFinding) -> str:
