@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S-box Redqueen encoder** (`--rq-sbox`, `SboxEncoder`, `sbox_integrity.byte_tables`): solves `S[x] == c` compares through the byte S-boxes (AES, AES^-1, Skipjack F, corrupted copies as found) the target and its libraries hold, by writing `S^-1[c]`. Off by default.
 - **Impossible-differential pruning** (`--impossible-prune`, `core/impossible.py`): drop redqueen patches that rewrite bytes an earlier passed compare pinned (miss in the middle) or that a run carried without moving their compare; a per-seed, build-keyed sieve remembers both across `--resume`.
 - **Skipjack block cipher** (`core/skipjack.py`): NIST/NSA Skipjack (64-bit block, 80-bit key, 32 rounds), with `skipjack_encrypt`/`skipjack_decrypt`, multi-block `skipjack_permute`/`skipjack_unpermute`, and the regularity-band operator `skipjack_scramble`. Tests: `tests/test_skipjack.py`.
 - **SAND** (`--sand-target`, `services/sand.py`, `tools/build_targets.sh --sand`): fuzz a plain build, re-run only inputs with a new edge set, and the first repeats of each plain crash, on sanitizer executables.

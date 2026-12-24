@@ -1256,6 +1256,7 @@ def cmd_fuzz(args):
         rq_add_key=getattr(args, "rq_add_key", False),
         rq_lfsr_key=getattr(args, "rq_lfsr_key", False),
         rq_xor_guess=getattr(args, "rq_xor_guess", False),
+        rq_sbox=getattr(args, "rq_sbox", False),
         stall_mode=StallMode(getattr(args, "stall_mode", StallMode.RANDOM.value)),
         hw_perf_counters=getattr(args, "hw_perf_counters", None),
         hw_instr_limit=getattr(args, "hw_instr_limit", 0),
@@ -4179,6 +4180,9 @@ def cmd_sweep(args):
 # --hail-mary nothing was admitted and the EdgeTracker froze.
 #
 # admit_all (--admit-all) is excluded: needs --tcp-mode direct, rejected otherwise.
+#
+# rq_sbox (--rq-sbox) is excluded until its A/B lands: +18% redqueen call cost
+# for a compare shape (S[x] == c) not yet seen in a real target.
 #
 _HAIL_MARY_FLAGS = (
     "isolate_crash_fields",
@@ -9388,6 +9392,14 @@ def _build_parser() -> _Parsers:
         help=(
             "Redqueen through a repeating XOR key (2-40 bytes) guessed from the input "
             "itself: lag Hamming distance, then column frequencies. Off by default."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--rq-sbox",
+        action="store_true",
+        help=(
+            "Redqueen through the target's own byte S-boxes (AES, AES^-1, Skipjack F; "
+            "corrupted copies too): S[x] == c solved as x = S^-1[c]. Off by default."
         ),
     )
     fuzz_parser.add_argument(

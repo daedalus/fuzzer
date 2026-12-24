@@ -2395,6 +2395,9 @@ class Fuzzer:
         # --crash-blacklist: crash signatures to ignore (services/
         # corpus_manager.save_crash). Appended: positional signature.
         crash_blacklist=None,
+        # --rq-sbox: redqueen through the target's own byte S-boxes
+        # (core/rq_encodings.py SboxEncoder). Appended.
+        rq_sbox=False,
     ):
         # Decision clock (--clock). Built first: start_time, the WFQ clock and
         # several schedulers read it during construction.
@@ -2927,6 +2930,7 @@ class Fuzzer:
         # Crypto tables in the target's data sections; resolves --hlx-algo auto.
         self._sniff_crypto()
         self._check_sboxes()
+        self._arm_sbox_encoders(rq_sbox)
 
         # Cmplog: comparison tracing via LD_PRELOAD
         self._cmplog = None
@@ -11123,6 +11127,20 @@ class Fuzzer:
             return
         self.hlx_algo = resolve_hlx(self.hlx_algo, self.crypto_algos)
         print(f"[*] --hlx-algo auto -> {self.hlx_algo or 'off (no MD5/SHA-1/SHA-256 tables)'}")
+
+    def _arm_sbox_encoders(self, rq_sbox: bool) -> None:
+        """--rq-sbox: one redqueen encoder per byte S-box the target holds.
+
+        ``S[x] == "MAGI"`` is solved by writing ``S^-1["MAGI"]``. Off: disarms,
+        so a second Fuzzer does not inherit the first one's tables.
+        """
+        from fuzzer_tool.core.rq_encodings import set_sbox_encoders  # noqa: PLC0415
+        from fuzzer_tool.core.sbox_integrity import byte_tables  # noqa: PLC0415
+
+        tables = byte_tables(self.target) if rq_sbox else []
+        set_sbox_encoders(tables)
+        if tables:
+            print(f"[*] rq-sbox: {', '.join(label for label, _t in tables)}")
 
     def _check_sboxes(self) -> None:
         """Report near-copies of known S-boxes once at startup.

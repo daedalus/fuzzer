@@ -905,6 +905,46 @@ class LineCodeEncoder(Encoder):
         return f"line_{self._codec.name}{'_r' if self.rev else ''}"
 
 
+_SBOX_MIN_OPERAND = 2  # one looked-up byte matches by accident
+_SBOX_SIZE = 256
+
+
+class SboxEncoder(Encoder):
+    """Bytes looked up in a target S-box before a compare: write S^-1[operand].
+
+    Example: AES table, operand b"MAGI" -> pattern S^-1[b"MAGI"] in the input.
+    A corrupted table may map two bytes to one value (lowest preimage wins)
+    and leave values unmapped: an operand holding one encodes to nothing.
+    """
+
+    value_only = True  # a looked-up neighbour is an unrelated byte
+
+    def __init__(self, label: str, table: bytes, rev: bool = False):
+        self._label = label
+        self.rev = rev
+        # Inverse built high to low so the lowest preimage is the one kept.
+        inv = bytearray(_SBOX_SIZE)
+        for x in range(_SBOX_SIZE - 1, -1, -1):
+            inv[table[x]] = x
+        self._inv = bytes(inv)
+        # Values no entry produces: an operand holding one cannot be a lookup.
+        self._unmapped = frozenset(range(_SBOX_SIZE)) - frozenset(table)
+
+    def is_applicable(self, cmp_size, cmp_type, lhs, rhs):  # noqa: ARG002
+        # Byte order is meaningless for a memcmp; integers may be MSB-first.
+        if self.rev and cmp_type == "STR":
+            return False
+        return len(lhs) >= _SBOX_MIN_OPERAND
+
+    def encode(self, val):
+        if self._unmapped and not self._unmapped.isdisjoint(val):
+            return []
+        return [_reverse_if(val, self.rev).translate(self._inv)]
+
+    def name(self):
+        return f"sbox_{self._label}{'_r' if self.rev else ''}"
+
+
 # XOR-key deobfuscation: the target XORs the input with an unknown key of
 # period p before the compare. The key cancels in the lag-p stream:
 #
@@ -1448,6 +1488,17 @@ def set_line_encoders(state: LineEncoders) -> None:
         BUILTIN_ENCODERS.extend(_LINE_ENCODERS)
     else:
         BUILTIN_ENCODERS[:] = [e for e in BUILTIN_ENCODERS if e not in _LINE_ENCODERS]
+    # Cached pairs hold the old applicable-encoder set.
+    _rq_mutations_cache.clear()
+
+
+def set_sbox_encoders(tables: tuple[tuple[str, bytes], ...] | list[tuple[str, bytes]]) -> None:
+    """Arm one ``SboxEncoder`` pair per ``(label, table)``; ``()`` disarms.
+
+    Replaces any tables armed before (--rq-sbox; ``sbox_integrity.byte_tables``).
+    """
+    BUILTIN_ENCODERS[:] = [e for e in BUILTIN_ENCODERS if not isinstance(e, SboxEncoder)]
+    BUILTIN_ENCODERS.extend(SboxEncoder(lb, t, rev) for lb, t in tables for rev in (False, True))
     # Cached pairs hold the old applicable-encoder set.
     _rq_mutations_cache.clear()
 
