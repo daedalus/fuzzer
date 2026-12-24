@@ -108,6 +108,7 @@ def test_run_orders_colorize_before_execute():
 _RUN_STAGES = (
     "_begin",
     "_search_fixpoint",
+    "_witness_doomed",
     "_generalize",
     "_colorize",
     "_execute",

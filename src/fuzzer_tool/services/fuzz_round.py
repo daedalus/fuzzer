@@ -8,6 +8,7 @@ round. Long-lived state stays on the Fuzzer (``self._f``).
      ├─ _begin           reset the Fuzzer's per-round fields
  ├─ _search_fixpoint --i2s-fixpoint, seed's first round only
  ├─ _search_affine   --affine-mod, seed's first round only
+ ├─ _witness_doomed  --impossible-prune: probe one doomed verdict
      ├─ _execute         mutate, timed target run, cmp counters
      ├─ _mine_cmplog     tokens, learners, dictionary cap, redqueen/SMT,
      │                   --impossible-prune
@@ -45,7 +46,7 @@ from fuzzer_tool.core.cadence import due
 from fuzzer_tool.core.clock import clock_of
 from fuzzer_tool.core.cmplog import CmplogRecords, CountsDrain
 from fuzzer_tool.core.crash_cov import SigNovelty
-from fuzzer_tool.core.impossible import Cause, disproved, doomed
+from fuzzer_tool.core.impossible import Cause, disproved, doomed, patched, site, witness
 from fuzzer_tool.core.nb_gate import Outcome as NBOutcome
 from fuzzer_tool.core.one_fifth import Outcome as FifthOutcome
 from fuzzer_tool.core.orbit_dedup import run_probe
@@ -118,6 +119,11 @@ class RoundOutcome(enum.Enum):
     ADMITTED = "admitted"
     BORING = "boring"
     TIMEOUT = "timeout"  # --tcp-mode direct only; rounds count timeouts as boring
+
+
+def _sites(conds) -> list[tuple[bytes, bytes, int | None]]:
+    """``(op_a, op_b, pc)`` per CondStmt, encounter order."""
+    return [(c.base.op_a, c.base.op_b, c.base.pc) for c in conds]
 
 
 class FuzzRound:
@@ -216,6 +222,7 @@ class FuzzRound:
         self._begin()
         self._search_fixpoint()
         self._search_affine()
+        self._witness_doomed()
         self._generalize()
         self._colorize()
         self._sensitize()
@@ -286,6 +293,24 @@ class FuzzRound:
         if affine is None or self._meta is None or self._meta["fuzz_count"] != 1:
             return
         affine.search(self._data)
+
+    def _witness_doomed(self) -> None:
+        # --impossible-prune: one doomed verdict per round runs as the patched
+        # parent under cmplog; the target site still firing refutes it.
+        # Before _execute for the same reason as _search_fixpoint.
+        sieve = getattr(self._f, "_impossible", None)
+        if sieve is None:
+            return
+        item = sieve.next_suspect()
+        if item is None:
+            return
+
+        key, parent, target = item
+        f = self._f
+        pairs = f._i2s_probe(patched(parent, key[1:]))
+        # An empty drain leaves last_conds stale: read them only after pairs.
+        probe = _sites(f._cmplog.last_conds) if pairs else []
+        sieve.settle(key, witness(probe, target))
 
     def _generalize(self) -> None:
         # --grimoire: the stage generalizes each tracked seed once, after the
@@ -648,19 +673,22 @@ class FuzzRound:
             meta["redqueen_offsets"] = [m[0] for m in meta["redqueen_matches"]]
 
     def _prune_impossible(self, matches: list) -> None:
-        # --impossible-prune: drop patches this exec shows cannot reach their
-        # compare (pinned earlier: doomed) or did not move it (disproved),
-        # and every patch the sieve already holds for this seed.
+        # --impossible-prune: drop patches this exec shows did not move their
+        # compare (disproved), and every patch the sieve already holds for
+        # this seed. Doomed ones (pinned earlier) wait for _witness_doomed.
         sieve = getattr(self._f, "_impossible", None)
         if sieve is None or not matches:
             return
         f = self._f
         parent, run = self._data, self._mutated
-        conds = [(c.base.op_a, c.base.op_b, c.base.result) for c in f._cmplog.last_conds]
+        last = f._cmplog.last_conds
+        conds = [(c.base.op_a, c.base.op_b, c.base.result) for c in last]
         seed = hash_data(parent)
 
-        for i in doomed(run, parent, conds, matches, f._cached_taints(parent)):
-            sieve.eliminate(seed, matches[i], Cause.DOOMED)
+        hits = doomed(run, parent, conds, matches, f._cached_taints(parent))
+        sites = _sites(last) if hits else []
+        for i in hits:
+            sieve.suspect(seed, parent, matches[i], site(sites, matches[i]))
         for i in disproved(parent, run, conds, matches):
             sieve.eliminate(seed, matches[i], Cause.DISPROVED)
 

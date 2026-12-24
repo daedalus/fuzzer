@@ -16,6 +16,14 @@ retried: the subkey-guess sieve of the attack.
 Heuristic: an equal compare that does not dominate its successor (its
 result does not gate the path) pins bytes it should not. Verdicts are
 therefore per seed; other seeds still try the patch.
+
+So a doomed verdict is only a suspect until a witness run confirms it:
+the patched parent runs under cmplog, and the target compare site
+(its pc, else its program-side operand) still firing refutes it::
+
+    doomed ─▶ suspect ─▶ probe(patched parent) ─┬ site silent ─▶ eliminate
+                                                ├ site fired  ─▶ cleared
+                                                └ no evidence ─▶ dropped
 """
 
 import enum
@@ -27,10 +35,13 @@ MIN_PIN = 2  # one-byte operands recur by chance: cannot be placed
 SIEVE_MAX = 4096  # eliminated (seed, offset, needle, repl) keys kept
 NEAR_MAX = 32  # widest operand pre-screened by window set; wider: locate
 NEAR_COST = 400  # input bytes a find scans per window-set entry built (measured)
+WITNESS_MAX = 64  # doomed verdicts awaiting a probe; each holds its parent
 
 Cond = tuple[bytes, bytes, int | None]  # (op_a, op_b, result), encounter order
 Match = tuple[int, bytes, bytes]  # (offset, needle, repl), as redqueen stores
 Key = tuple[str, int, bytes, bytes]  # (seed hash, offset, needle, repl)
+SiteCond = tuple[bytes, bytes, int | None]  # (op_a, op_b, pc), encounter order
+Site = tuple[bytes, int | None]  # target compare: (program-side operand, pc)
 
 
 class Taint(Protocol):
@@ -48,6 +59,14 @@ class Cause(enum.Enum):
 
     DOOMED = "doomed"  # contradicts an earlier pin (predicted)
     DISPROVED = "disproved"  # applied, compare unmoved (observed)
+
+
+class Verdict(enum.Enum):
+    """What a witness run says about a doomed verdict."""
+
+    CONFIRMED = "confirmed"  # target site silent: the patch leaves the path
+    REFUTED = "refuted"  # target site fired: the verdict was wrong
+    UNKNOWN = "unknown"  # the log cannot tell (empty, or no equal compare)
 
 
 def locate(data: bytes, operand: bytes) -> int:
@@ -234,14 +253,59 @@ def disproved(
     return out
 
 
+def patched(parent: bytes, match: Match) -> bytes:
+    """*parent* with *match* applied; bytes past the end dropped (``_rq_overwrite``)."""
+    idx, _, repl = match
+    buf = bytearray(parent)
+    end = min(idx + len(repl), len(buf))
+    buf[idx:end] = repl[: end - idx]
+    return bytes(buf)
+
+
+def site(conds: Sequence[SiteCond], match: Match) -> Site:
+    """The compare *match* targets: its first pair, either orientation (as ``doomed``)."""
+    _, needle, repl = match
+    for op_a, op_b, pc in conds:
+        if (op_a == needle and op_b == repl) or (op_a == repl and op_b == needle):
+            return repl, pc
+    return repl, None
+
+
+def witness(probe: Sequence[SiteCond], target: Site) -> Verdict:
+    """Judge a doomed verdict from one run of the patched parent.
+
+    Silence proves something only if the log records equal compares: a
+    patch that worked turns the target into one, so a log without any
+    could hide it. Without a pc, the program-side operand stands in.
+    """
+    if not any(a == b for a, b, _ in probe):
+        return Verdict.UNKNOWN
+
+    repl, pc = target
+    if pc is not None:
+        fired = any(c_pc == pc for _, _, c_pc in probe)
+    else:
+        fired = any(repl in (a, b) for a, b, _ in probe)
+    return Verdict.REFUTED if fired else Verdict.CONFIRMED
+
+
 class CandidateSieve:
-    """Bounded per-seed memory of eliminated patches, keyed to one build."""
+    """Bounded per-seed memory of eliminated patches, keyed to one build.
+
+    Doomed verdicts wait as suspects (``suspect``) until a witness run
+    settles them (``next_suspect`` / ``settle``).
+    """
 
     def __init__(self, identity: bytes, cap: int = SIEVE_MAX) -> None:
         self.identity = identity
         self._cap = cap
         self._keys: OrderedDict[Key, None] = OrderedDict()
         self.stats = {c.value: 0 for c in Cause}
+
+        # Transient: suspects hold their parent; refuted keys are not re-probed.
+        self._suspects: OrderedDict[Key, tuple[bytes, Site]] = OrderedDict()
+        self._cleared: OrderedDict[Key, None] = OrderedDict()
+        self.witness = {v.value: 0 for v in Verdict}
 
     def __len__(self) -> int:
         return len(self._keys)
@@ -259,6 +323,34 @@ class CandidateSieve:
         self.stats[cause.value] += 1
         if len(self._keys) > self._cap:
             self._keys.popitem(last=False)
+
+    def suspect(self, seed: str, parent: bytes, match: Match, target: Site) -> None:
+        """Queue a doomed verdict for a witness run; oldest out past ``WITNESS_MAX``."""
+        key = (seed, *match)
+        if key in self._keys or key in self._cleared or key in self._suspects:
+            return
+        self._suspects[key] = (parent, target)
+        if len(self._suspects) > WITNESS_MAX:
+            self._suspects.popitem(last=False)
+
+    def next_suspect(self) -> tuple[Key, bytes, Site] | None:
+        """Oldest suspect ``(key, parent, target)``, removed; None when idle."""
+        if not self._suspects:
+            return None
+        key, (parent, target) = self._suspects.popitem(last=False)
+        return key, parent, target
+
+    def settle(self, key: Key, verdict: Verdict) -> None:
+        """Apply a witness verdict: eliminate, clear, or forget the suspect."""
+        self.witness[verdict.value] += 1
+        seed, off, needle, repl = key
+        if verdict is Verdict.CONFIRMED:
+            self.eliminate(seed, (off, needle, repl), Cause.DOOMED)
+            return
+        if verdict is Verdict.REFUTED:
+            self._cleared[key] = None
+            if len(self._cleared) > self._cap:
+                self._cleared.popitem(last=False)
 
     def state_dict(self) -> dict[str, Any]:
         return {"identity": self.identity, "keys": list(self._keys)}
