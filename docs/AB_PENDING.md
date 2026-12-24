@@ -173,6 +173,7 @@ Off arm needs a tree without the op.
 | Derived compares (`--derived-cmp`) | Fit compare operand from input bytes (affine / poly / exponential / GF(2)-quadratic) | S | fuzzgoat, png, sqlite; cost per admitted seed |
 | Affine mod (`--affine-mod`) | Solve ring-affine compares | S | share of seeds that spend it for nothing |
 | I2S fixpoint (`--i2s-fixpoint`) | Iterate I2S patches to self-consistency | S | fuzzgoat |
+| Impossible prune (`--impossible-prune`) | Drop redqueen patches doomed by an earlier pin or disproved by a run; per-seed sieve | U | fuzzgoat, then a magic-chain format target (png); metric edges + share of patches dropped that a control run later used for new coverage (false verdicts) |
 | Encoding coverage | Decoder-layer Redqueen encoders | S | vs previous commit (+29% Redqueen cost) |
 | LFSR keystream (`--rq-lfsr-key`) | Redqueen through PRBS / 802.11 / USB 3 scrambler keystreams | U | needs a scrambler gate target; 14x Redqueen call cost |
 | Guessed XOR key (`--rq-xor-guess`) | Redqueen through a 2-40 byte XOR key guessed from the input | U | needs a whole-input XOR gate target; ~0.5 ms per keyed input |

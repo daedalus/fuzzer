@@ -204,6 +204,10 @@ suppress = [
     "tests/test_mldsa_sig_mutate.py:test_falsify_non_canonical_hints",
     # mypy strict: bare ``dict`` -> ``dict[str, object]``; same runtime object.
     "src/fuzzer_tool/core/fisher.py:GateResult.as_dict",
+    # mypy strict: bare ``dict`` -> ``dict[str, Any]`` on a class new in
+    # PR #605 (no caller outside it); same runtime object.
+    "src/fuzzer_tool/core/impossible.py:CandidateSieve.state_dict",
+    "src/fuzzer_tool/core/impossible.py:CandidateSieve.load_state_dict",
     # Merge of master (#573) into PR #572: both typed reversible_int/op for
     # mypy; master's RandPool annotations replace the branch's private _Rng
     # Protocol. Files equal master's; no runtime change.

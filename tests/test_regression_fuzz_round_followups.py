@@ -108,7 +108,8 @@ def _smt_round(mutated: bytes, pairs, results) -> FuzzRound:
     solver.solve_cmplog_pair.side_effect = list(results)
     cmplog = MagicMock(pairs=list(pairs))
     f = SimpleNamespace(_smt_solver=solver, _cmplog=cmplog, _rng=_NoShuffle())
-    rnd = FuzzRound(f, b"seed")
+    # The scan reads the parent (matches replay on it); the mutant equals it here.
+    rnd = FuzzRound(f, mutated)
     rnd._mutated = mutated
     return rnd
 

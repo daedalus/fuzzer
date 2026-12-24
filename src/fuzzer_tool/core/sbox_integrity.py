@@ -333,8 +333,8 @@ _ASM_REFS = {
 }
 
 
-def _scan_code(image: bytes, spans: list[tuple[int, int]], path: str) -> list[SboxFinding]:
-    """Corrupted OpenSSL asm tables (doubled T-tables, S-box copies) in code *spans*."""
+def _scan_asm(image: bytes, spans: list[tuple[int, int]], path: str) -> list[SboxFinding]:
+    """Corrupted doubled T-tables in *spans*: code, or .rodata from OpenSSL 3.2 on."""
     findings = []
     for span in spans:
         for name, ref in _ASM_REFS.items():
@@ -342,7 +342,13 @@ def _scan_code(image: bytes, spans: list[tuple[int, int]], path: str) -> list[Sb
                 hit = _wide_finding(path, name, ref, image, start)
                 if hit is not None:
                     findings.append(hit)
+    return findings
 
+
+def _scan_code(image: bytes, spans: list[tuple[int, int]], path: str) -> list[SboxFinding]:
+    """Corrupted OpenSSL asm tables (doubled T-tables, S-box copies) in code *spans*."""
+    findings = _scan_asm(image, spans, path)
+    for span in spans:
         for name in _CODE_BYTE_REFS:
             table = REFERENCES[name]
             max_bad = max(1, len(table) // _MAX_BAD_DIVISOR)
@@ -371,9 +377,9 @@ def scan_image(image: bytes, spans: list[tuple[int, int]], path: str = "") -> li
 
 
 def check_elf(elf: bytes, path: str = "") -> list[SboxFinding]:
-    """``scan_image`` over the data sections, OpenSSL asm tables in code; non-ELF -> []."""
+    """``scan_image`` + doubled asm tables over data sections, asm tables in code; non-ELF -> []."""
     spans = word_section_spans(elf)
-    findings = scan_image(elf, spans, path) if spans else []
+    findings = scan_image(elf, spans, path) + _scan_asm(elf, spans, path) if spans else []
     findings += _scan_code(elf, exec_section_spans(elf), path)
     return sorted(findings, key=lambda f: (f.offset, f.name))
 

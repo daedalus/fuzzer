@@ -1159,6 +1159,7 @@ def cmd_fuzz(args):
         uninit_probe=getattr(args, "uninit_probe", False),
         i2s_fixpoint=getattr(args, "i2s_fixpoint", False),
         i2s_fixpoint_iters=getattr(args, "i2s_fixpoint_iters", 8),
+        impossible_prune=getattr(args, "impossible_prune", False),
         affine_mod=getattr(args, "affine_mod", False),
         affine_mod_execs=getattr(args, "affine_mod_execs", AFFINE_MOD_EXECS),
         derived_cmp=getattr(args, "derived_cmp", False),
@@ -4169,6 +4170,9 @@ def cmd_sweep(args):
 # is (assertions), not a strategy.
 #
 # novel_crash_reward (--novel-crash-reward) is excluded until its A/B lands.
+#
+# impossible_prune (--impossible-prune) is excluded until its A/B lands: it
+# drops redqueen patches on a heuristic (pins need not dominate).
 #
 # crash_explore (--crash-explore) is excluded: a mode switch (AFL -C), not a
 # strategy. It zeroes has_new_coverage on every non-crashing round, so under
@@ -7629,6 +7633,15 @@ def _build_parser() -> _Parsers:
         default=8,
         metavar="N",
         help="Probe budget per --i2s-fixpoint search (default: 8).",
+    )
+    fuzz_parser.add_argument(
+        "--impossible-prune",
+        action="store_true",
+        default=False,
+        help="Impossible-differential pruning of redqueen patches: drop a patch "
+        "that rewrites bytes an earlier passed compare pinned (miss in the middle), "
+        "or that was applied without moving its compare; remember both per seed. "
+        "Needs cmplog.",
     )
     fuzz_parser.add_argument(
         "--affine-mod",

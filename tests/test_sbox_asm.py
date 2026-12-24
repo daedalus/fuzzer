@@ -43,12 +43,12 @@ def _td_block(words=TD_ASM, inv=AES_INV) -> bytes:
     return _doubled(words) + (inv + masks) * 4
 
 
-def _build(tmp_path, *blocks: bytes, name="t") -> str:
-    """Blocks emitted into ``.text`` by top-level asm, as aes-x86_64.S does."""
+def _build(tmp_path, *blocks: bytes, name="t", section=".text") -> str:
+    """Blocks emitted into *section* by top-level asm, as aes-x86_64.S does."""
     asm = []
     for k, blob in enumerate(blocks):
         body = ",".join(str(b) for b in blob)
-        asm.append(f'".text\\n.align 64\\n.globl blk{k}\\nblk{k}:\\n.byte {body}\\n"')
+        asm.append(f'"{section}\\n.align 64\\n.globl blk{k}\\nblk{k}:\\n.byte {body}\\n"')
     src = tmp_path / f"{name}.c"
     src.write_text("\n".join(f"__asm__({a});" for a in asm) + "\nint main(void) { return 0; }\n")
     out = tmp_path / name
@@ -102,6 +102,32 @@ def test_regression_corrupt_doubled_te_word_in_text(tmp_path):
     assert _summary(findings) == [("aes_te0_asm", (0x20,), False)]
     with open(path, "rb") as f:
         assert findings[0].offset == f.read().find(block)
+
+
+RODATA = ".section .rodata"  # OpenSSL >= 3.2 perlasm emits the tables here
+
+
+def test_control_exact_asm_tables_in_rodata_are_clean(tmp_path):
+    assert check_target(_build(tmp_path, _te_block(), _td_block(), section=RODATA)) == []
+
+
+def test_regression_corrupt_doubled_te_word_in_rodata(tmp_path):
+    """OpenSSL 3.5 (Ubuntu 26.04) puts the doubled tables in .rodata: missed."""
+    block = _te_block(_set(TE_ASM, 0x20, TE_ASM[0x21]))
+    path = _build(tmp_path, block, section=RODATA)
+
+    findings = check_target(path)
+
+    assert _summary(findings) == [("aes_te0_asm", (0x20,), False)]
+    with open(path, "rb") as f:
+        assert findings[0].offset == f.read().find(block)
+
+
+def test_regression_corrupt_td_word_in_rodata(tmp_path):
+    block = _td_block(_set(TD_ASM, 77, 0))
+    findings = check_target(_build(tmp_path, block, section=RODATA))
+
+    assert [(f.name, f.entries) for f in findings] == [("aes_td0_asm", (77,))]
 
 
 def test_corrupt_second_copy_only(tmp_path):

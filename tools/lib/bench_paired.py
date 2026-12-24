@@ -128,6 +128,10 @@ ARMS: dict[str, list[str]] = {
     # GARCH volatility. Single-variable against `baseline`: the model only
     # feeds the regime detector's new branch, nothing else changes.
     "garch": ["--garch"],
+    # Impossible-differential pruning: drops redqueen patches proven unable
+    # to flip their compare. Needs trace-cmp builds (fuzzgoat_tcg, png_tcg):
+    # elsewhere redqueen finds no patches and the arm equals baseline.
+    "impossible-prune": ["--impossible-prune"],
     # Continuum flux ranking. Its baseline is `invasion`, not `baseline`:
     # the flux map only reaches invasion_select, so measuring it against a
     # run with no invasion arm at all would attribute invasion's own effect
@@ -463,6 +467,7 @@ ARM_BASELINES: dict[str, str] = {
     "swarm-seed": "baseline",
     "swarm-seed-p75": "baseline",
     "baseline-ctl": "baseline",
+    "impossible-prune": "baseline",
     "wfc": "baseline",
     "elo-mcts": "elo-lineage",
     "elo-alphabeta": "elo-lineage",

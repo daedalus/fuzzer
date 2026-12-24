@@ -1026,6 +1026,7 @@ def _seed_contribution(f) -> str:
 
     lines.extend(_format_seed_gen_lines(f))
     lines.extend(_i2s_fixpoint_lines(f))
+    lines.extend(_impossible_lines(f))
     lines.extend(_affine_mod_lines(f))
     lines.extend(_advisor_lines(f))
     return "\n".join(lines)
@@ -1043,6 +1044,15 @@ def _i2s_fixpoint_lines(f) -> list[str]:
         f"  I2S fixpoint: {stats['execs']} execs, {outcomes or 'no searches'}, "
         f"{fixpoint.queued} queued",
     ]
+
+
+def _impossible_lines(f) -> list[str]:
+    """--impossible-prune eliminations; empty when off."""
+    sieve = getattr(f, "_impossible", None)
+    if sieve is None:
+        return []
+    causes = ", ".join(f"{k}={v}" for k, v in sieve.stats.items())
+    return ["", f"  Impossible prune: {causes}, {len(sieve)} held"]
 
 
 def _affine_mod_lines(f) -> list[str]:
