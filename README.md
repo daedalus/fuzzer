@@ -278,6 +278,7 @@ What the counters buy:
 | `libbase64_read` | libbase64 | differential: every SIMD codec (SSSE3→AVX-512 VBMI) vs the plain codec, encode/decode/stream |
 | `secp256k1_read` | libsecp256k1 | |
 | `brainflayer_read` | brainflayer `bloom.c` | differential: sliced bloom filter slicing vs reference, scalar vs AVX2 lookups |
+| `krakken_diff` | Krakken-2048 challenge | differential: every implementation the challenge ships of one 2048-bit SPN-ARX sponge — scalar vs AVX2 vs AVX2+AES-NI, plus khash's streaming framing and an independent chunked absorber; slow target (~0.31 ms/exec), flat coverage |
 | `grep_read`, `fgrep_read` | GNU grep, fgrep | |
 | `fuzzgoat_read`, `unrar_read`, `tailslayer_read`, `dvcp_read` | third-party | `dvcp_read` wraps DVCP, a deliberately vulnerable program: its planted crash surface is mapped in `docs/FINDINGS/dvcp/` |
 | `test_target`, `nop_target`, `heap_oob_target`, `asan_target`, `ubsan_target`, `tracecmp_target` | synthetic | fixtures with known-planted bugs, used by the test suite |

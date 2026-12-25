@@ -2702,6 +2702,127 @@ report (control first each time, Hard Rule 46). The codec the CPU lacks is never
 (`__builtin_cpu_supports` gate), since forcing one is SIGILL rather than a
 mismatch.
 
+### Vendored Krakken-2048 differential target (krakken_diff)
+
+`targets/krakken_diff.so` wraps the Krakken-2048 cryptanalysis challenge
+(`tools/vendor_krakken.sh` → `$FUZZ_VENDOR_ROOT/krakken/`), a 2048-bit
+SPN-ARX permutation (32 x 64-bit words, 8 rounds, 9 layers per round) in a
+sponge with a 1280-bit rate and 768-bit capacity. The reason to fuzz it is
+that the repository implements the construction four times, and this one
+target compares all of them. `.so`-only, same shape as hash_simd_diff.
+
+| source | what it is | linked as |
+|---|---|---|
+| `krakken.c` | scalar permutation + one-shot sponge | the reference for every family |
+| `krakken_multi.c` | hand-written AVX2 | as-is |
+| `krakken_faster_lattitude_3.c` | AVX2 + AES-NI, separate unrolled 8-round path | renamed `krakken_v3_*` |
+| `tools/khash/khash.c` | streaming framing (own absorb loop, pending/used carry) | `#include`d by the harness |
+
+`krakken_faster_lattitude_3.c` exports the *same four symbols* as
+`krakken_multi.c` (`init_rc_vectors_avx2`, `krakken_permute_avx2[_rounds]`,
+`krakken_hash_avx2`) plus `krakken_hash_avx2_parallel`, so linking both is a
+multiple-definition error. `compile_krakken_objects()` compiles it with
+`-mavx2 -maes` and then `objcopy --redefine-sym`s its five exports to
+`krakken_v3_*`, which is what the harness declares; `KRAKKEN_V3_RENAMES`
+holds the list and the test pins it against `nm -g --defined-only`. It is the
+least-exercised implementation in the repo — upstream's own `make avx2-test`
+does not touch it.
+
+khash's `hash_file()` is `static`, so there is no object to link: the
+harness `#include`s the translation unit (with `main` renamed out of the way)
+and drives it through `fmemopen`. That also puts khash's framing under the
+shim's instrumentation.
+
+One family per exec, selected by `(size + buf[0]) % 3`:
+
+| family | reference | under test |
+|---|---|---|
+| P | `krakken_permute_scalar_rounds` | `krakken_permute_avx2_rounds`, `krakken_v3_permute_rounds` |
+| H | `krakken_hash_scalar` | `krakken_hash_avx2`, `krakken_v3_hash` |
+| S | chunked sponge absorber in the harness | `krakken_hash_scalar` one shot, khash `hash_file` |
+
+Every comparison routes through `expect_state`/`expect_digest`, each with its
+own edge (`0xC102` AVX2 permutation, `0xC104` AES-NI permutation, `0xC202`
+AVX2 hash, `0xC204` AES-NI hash, `0xC301` one-shot sponge, `0xC303` khash),
+so the crash says which implementation disagreed.
+
+Family S shares the permutation with everything it compares on purpose: what
+it tests is the sponge *framing* — absorb loop, padding, squeeze — across a
+chunk split the one-shot path never sees. It leaves `KHASH_HAVE_AVX2`
+undefined so khash selects the scalar permutation; the AVX2 permutation is
+family P's and family H's variable, and mixing it in here would mean a
+disagreement no longer localises to the framing. It also encodes the rate
+block explicitly little-endian, where `krakken.c` reads the state through a
+`union { uint64_t w[32]; uint8_t b[256]; }`, i.e. in host order; that is the
+upstream portability divergence rather than a finding, so family S is
+compiled out on a big-endian host.
+
+Family P takes its round count from `1 + size % 8`, so a disagreement
+arrives already localised to a round. Family H cycles the digest length
+through 32/159/160/161/192 — the squeeze boundary, where the padding logic
+branches. The vectorised implementations are gated on
+`__builtin_cpu_supports("avx2")`, resolved once: forcing them on a CPU
+without AVX2 is SIGILL, which the runner cannot tell from a finding. The
+AES-NI sub-path has its own runtime gate upstream.
+
+**Known gap.** khash's pending/used carry only runs when one `fread` returns
+less than a whole rate block, which needs a message past its 64 KiB read
+buffer — ~410 permutations, far beyond `KRAKKEN_DIFF_MAX_MSG`. Family S
+covers khash's absorb, padding and squeeze, not its carry. The harness
+reference does cover arbitrary chunk splits.
+
+**This is a slow target.** The scalar reference measures 1.31 MB/s (~120 us
+per permutation), which is why only one family runs per exec. Adding the
+third implementation and khash cost ~19% of exec time. Under ASAN it is the
+slowest target in the tree: 21-37 ms/exec and ~33 eps, against 0.31 ms and
+615 eps without a sanitizer.
+
+**Its coverage profile is build-dependent and not yet settled.** A
+hand-rolled no-sanitizer build showed 46 edges at 5% saturation - the reading
+behind the "flat coverage, the oracle is the value here" claim, and behind
+treating it as a control target for A/Bs that ask what a scheduler does when
+coverage is dead (cf. `antifuzz_demo`, `order_sensitivity`). The build
+script's ASAN target shows **424 edges at 85% saturation** on the same
+corpus, which says the opposite: the map is close to exhausted. The two were
+not measured the same way, so neither reading is safe to cite until they are;
+`docs/TODO.md` carries the recheck.
+
+**First real campaign (2026-12-24):** 120,567 execs in one hour on the ASAN
+build, 0 crashes and 0 timeouts. The corpus grew 7 -> 37 seeds in the first
+minutes and then stopped; edges sat at 424 of 501 for the rest of the hour
+with `rate: 0.0 ed/kexec` and `P(stall): 100%`. cmplog logged 235.2k compare
+records and solved none of them — every compare in a sponge is on a whole
+64-bit word after full diffusion, so no operand traces back to an input
+field. The oracle is what this target is for; the search contributes
+nothing.
+
+Message input is capped at `KRAKKEN_DIFF_MAX_MSG` (320 B = two full rate
+blocks plus the padded final one) and the state at 256 B, because
+`direct_lite` runs in-process and an adversarial length would stall the
+campaign rather than one test case. The three library TUs are compiled
+without the shim (Hard Rule 8) and link `-pthread`: every round-constant
+table builds behind a `pthread_once`.
+
+`tests/test_regression_krakken_diff_target.py` pins the wiring, the rename
+list and every oracle. Falsification runs five builds of the same harness —
+one correct (the control, asserted first, Hard Rule 46) and four with a
+single implementation deliberately broken — and asserts which family aborts
+in which build:
+
+| broken build | P | H | S |
+|---|---|---|---|
+| none (control) | clean | clean | clean |
+| AVX2 twin | abort | abort | clean |
+| AES-NI implementation | abort | abort | clean |
+| one-shot sponge (`--wrap=krakken_hash_scalar`) | clean | abort | abort |
+| khash's input (`--wrap=fmemopen`, one byte short) | clean | clean | abort |
+
+Upstream's `make test` (7 published KAT vectors) and `make avx2-test` (16k
+reduced-round cases, 1k hashes) both pass at the pinned commit, and all three
+implementations agree on rounds 1-8 and message lengths 0-321 at a 192-byte
+digest, so the target starts from a green oracle rather than a known
+divergence.
+
 ### Vendored Fuzzgoat target (fuzzgoat_read)
 
 `targets/fuzzgoat_read.c` wraps Fuzzgoat (`tools/vendor_fuzzgoat.sh` →
