@@ -68,7 +68,7 @@ class StageHold:
         self._epoch = -1
         self._data: bytes | None = None
         self._ops: list[str] = []
-        self._pool: Sequence | None = None
+        self._pool: Sequence[bytes | str] | None = None
         self._pool_len = 0
 
     def ops(self, data: bytes, build: Callable[[], list[str]]) -> list[str]:
@@ -78,11 +78,11 @@ class StageHold:
             self._epoch, self._data = self._stage.epoch, data
         return self._ops.copy()
 
-    def drew(self, pool: Sequence) -> None:
+    def drew(self, pool: Sequence[bytes | str]) -> None:
         """Note that indices into *pool* were just drawn."""
         self._pool, self._pool_len = pool, len(pool)
 
-    def draws_ok(self, pool: Sequence, left: int, need: int) -> bool:
+    def draws_ok(self, pool: Sequence[bytes | str], left: int, need: int) -> bool:
         """True when *left* unused indices cover *need* and still fit *pool*.
 
         The draws are independent, so they may outlive a stage; a replaced or
