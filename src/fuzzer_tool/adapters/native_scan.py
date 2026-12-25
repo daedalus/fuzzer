@@ -11,6 +11,7 @@ of "live entries", "fold" and "drain"; pointers and scratch stay here.
     CrashMITracker.record  -> MIBump.bump
     EdgeCanonicalizer / EdgeClusters lookups -> SortedIndex.lower_bound
     core.icfg whole-program decode -> decode_cfgs (startup)
+    core.local_align row DP -> gotoh_fill
 
 ``load()`` returns None when no compiler is available; callers keep their
 numpy paths for that case.
@@ -59,6 +60,7 @@ _SIGNATURES = {
     "fs_splus_lb": [_P, _P, _L, _P, _L, _P],
     "fs_splus_ok": [],
     "fs_cfg": [_P, _L, _P],
+    "fs_gotoh": [ctypes.c_char_p, _L, ctypes.c_char_p, _L, _L, _P, _P, _P],
 }
 
 # Loaded library, or False once a build failed (don't retry per instance).
@@ -504,6 +506,27 @@ def _splus_lib() -> ctypes.CDLL | None:
 def sorted_index(keys: np.ndarray) -> SortedIndex:
     """A SortedIndex over sorted *keys*; numpy-backed when the kernel cannot run."""
     return SortedIndex(keys, _splus_lib())
+
+
+def gotoh_fill(
+    a: bytes, b: bytes, end_to_end: bool, ptr: np.ndarray
+) -> tuple[int, int, int] | None:
+    """Fill *ptr* (uint8, ``len(a)+1 x len(b)+1``, borders set) by Gotoh DP.
+
+    Returns:
+        ``(score, row, column)`` of the end cell, or None when the kernel
+        cannot run; *ptr* is then untouched.
+    """
+    lib = load()
+    if lib is None:
+        return None
+
+    n, m = len(a), len(b)
+    rows = np.empty(2 * (m + 1), dtype=np.int32)
+    out = np.empty(3, dtype=np.int64)
+    lib.fs_gotoh(a, n, b, m, end_to_end, _addr(ptr), _addr(rows), _addr(out))
+    score, i, j = out.tolist()
+    return score, i, j
 
 
 # Blocks per fs_cfg call: 48 MB of output buffers.

@@ -11,6 +11,7 @@
  *   input bytes --fs_mi_bump--> CrashMITracker histograms + running sums
  *   sorted keys (S+ tree) + queries --fs_splus_lb--> lower_bound per query
  *   function bytes --fs_cfg--> basic blocks, edges, calls (startup only)
+ *   two inputs --fs_gotoh--> affine-gap alignment traceback matrix
  *
  * Layouts mirror adapters/shm.py (_ENTRY_DTYPE) and adapters/cmp_shm.py
  * (_SITE). Pure code, no state: not linked into targets.
@@ -230,6 +231,88 @@ long fs_mi_bump(const uint8_t *v, long n, long is_crash, const struct mi_state *
         total[cell] = t + 1;
         st->pos_counts[p]++;
     }
+    return n;
+}
+
+/*
+ * Gotoh affine-gap DP, row by row. Mirrors core/local_align.py: the scores,
+ * the traceback bits and every tie-break of _fill_numpy.
+ *
+ *   ptr   (n + 1) x (m + 1) traceback bytes; the caller sets row 0 and column 0
+ *   rows  2 * (m + 1) int32 scratch: H of the last row, then F
+ *   out   best score, its row, its column (local: first row, then first column)
+ *
+ *   F[j] = max(F'[j] + EXTEND, H'[j] + OPEN)       ' = row above
+ *   E[j] = max(E[j-1] + EXTEND, H0[j-1] + OPEN)    H0 = max(diagonal, F, floor)
+ *   H[j] = max(H0[j], E[j])
+ */
+enum { G_MATCH = 2, G_MISMATCH = -3, G_OPEN = -5, G_EXTEND = -1, G_NEG = -(1 << 30) };
+enum { G_ZERO, G_DIAG, G_GAP_E, G_GAP_F, G_E_EXT = 4, G_F_EXT = 8 };
+
+static inline int32_t max32(int32_t a, int32_t b) { return a > b ? a : b; }
+
+/* `global` is a constant at both call sites, so each mode gets its own loop. */
+static inline __attribute__((always_inline)) void gotoh(
+    const uint8_t *a, long n, const uint8_t *b, long m, const int global,
+    uint8_t *ptr, int32_t *rows, int64_t *out) {
+    int32_t *h = rows, *f = rows + m + 1;
+    int32_t best = 0;
+    long best_i = 0, best_j = 0;
+
+    h[0] = 0;
+    for (long j = 1; j <= m; j++) {
+        h[j] = global ? G_OPEN + (int32_t)(j - 1) * G_EXTEND : 0;
+        f[j] = G_NEG;
+    }
+
+    for (long i = 1; i <= n; i++) {
+        uint8_t *row = ptr + i * (m + 1), c = a[i - 1];
+        int32_t up_left = h[0];
+        h[0] = global ? G_OPEN + (int32_t)(i - 1) * G_EXTEND : 0;
+        int32_t h0_left = h[0], h_left = h[0], e = G_NEG;
+
+        for (long j = 1; j <= m; j++) {
+            int32_t f_ext = f[j] + G_EXTEND, f_open = h[j] + G_OPEN;
+            int32_t fj = max32(f_ext, f_open);
+            int32_t diag = up_left + (c == b[j - 1] ? G_MATCH : G_MISMATCH);
+            int32_t h0 = max32(diag, fj);
+            if (!global)
+                h0 = max32(h0, 0);
+
+            /* E's extend bit compares against H; the first column never extends. */
+            uint8_t e_bit = j > 1 && e + G_EXTEND > h_left + G_OPEN ? G_E_EXT : 0;
+            e = max32(e + G_EXTEND, h0_left + G_OPEN);
+
+            uint8_t src = diag >= fj ? G_DIAG : G_GAP_F;
+            if (!global && h0 == 0)
+                src = G_ZERO;
+            if (e > h0)
+                src = G_GAP_E;
+            row[j] = src | e_bit | (f_ext > f_open ? G_F_EXT : 0);
+
+            up_left = h[j];
+            f[j] = fj;
+            h0_left = h0;
+            h[j] = h_left = max32(h0, e);
+            if (!global && h_left > best) {
+                best = h_left;
+                best_i = i;
+                best_j = j;
+            }
+        }
+    }
+
+    out[0] = global ? h[m] : best;
+    out[1] = global ? n : best_i;
+    out[2] = global ? m : best_j;
+}
+
+long fs_gotoh(const uint8_t *a, long n, const uint8_t *b, long m, long global, uint8_t *ptr,
+              int32_t *rows, int64_t *out) {
+    if (global)
+        gotoh(a, n, b, m, 1, ptr, rows, out);
+    else
+        gotoh(a, n, b, m, 0, ptr, rows, out);
     return n;
 }
 

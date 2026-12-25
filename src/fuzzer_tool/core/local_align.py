@@ -20,6 +20,9 @@ the current row, so it is a prefix max (``np.maximum.accumulate``)::
 
 One uint8 traceback cell per DP cell; a middle over ``MAX_CELLS`` falls
 back to ``Fit.COARSE`` (the whole differing middle is one edit span).
+
+The fill runs in C (``native_scan.gotoh_fill``); the numpy row DP above is the
+fallback without a compiler, and the kernel's reference in the tests.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ from dataclasses import dataclass
 from enum import Enum
 
 import numpy as np
+
+from fuzzer_tool.adapters import native_scan
 
 # Scores: +2/-3 with an affine gap -5 (first byte), -1 (each further byte).
 MATCH = 2
@@ -209,20 +214,36 @@ def _exact(a: bytes, b: bytes, pre: int, suf: int, mode: Mode) -> Alignment:
     )
 
 
-def _fill(a: bytes, b: bytes, mode: Mode) -> tuple[np.ndarray, int, int, int]:
-    """Gotoh DP; returns (traceback, best score, best row, best column).
-
-    GLOBAL has no zero floor, gap-priced borders and ends at the corner.
-    """
-    n, m = len(a), len(b)
+def _borders(n: int, m: int, mode: Mode) -> np.ndarray:
+    """Traceback matrix for *n* x *m* bytes, borders set, inner cells unset."""
     ptr = np.zeros((n + 1, m + 1), np.uint8)
-    glob = mode is Mode.GLOBAL
-    if glob:
+    if mode is Mode.GLOBAL:
         # Border cells are one gap run back to the origin (ptr[0, 0] stays 0).
         ptr[0, 1:] = _H_GAP_E
         ptr[0, 2:] |= _E_EXT
         ptr[1:, 0] = _H_GAP_F
         ptr[2:, 0] |= _F_EXT
+    return ptr
+
+
+def _fill(a: bytes, b: bytes, mode: Mode) -> tuple[np.ndarray, int, int, int]:
+    """Gotoh DP; returns (traceback, best score, best row, best column).
+
+    GLOBAL has no zero floor, gap-priced borders and ends at the corner.
+    """
+    if not a or not b:
+        return _fill_numpy(a, b, mode)
+
+    ptr = _borders(len(a), len(b), mode)
+    end = native_scan.gotoh_fill(a, b, mode is Mode.GLOBAL, ptr)
+    return (ptr, *end) if end is not None else _fill_numpy(a, b, mode)
+
+
+def _fill_numpy(a: bytes, b: bytes, mode: Mode) -> tuple[np.ndarray, int, int, int]:
+    """:func:`_fill` as a numpy row DP: the fallback when there is no kernel."""
+    n, m = len(a), len(b)
+    ptr = _borders(n, m, mode)
+    glob = mode is Mode.GLOBAL
     if n == 0 or m == 0:
         return (ptr, _gap_score(n + m), n, m) if glob else (ptr, 0, 0, 0)
 
