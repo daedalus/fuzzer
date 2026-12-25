@@ -107,6 +107,7 @@ from fuzzer_tool.core.skipdet import MAX_DET_MUTATIONS, trace_mini_from_edges
 from fuzzer_tool.core.swarm import SCOPE_SEED, SeedMasks, swarm_filter
 from fuzzer_tool.services.position_arena import PositionArena
 from fuzzer_tool.services.seed_picker import invasion_select
+from fuzzer_tool.services.seed_stage import SeedStage, StageHold
 
 log = logging.getLogger(__name__)
 
@@ -309,6 +310,9 @@ _HAVOC_TABLE_SLOTS = 256
 # two attribute operations per sub-mutation; the distribution moves on the
 # scale of thousands of executions, so per-round granularity is ample.
 _HAVOC_TABLE_REFRESH = 256
+
+# Rounds of dictionary indices drawn at once under --stage-execs K > 1.
+_DICT_DRAW_ROUNDS = 8
 # Uniform mixing weight (EXP3-style). Guarantees every sub-mutation keeps
 # at least _HAVOC_EXPLORE/_HAVOC_N ~= 1.4% of draws -- 3 of 256 table slots
 # -- so a branch whose guard fails on small inputs (byte_swap,
@@ -1594,6 +1598,8 @@ class OperatorEngine:
         # hash64 of the buffer the last op returned, reused as the next op's
         # before-digest (k+1 digests per k-op stack, not 2k). None = rehash.
         self._digest_carry: int | None = None
+        # --stage-execs K > 1: round setup shared by a stage (hold_stage).
+        self._stage_hold: StageHold | None = None
         # Cache for _op_redqueen_xform: sorted cmplog pairs + version counter.
         # Rebuilt only when the pair list grows or is recreated (collect_tokens),
         # avoiding O(N log N) sort on every invocation (~2,500 sorts saved per run).
@@ -8062,14 +8068,34 @@ class OperatorEngine:
         if self._havoc_rounds_since_rebuild >= _HAVOC_TABLE_REFRESH:
             self._rebuild_havoc_table()
 
+    def hold_stage(self, stage: SeedStage) -> None:
+        """Share the op list and dictionary draws across each of *stage*'s stages."""
+        self._stage_hold = StageHold(stage)
+
+    def _round_ops(self, data: bytes) -> list[str]:
+        """This round's op list: held for the stage, or built per round."""
+        hold = self._stage_hold
+        if hold is None:
+            return self.build_ops(data, self._ctx_cache)
+        return hold.ops(data, lambda: self.build_ops(data, self._ctx_cache))
+
     def _prefetch_dict(self, n_mutations: int) -> None:
         """Draw this round's dictionary indices into ``f._dict_scratch``.
 
         --dict-thompson: one Dirichlet posterior draw per round instead.
+        --stage-execs K > 1: draw for several rounds, redraw when they run low.
         """
         f = self.f
         n_draw = max(n_mutations * 8, 64)
         picker = getattr(f, "_dict_picker", None)
+        hold = self._stage_hold
+        if hold is not None and picker is None:
+            left = len(f._dict_scratch) - f._dict_scratch_idx
+            if hold.draws_ok(self.ctx.dictionary, left, n_draw):
+                return
+            hold.drew(self.ctx.dictionary)
+            n_draw *= _DICT_DRAW_ROUNDS
+
         f._dict_scratch = (
             picker.draw(self.ctx.dictionary, n_draw)
             if picker is not None
@@ -8193,7 +8219,7 @@ class OperatorEngine:
         if not buf:
             buf = bytearray(b"\x00" * self.ctx._rng.randint_list(1, 32, 1)[0])
 
-        ops = self.build_ops(data, self._ctx_cache)
+        ops = self._round_ops(data)
         # --swarm: this round runs a random operator subset (Csmith swarm testing).
         if getattr(f, "_swarm", False) is True:
             ops = self._swarm_ops(ops, data)

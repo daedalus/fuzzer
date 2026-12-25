@@ -5661,7 +5661,8 @@ def _build_parser() -> _Parsers:
         default=1,
         metavar="K",
         help="AFL-style stage: one seed pick serves up to K execs, scaled by the seed's perf "
-        "score (services/seed_stage.py). 1 (default) picks every exec. Unmeasured.",
+        "score, and shares the operator list and dictionary draws "
+        "(services/seed_stage.py). 1 (default) picks every exec.",
     )
     fuzz_parser.add_argument(
         "--prune-cost",

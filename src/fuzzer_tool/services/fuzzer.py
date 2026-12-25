@@ -3616,6 +3616,8 @@ class Fuzzer:
         self._use_field_hmm = field_hmm
         self._field_hmm_states = field_hmm_states
         self._stage = SeedStage(stage_execs)
+        if stage_execs > 1:
+            self._operators.hold_stage(self._stage)
         from fuzzer_tool.core.analyzer_registry import REGISTRY as _ANALYZER_REGISTRY
 
         _ANALYZER_REGISTRY.wire_all(self, phase="early")

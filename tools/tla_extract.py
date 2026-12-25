@@ -3957,6 +3957,13 @@ def _build_crc_cache() -> Model:
     return Model(*tla_crc_cache.emit(*tla_crc_cache.explore()))
 
 
+def _build_stage_hold() -> Model:
+    """TLA+ from the real seed stage and its held round setup (tools/tla_stage_hold.py)."""
+    import tla_stage_hold  # numpy: only this machine pays the import
+
+    return Model(*tla_stage_hold.emit(*tla_stage_hold.explore()))
+
+
 def _build_tcp_seed() -> Model:
     """TLA+ from the real TcpSeedInbox under a thread scheduler (tools/tla_tcp_seed.py)."""
     import tla_tcp_seed
@@ -4035,6 +4042,7 @@ PY_MACHINES: dict[str, Callable[[], Model]] = {
     "git_worktree": _build_git_worktree,
     "libc_shm": _build_libc_shm,
     "tcp_seed": _build_tcp_seed,
+    "stage_hold": _build_stage_hold,
 }
 
 # Sources each PY_MACHINES builder drives, under fuzzer_tool (for --coverage).
@@ -4064,6 +4072,7 @@ PY_SOURCES: dict[str, tuple[str, ...]] = {
         "services.minimize",
     ),
     "tcp_seed": ("adapters.tcp_seed",),
+    "stage_hold": ("services.seed_stage",),
 }
 
 # ── TLC ────────────────────────────────────────────────────────────
