@@ -13,7 +13,8 @@ fuzzer, not just the target.
 | File | Open when |
 |------|-----------|
 | `docs/refs/bug-classes.md` | Touching process/signal handling, timeouts, ptrace, concurrency, resource cleanup, hashing/identity, caching, ELF/low-level parsing, numeric edge cases, state persistence, dispatch tables, error swallowing, .so symbol visibility, widely-used return-value APIs, or test mocks. Also carries the regression-testing rules. |
-| `docs/AB_LEDGER.md` | Before proposing, running or citing an A/B: every past result and its verdict. |
+| `docs/AB_LEDGER.md` | Before proposing, running or citing an A/B: every current result and its verdict. |
+| `docs/AB_LEDGER_HISTORICAL.md` | Results #1-#262, frozen 2026-12-25; not evidence for a default until rerun. |
 | `docs/refs/architecture.md` | Working inside coverage/SHM internals, the AFL shim, `--no-shm`/`--deep-coverage`, the Elo meta-scheduler, or state persistence (`state.json` / `edge_tracker.json` / `markov.json`). |
 
 ## Hard Rules
@@ -81,7 +82,7 @@ fuzzer, not just the target.
 49. When planning a new feature always reason over small targeted code tests, copy the function to test and test it.
 50. The full pytest battery is over 29k tests, running it is unpractical, always run the tests for the affected code.
 51. Whenever any method from scipy, sympy or gmpy is needed implement it by ourselves instead of importing more libraries.
-52. Always run calibrations against fuzzgoat target and make sure it's built with clang.
+52. Always run calibrations against the FFmpeg target (`--set ffmpeg`: `ffmpeg_read_9.0.2_noasan.so`) and make sure it's built with clang. This overrides older docs that name fuzzgoat.
 53. For every layout update in `afl_shim.c` then increment `__AFL_SHM_LAYOUT` +1.
 54. Always keep memory usage bounded.
 55. For cleanliness and maintainability: A big class with a lot of members and reentrancy is preferable than a big procedure.
@@ -92,10 +93,11 @@ fuzzer, not just the target.
     - **Measure:** benchmark before and after. Keep the change only if it is faster; if it isn't, record why (see `docs/DEEP_DIVE.md` §Push ifs up, fors down).
     - **Cache safely:** a cache of state that can change must be revalidated cheaply or reset at a known boundary, for example `mutate()` clearing `_meta_strategy_cached`.
 58. **Optimization bar: never slower.** Ship a behavior-preserving speedup when it is never slower than the current code on the function it changes, at any realistic input size (interleaved min-of-N, not single shots; a loss within run-to-run noise is not slower — re-measure). Gains > 7.5% are meaningful; smaller never-slower gains still ship. Slower at any realistic size: don't ship; record the numbers in the handover or `docs/DEEP_DIVE.md`.
-    - **In-run check for per-exec code:** a change to code that runs per exec or per mutation must also show its gain inside a real fuzz run (fuzzgoat built with clang, master vs branch alternated, wrapper timers). Warm microbenchmarks overstate memory-bound code: a 17-20% gain on the coverage-map walk measured 0-1% in-run.
+    - **In-run check for per-exec code:** a change to code that runs per exec or per mutation must also show its gain inside a real fuzz run (FFmpeg built with clang, master vs branch alternated, wrapper timers). Warm microbenchmarks overstate memory-bound code: a 17-20% gain on the coverage-map walk measured 0-1% in-run.
 59. **Every A/B lands in `docs/AB_LEDGER.md`.** Add the row in the commit that records the result, whatever it is: win, loss, null, aborted, contaminated. A run not in the ledger did not happen.
     - Append-only. Never edit a past row's numbers; a rerun is a new row that says `supersedes #N`.
     - Each row carries W/L, test and p, median Δ, the A/A control (Hard Rule 46) or `none`, a verdict from the ledger's list, and the source doc. No control → no `WIN`/`LOSS`.
+    - `docs/AB_LEDGER_HISTORICAL.md` (#1-#262, pre-FFmpeg calibration) is frozen: do not cite it as evidence for a default; each row has a rerun entry in `docs/AB_PENDING.md`.
     - Interim splits are not results (Boltzmann: 7W/2L at 10 grep seeds, 5W/5L for the next 10).
     - Closing a `docs/AB_PENDING.md` row requires its ledger row. `tests/test_ab_ledger.py` enforces the format.
 60. **Evidence over assumptions. Verification over confidence.**
@@ -170,7 +172,7 @@ fuzzer, not just the target.
 | `python tools/measure_series_signal.py TARGET.so -d CORPUS` | Prevalence of compare sites whose operand series is one affine map of a strided input field, with a shuffled control; needs a no-sanitizer trace-cmp build |
 | `python tools/edge_gif.py TARGET -d CORPUS -o OUT.gif` | Animated GIF: frame per exec (state discovery order), pixel per SHM slot |
 | `python tools/fuzz.py [elf\|state\|learner\|ops\|mutate] [--seed N] [--replay FILE]` | Self-fuzz fuzzer-tool's own parsers; crashes in `~/fuzzing/selffuzz-crashes/` |
-| `tools/vendor_tla.sh` / `python tools/tla_extract.py <forkserver\|persistent\|gdbjob\|push\|persistent_signal\|stack_sampler\|inprocess\|frontier\|ptrace\|shm\|crash_gdb\|cmp_rec_shm\|cmp_counter_shm\|fifo_drain\|coredump\|coredump_trigger\|shim_guard\|shim_cmplog\|ffmpeg_read\|loader_direct\|shim_timer\|gstreamer_read\|png_read\|crash_publish\|hang_dedup\|trim_retire\|rand_pool\|trim_bounded\|crc_cache\|glib_quiet_print\|elf\|git_worktree\|crash_symbols\|libc_shm\|tcp_seed> --check` | Fetch TLC; extract a TLA+ model from a `@tla.machine` class and check it (DEEP_DIVE §Formal model) |
+| `tools/vendor_tla.sh` / `python tools/tla_extract.py <forkserver\|persistent\|gdbjob\|push\|persistent_signal\|stack_sampler\|inprocess\|frontier\|ptrace\|shm\|crash_gdb\|cmp_rec_shm\|cmp_counter_shm\|fifo_drain\|coredump\|coredump_trigger\|shim_guard\|shim_cmplog\|ffmpeg_read\|loader_direct\|shim_timer\|gstreamer_read\|png_read\|crash_publish\|hang_dedup\|trim_retire\|stage_hold\|rand_pool\|trim_bounded\|crc_cache\|glib_quiet_print\|elf\|git_worktree\|crash_symbols\|libc_shm\|tcp_seed> --check` | Fetch TLC; extract a TLA+ model from a `@tla.machine` class and check it (DEEP_DIVE §Formal model) |
 | `tools/vendor_lean.sh` / `python tools/tla_extract.py <machine> --check --backend lean\|both` | Fetch Lean 4; check the same model translated to Lean (`tools/tla_lean.py`); `both` cross-checks against TLC |
 | `python tools/tla_recover.py --machine persistent` | Recoverability (AG EF) over a TLC state graph: a state with no path back to the goal is a wedge (DEEP_DIVE §Formal model). Run `tla_extract.py <machine> --check` first |
 | `lizard --CCN 15 -w .` | Cyclomatic complexity violations |
