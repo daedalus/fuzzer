@@ -171,7 +171,8 @@ CONTAINER_SIGNAL_TARGETS: list[tuple[str, str]] = [
     ("/root/fuzzing/builds/jpeg_read_noasan.so", "-D dictionaries/jpeg.dict -m 65536"),
 ]
 
-# fuzzgoat: the calibration target (AGENTS.md Hard Rule 52), clang build from
+# fuzzgoat: small, fast, bimodal; the calibration target until 2026-12-25, now
+# `ffmpeg` (AGENTS.md Hard Rule 52). Clang build from
 # tools/build_targets.sh. noasan: run_cell launches `python -m fuzzer_tool`,
 # not the wrapper that preloads libasan, so the ASAN .so ran at 51 eps vs 330
 # here. A new set, not comparable with others.
@@ -226,7 +227,8 @@ FUZZGOAT_DIR258_TARGETS: list[tuple[str, str]] = [
     ),
 ]
 
-# ffmpeg: FFmpeg 9.0.2 clang build (tools/vendor_ffmpeg.sh --top=1, then
+# ffmpeg: the calibration target (AGENTS.md Hard Rule 52). FFmpeg 9.0.2 clang
+# build (FFMPEG_VERSIONS=9.0.2 tools/vendor_ffmpeg.sh --top=1, then
 # tools/build_targets.sh --ffmpeg-opts=noasan); noasan for the reason above.
 # Cells start from an empty corpus like every set. Not comparable with others.
 FFMPEG_TARGETS: list[tuple[str, str]] = [

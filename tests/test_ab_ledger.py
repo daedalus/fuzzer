@@ -8,6 +8,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = ROOT / "docs" / "AB_LEDGER.md"
+HISTORICAL = ROOT / "docs" / "AB_LEDGER_HISTORICAL.md"
+PENDING = ROOT / "docs" / "AB_PENDING.md"
+
+# Last row of the frozen ledger; each of its rows owes a rerun on FFmpeg.
+LAST_HISTORICAL = 262
+RERUN_RE = re.compile(r"^\| #(\d+) ", re.MULTILINE)
+SUPERSEDES_RE = re.compile(r"supersedes #(\d+)")
 
 COLUMNS = 8
 VERDICTS = ("WIN", "LOSS", "NULL-BOUNDED", "NULL", "LEAN+", "LEAN-", "EXPLORATORY", "VOID")
@@ -43,15 +50,15 @@ def _verdict(cell: str) -> str:
     return ""
 
 
-def check(text: str, root: Path = ROOT) -> list[str]:
-    """Return one error string per violation."""
+def check(text: str, root: Path = ROOT, first: int = 1) -> list[str]:
+    """Return one error string per violation; rows count up from *first*."""
     errors = []
     rows = _rows(text)
     if not rows:
         return ["no entries"]
 
     prev = date.min
-    for i, cells in enumerate(rows, 1):
+    for i, cells in enumerate(rows, first):
         tag = f"row {cells[0]}"
         if len(cells) != COLUMNS:
             errors.append(f"{tag}: {len(cells)} columns")
@@ -84,7 +91,35 @@ def check(text: str, root: Path = ROOT) -> list[str]:
 
 
 def test_ledger_is_well_formed():
-    assert check(LEDGER.read_text()) == []
+    assert check(LEDGER.read_text(), first=LAST_HISTORICAL + 1) == []
+
+
+def test_historical_ledger_is_frozen():
+    text = HISTORICAL.read_text()
+    assert check(text) == []
+    assert len(_rows(text)) == LAST_HISTORICAL
+
+
+def unowed(ledger: str, pending: str, last: int = LAST_HISTORICAL) -> list[int]:
+    """Historical rows with neither one pending rerun nor a newer row superseding them."""
+    owed = [int(n) for n in RERUN_RE.findall(pending)]
+    done = {int(n) for cells in _rows(ledger) for n in SUPERSEDES_RE.findall(" ".join(cells))}
+    return [n for n in range(1, last + 1) if owed.count(n) != (n not in done)]
+
+
+def test_every_historical_row_owes_a_rerun():
+    assert unowed(LEDGER.read_text(), PENDING.read_text()) == []
+
+
+def test_missing_duplicate_and_stale_reruns_are_caught():
+    """Falsification: absent, doubled, and left pending after the rerun landed."""
+    one, two = "| #1 a | t | U | x |\n", "| #2 b | t | U | x |\n"
+    assert unowed("", one + two, last=2) == []
+    assert unowed("", one, last=2) == [2]
+    assert unowed("", one + two + two, last=2) == [2]
+    done = _GOOD.replace("| 9/1 |", "| 9/1, supersedes #1 |")
+    assert unowed(done, "", last=1) == []
+    assert unowed(done, one, last=1) == [1]
 
 
 def test_ab_pending_points_at_ledger():
