@@ -150,7 +150,7 @@ Off arm needs a tree without the op.
 | `mkv_elem_grow`, `avi_chunk_grow` | Grow missing Matroska elements / AVI chunks | S | GStreamer, empty corpus, edges of ffmpeg-made MKV/AVI reached; AVI needs the harness drain fix first |
 | `parity_lock` / `parity_break` | Parity-preserving flips | S | needs a 7E1 / DES-key target |
 | Record-stride noise floor (`estimate_record_size`) | Hann variance + comb rule | S | vs a tree without it, `--set ffmpeg` |
-| CRC forging (`--op-crc-forge`) | Solve or keep whole-input CRC-32 | U | needs a `crc32(input) == CONST` target |
+| CRC forging (`--op-crc-forge`) | Solve or keep a whole-input CRC (112 models) | U | needs a `crc(input) == CONST` target |
 | Line codes (`--op-line-code`) | Manchester/HDLC/COBS re-encode | S | needs a line-code target |
 | `literal_mismatch` + frontier (`tools/frontier.py`) | Literal-chain gap op | N | `--reps 3`, frontier counts as metric |
 | `gradient_descent` NUMERIC | Trace-cmp objective | N | +1056 edges p=0.29; ~45 seeds |

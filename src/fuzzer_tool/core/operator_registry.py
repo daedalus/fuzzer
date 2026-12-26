@@ -239,7 +239,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "inet_forms",
         # Line codes (--op-line-code): Manchester, NRZI, bit/byte stuffing
         "line_code",
-        # CRC-32 of the whole input held or solved (--op-crc-forge)
+        # CRC of the whole input held or solved (--op-crc-forge)
         "crc_forge",
         # Grimoire (--grimoire): token recombination from generalized inputs
         "grimoire_extend",
@@ -1412,7 +1412,7 @@ _AVAILABLE: dict[str, Callable[[object, bytes], bool] | None] = {
     "turbo_fix": lambda f, _d: getattr(f, "turbo_k", None) is not None,
     # Manchester and friends; --op-line-code
     "line_code": lambda f, _d: bool(getattr(f, "op_line_code", False)),
-    # CRC-32 forging; --op-crc-forge. Shorter inputs cannot be solved.
+    # CRC forging; --op-crc-forge. Shorter inputs cannot be solved.
     "crc_forge": lambda f, d: bool(getattr(f, "op_crc_forge", False)) and len(d) >= _CRC_FORGE_MIN,
     "c_source_mutate": _is_text_input,
     # Grimoire (--grimoire): extend/string need generalized inputs in the book;

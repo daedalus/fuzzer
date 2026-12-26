@@ -9369,9 +9369,9 @@ def _build_parser() -> _Parsers:
         "--op-crc-forge",
         action="store_true",
         help=(
-            "Enable crc_forge mutation operator: solve crc32(input) == CONST seen by "
-            "cmplog, else edit bytes and keep the seed's CRC-32. Text stays printable. "
-            "Off by default."
+            "Enable crc_forge mutation operator: solve crc(input) == CONST seen by "
+            "cmplog, else edit bytes and keep the seed's CRC. 112 published CRCs "
+            "(3-64 bits) plus a learned polynomial. Text stays printable. Off by default."
         ),
     )
     fuzz_parser.add_argument(
