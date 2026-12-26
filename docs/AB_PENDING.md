@@ -237,6 +237,8 @@ for the forkserver executable, own CPU for `--ga`), 8 seeds on an empty corpus a
 1011-1018, GA 1021-1028 and 1031-1038). Each alternative vs the mean of two
 default runs, same test and rule as wave 1, Holm over the 2 arms.
 
+Wave 2 result: forkserver confirmed (16/16), GA crossover tied (ledger #283, #284).
+
 Wave 3, frozen 2026-12-26 before any result: old behaviour restored in copies of
 tree `41b62ac0`, vs the mean of two default runs, same test and rule, Holm over
 the 4 arms.
@@ -249,7 +251,16 @@ the 4 arms.
 - GDB replay (#65): inline vs background. fuzzgoat ASAN `.so`, since FFmpeg never
   crashes here; 10k execs, 2 CPUs per run, metric wall time (lower wins); seeds
   1241-1248 on `in/`, 1251-1258 on `input-files/`.
-- Edge cap (#97) cannot be rerun: the cap was removed in `73069d6`.
+- Edge cap (#97) cannot be rerun: the cap was removed in `73069d6` (retired, #285).
+
+Campaign dedup (#150, #152), frozen 2026-12-26 before any result: tree `41b62ac0`,
+FFmpeg `.so`, default vs `--cmplog-dedup-scope campaign` on the text channel and
+with `--cmplog-records shm`. 10k execs per run, primary user CPU (lower wins),
+edges secondary; seeds 1301-1308 empty, 1311-1318 wave 2's A/V files. Each arm vs
+the mean of two default runs, Wilcoxon over 16 pairs, Holm over 2, alpha 0.05. The
+default is challenged only if CPU is lower with a median < 0 on both corpora, edges
+are not significantly lower, and the A/A is clean. #150's variant without the pool
+rescope is no longer in the code; both rows are tested as the code is today.
 
 | Wave | Arm vs default | Reruns |
 |---|---|---|
@@ -295,7 +306,6 @@ as designed. Close with a `docs/AB_LEDGER.md` row that says `supersedes #N`, and
 | #21 `+pc-table` vs `trace-pc-guard` | fuzzgoat asan · 10 × 5k | U | rerun; was NULL (2026-09-27) |
 | #22 COMPCOV L2 vs L0 | png_read_tracecmp (hand-built) · 10 × 10k, real-edge replay | U | rerun; was NULL (2026-09-27) |
 | #23 COMPCOV L2 vs L0 | ffmpeg_read_nosan · 12 × 2k, real-edge replay | U | rerun; was NULL (edges); corpus bloat (2026-09-27) |
-| #24 forkserver vs `--no-forkserver` | fuzzgoat asan · 10 × 90 s | U | rerun; was WIN (2026-10-03) |
 | #25 `--entropic-seed` vs default | fuzzgoat | U | rerun; was NULL (2026-10-03) |
 | #26 `--consolidated-prior blup` vs fixed | fuzzgoat noasan · 6 × 3k | U | rerun; was NULL (2026-10-07) |
 | #27 pattern tables vs table commit reverted | fuzzgoat nosan clang · 8 seeds × 10k, order alternated | U | rerun; was NULL (2026-10-14) |
@@ -364,7 +374,6 @@ as designed. Close with a `docs/AB_LEDGER.md` row that says `supersedes #N`, and
 | #94 `--packed-edges` (b0bd4f3, always packed; run 11-01) vs master | fuzzgoat_read_noasan.so clang, direct_lite, fresh corpus + crash dir · 8 reps × 20k, master/head/master2 interleaved | U | rerun; was NULL (2026-11-04) |
 | #95 `--packed-edges` (b0bd4f3, always packed; run 11-01) vs master | FFmpeg 9.0.2 noasan clang `.so` (full components), direct_lite, 14 crafted 8.0.3 seeds, fresh dirs · 6 reps × 10k, master/head/master2 interleaved | U | rerun; was NULL (2026-11-04) |
 | #96 `_all_edges` key view of `_edge_total` (c60e1ea) vs 8fb6ce8 | synthetic `ShapleyAttribution.record`, 264 ops, 300 records, min of 7 · 2 rounds, arms alternated | U | rerun; was EXPLORATORY (2026-11-04) |
-| #97 batch Misra-Gries edge cap (fd4b478) vs drop-rarest-half (c60e1ea) | same harness; steady/big(30k pool)/churn | U | rerun; was EXPLORATORY (2026-11-04) |
 | #98 dense lanes x slots matrix, always on (no Counter phase) vs c60e1ea | same harness, 300 records | U | rerun; was EXPLORATORY (2026-11-04) |
 | #99 split record (Counters below FUSED_MIN_WORK, dense above, Python fold) vs c60e1ea | synthetic, record + one read per 2000 execs, thresholds 250/500/1000 | U | rerun; was EXPLORATORY (2026-11-04) |
 | #100 keep every edge, Counters -> dense migration (73069d6) vs Misra-Gries master 5715ce0 | synthetic, 1300 records warm + 2000 timed + one read, min of 5 | U | rerun; was EXPLORATORY (2026-11-04) |
@@ -391,7 +400,6 @@ as designed. Close with a `docs/AB_LEDGER.md` row that says `supersedes #N`, and
 | #123 `--alloc-sizes` vs `baseline` | ffmpeg_read_9.0.2_asan.so clang ASAN (preloaded, direct_lite) · run 2026-11-08 · 20 seeds × 10k, 3 arms concurrent on 4 cores; metric `real_edges` (bit-31 ids excluded) | U | rerun; was NULL (2026-11-12) |
 | #124 cmplog counter read `_tail_lines` (binary, one split) vs `readlines()` (pre-audit `eb79b351`) | fuzzgoat_read_noasan.so clang 18 · 8 seeds × 10k execs, arms alternated, wrapper timer on `CmplogCollector.collect_counts` | U | rerun; was VOID (2026-11-13) |
 | #125 cmplog counter read `_tail_lines` (binary, one split) vs `readlines()` (pre-audit), supersedes #124 | fuzzgoat_read_noasan.so clang 18 · same tree, only `_tail_lines` swapped (sitecustomize); counters SHM forced off (`CmpCounterShm` raises): the text-sidecar fallback is the only path that reads these files, #124 timed the SHM path · 10 seeds × 10k execs, 3 arms sequential, order rotated per seed; wrapper timer on `CmplogCollector.collect_counts`, 10k calls / 20k `_tail_lines` per run | U | rerun; was WIN (fallback path only; default SHM path does not call it) (2026-11-14) |
-| #126 `--ga --ga-crossover-rate 0` vs `--ga` (0.7), after seed-key + clone-mutate fixes | fuzzgoat_read_asan.so clang 18 (`build_targets.sh --asan`) · `--set fuzzgoat_asan` 20 seeds × 10k, 3 arms concurrent; threshold McNemar < 0.05 frozen before run | U | rerun; was LOSS (keep crossover) (2026-11-14) |
 | #127 `SortedIndex` (S+ tree kernel, numpy below 192 queries) vs `np.searchsorted` in `EdgeCanonicalizer.class_array` / `EdgeClusters.class_index` | synthetic refit (1.5k edges × 120 seeds, 30k × 700), no target · 2 sizes × m 64/256/1000 × 2 methods = 12 cells; fresh probe per call, 200k queries/cell, arms interleaved, min of 9 | U | rerun; was WIN (opt-in `--edge-clusters` paths; in-run check owed: `docs/TODO.md`) (2026-11-14) |
 | #128 `--fox-newton` vs baseline (`fox-newton` vs `baseline`) | arith_gates trace-cmp .so (clang 18, `-fsanitize-coverage=trace-cmp,trace-pc-guard -D__AFL_CMPLOG=1`, header build line, `.so`: exe link needs ubsan rt) · 20 seeds × 5k execs, `-c`, 24-zero-byte seed, 3 arms sequential; metric final `shm` edges; no threshold frozen | U | rerun; was LEAN+ (2026-11-15) |
 | #129 `--fox-newton` vs baseline (`fox-newton` vs `baseline`) | ffmpeg_read_9.0.2_noasan.so clang 18 (`tools/build_targets.sh --ffmpeg-opts=noasan`, trace-cmp in library objects) · `--set ffmpeg` 20 seeds × 10k, rep 1, 3 arms concurrent on 4 cores; threshold McNemar < 0.05 frozen before run | U | rerun; was NULL (2026-11-15) |
