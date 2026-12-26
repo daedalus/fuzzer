@@ -21,9 +21,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from functools import cache
+from typing import Literal
 
 from fuzzer_tool.core.crc32 import crc32_ieee
 from fuzzer_tool.core.derived_fit import Gf2Affine, solve_gf2
+from fuzzer_tool.core.rand_pool import RandPool
 
 # Reflected CRC-32 polynomial; bit 31 is x^0, bit 30 is x^1.
 _POLY = 0xEDB88320
@@ -33,6 +35,7 @@ _X = 1 << 30
 _ORDER = (1 << 32) - 1
 
 CRC_BYTES = 4
+_ORDERS: tuple[Literal["little", "big"], ...] = ("little", "big")
 WINDOW = 64
 MIN_LEN = 16
 MAX_EDITS = 4
@@ -120,14 +123,14 @@ def _is_print(c: int) -> bool:
     return _PRINT_LO <= c <= _PRINT_HI
 
 
-def _free_bits(window: bytes, text: bool, taken: set[int], rng) -> list[int]:
+def _free_bits(window: bytes, text: bool, taken: set[int], rng: RandPool) -> list[int]:
     """Random free bits of *window*, outside the *taken* bytes."""
     spots = [i for i, c in enumerate(window) if i not in taken and (not text or c <= _LOW3_HI)]
     picked = rng.sample(spots, _TEXT_FREE if text else _BIN_FREE)
     return [8 * i + b for i in picked for b in (_LOW3 if text else _ALL8)]
 
 
-def _edit(window: bytes, text: bool, rng) -> tuple[bytes, set[int]]:
+def _edit(window: bytes, text: bool, rng: RandPool) -> tuple[bytes, set[int]]:
     """Change 1..MAX_EDITS bytes; every picked byte gets another value."""
     out = bytearray(window)
     spots = rng.sample(range(len(window)), rng.randint(1, MAX_EDITS))
@@ -143,7 +146,7 @@ def _edit(window: bytes, text: bool, rng) -> tuple[bytes, set[int]]:
 def _wanted(parent: bytes, pairs: Iterable[tuple[bytes, bytes]]) -> list[int]:
     """Constants cmplog saw the parent's CRC-32 compared with."""
     crc = crc32_ieee(parent)
-    orders = {crc.to_bytes(CRC_BYTES, order): order for order in ("little", "big")}
+    orders = {crc.to_bytes(CRC_BYTES, order): order for order in _ORDERS}
     found = []
     for a, b in pairs:
         if len(a) != CRC_BYTES or len(b) != CRC_BYTES or a == b:
@@ -156,7 +159,7 @@ def _wanted(parent: bytes, pairs: Iterable[tuple[bytes, bytes]]) -> list[int]:
 
 
 def crc_forge(
-    data: bytes, parent: bytes, at: int, pairs: Iterable[tuple[bytes, bytes]], rng
+    data: bytes, parent: bytes, at: int, pairs: Iterable[tuple[bytes, bytes]], rng: RandPool
 ) -> bytes | None:
     """Solve ``crc32(input) == CONST``, or edit *data* and keep the parent's CRC.
 
@@ -182,7 +185,8 @@ def crc_forge(
     # A known constant is solved as is; an edit would only add noise.
     wanted = _wanted(parent, pairs)
     if wanted:
-        out = forge(data, rng.choice(wanted), start, width, _free_bits(window, text, set(), rng))
+        target = wanted[rng.randint(0, len(wanted) - 1)]
+        out = forge(data, target, start, width, _free_bits(window, text, set(), rng))
         return None if out == data else out
 
     edited, taken = _edit(window, text, rng)
