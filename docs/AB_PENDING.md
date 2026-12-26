@@ -212,6 +212,28 @@ Off arm needs a tree without the op.
 | Shm write guard (`--shm-write-guard pkey`) | PKU-protected SHM | U | needs PKU host |
 | Markov plateau null | iid-context JS threshold | U | plateau rate before/after |
 
+## Default reruns (frozen 2026-12-26, before any result)
+
+Historical rows whose setting is on by default today and still switchable.
+Rule for wave 1: FFmpeg 9.0.2 noasan, tree `41b62ac0`, 120 s own CPU per run,
+seeds 801-808 (empty corpus) and 901-908 (8 generated A/V files). Metric real
+edges, each arm vs the mean of two default runs; Wilcoxon signed-rank over the 16
+pairs, Holm over the 6 arms, alpha 0.05. A default is challenged only if the
+alternative wins and its median is > 0 on both corpora, with a clean A/A.
+Otherwise it stays.
+
+| Wave | Arm vs default | Reruns |
+|---|---|---|
+| 1 | `-M 8` vs `-M 1` | #28, #29 |
+| 1 | `literal_mismatch` dropped | #31, #32 |
+| 1 | `cmp_solve` dropped | #149 |
+| 1 | `ratio_flip_e2..e5` dropped | #173 |
+| 1 | `--cmplog-records shm --cmplog-dedup-scope campaign` vs text, drain | #145, #150, #152 |
+| 1 | `--map-size 8192` vs auto | #101, #102 |
+| 2 | `--no-forkserver` vs forkserver, executable, equal wall time | #24 |
+| 2 | `--ga --ga-crossover-rate 0` vs `--ga` | #126 |
+| 3 | needs a source revert: trim share, seed-weight trigger, background GDB, edge cap | #140, #146, #77, #65, #97 |
+
 ## Reruns of the historical ledger
 
 One entry per `docs/AB_LEDGER_HISTORICAL.md` row (#1-#262), copied 2026-12-25. Arm
