@@ -3384,6 +3384,8 @@ AFLFast n_fuzz was the seed's own `fuzz_count`, not per-path exec count. `--path
 `core/nb_gate.py`: online Laplace-smoothed P(new coverage | last op, position eighth, log2 seed size) in fixed int64 arrays; counts halve at 2²⁴. After 1024 observations, `_dedup_mutate` re-rolls a mutant whose posterior is below `--exec-gate-lift` (0.25) × base rate, unless a RandPool draw < `--exec-gate-eps` (0.05) explores. Off: nothing bound.
 
 ### Crash localization (`core/local_align.py`)
+`root-cause` also checks necessity (`find_other_causes`): ddmin shows the isolated edits suffice; reverting them from the crash input and re-running ddmin on the rest lists independent causes with the same signature. Own `--max-stages` budget; exhaustion reads "unchecked".
+
 `root-cause` reports where the crash differs from its baseline, robust to indels (Levenshtein/Myers give a global distance only). Common prefix/suffix trimmed with numpy; the middle is Smith-Waterman-Gotoh aligned (+2/−3, gap −5 open, −1 extend), row-wise numpy DP. Adds a "Mutated region" line and `result["mutated_spans"]`. Over `MAX_CELLS` (4 MiB traceback): one coarse span.
 
 The fill runs in C (`native_scan.gotoh_fill`, `fs_gotoh`), cell-identical to the numpy row DP kept as fallback (`tests/test_native_gotoh.py`). Min of 40 (3 for large), n x m: 1x1 28 -> 8 us, 32x32 650 -> 24 us, 255x255 6.0 -> 0.35 ms, 2047x2047 91 -> 17 ms. In-run fuzzgoat: `align_splice` / `align_xplant` alignment 53 -> 10 us/exec (ledger #263). In-run FFmpeg: `_fill` 67-79 -> 3-5 us/exec, under 1% of the ~11 ms exec, so no end-to-end change (#267).

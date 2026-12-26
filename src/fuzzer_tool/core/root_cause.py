@@ -96,6 +96,7 @@ def ddmin_edits(
     script: list[EditOp],
     interesting_fn: InterestingFn,
     max_stages: int = 200,
+    indices: list[int] | None = None,
 ) -> tuple[bytes, list[int]]:
     """Delta-debug the edit script down to a minimal causal subset.
 
@@ -113,6 +114,7 @@ def ddmin_edits(
             the target crash (same signature as the original).
         max_stages: Cap on the number of ``interesting_fn`` calls (target
             executions are expensive; this bounds the search).
+        indices: Edits to search; default is every non-match op.
 
     Returns:
         ``(minimal_bytes, minimal_indices)`` -- the reconstructed candidate
@@ -120,7 +122,7 @@ def ddmin_edits(
         was independently sufficient to reproduce the crash, the full edit
         set (or whatever ddmin got down to) is returned.
     """
-    changes = edit_indices(script)
+    changes = edit_indices(script) if indices is None else indices
     if not changes:
         return base, []
 
@@ -162,6 +164,59 @@ def ddmin_edits(
             n = min(n * 2, len(current))
 
     return apply_edit_subset(base, script, set(current)), sorted(current)
+
+
+def find_other_causes(
+    base: bytes,
+    script: list[EditOp],
+    found: list[int],
+    interesting_fn: InterestingFn,
+    max_stages: int = 200,
+) -> tuple[list[list[int]], bool]:
+    """Causes that survive reverting *found* from the crash input.
+
+    ddmin shows *found* is enough, not that it is needed. E.g. edits
+    {X, Y}, either crashing: ddmin keeps X, and "all but X" still crashes.
+
+    Returns ``(causes, complete)``; ``complete`` is False when the
+    budget ran out before the remainder stopped crashing.
+    """
+    used = 0
+
+    def probe(candidate: bytes) -> bool:
+        nonlocal used
+        used += 1
+        return interesting_fn(candidate)
+
+    rest = _quadfix_filter_notin(edit_indices(script), found)
+    causes: list[list[int]] = []
+
+    while rest:
+        if used >= max_stages:
+            return causes, False
+        if not probe(apply_edit_subset(base, script, set(rest))):
+            break
+
+        _, cause = ddmin_edits(base, script, probe, max_stages - used, rest)
+        causes.append(cause)
+        rest = _quadfix_filter_notin(rest, cause)
+
+    return causes, True
+
+
+def format_other_causes(script: list[EditOp], causes: list[list[int]], complete: bool) -> str:
+    """Report lines for :func:`find_other_causes`."""
+    lines = []
+    for n, cause in enumerate(causes, start=2):
+        where = ", ".join(f"{script[i][0]} 0x{script[i][1]:04x}" for i in cause)
+        lines.append(f"[!] Independent cause #{n}: {where}")
+
+    if not complete:
+        lines.append("[!] Other causes unchecked: stage budget exhausted")
+    elif not causes:
+        lines.append("[*] Isolated edits are needed: reverting them stops this crash")
+
+    return "\n".join(lines)
 
 
 def _byte_repr(b: int) -> str:

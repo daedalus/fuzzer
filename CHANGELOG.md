@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`root-cause` necessity check** (`find_other_causes`): reverts the isolated edits and reports independent causes that still crash. Up to `--max-stages` extra runs. Tests: `tests/test_root_cause_necessity.py`.
 - **Big-endian targets**: coverage, cmplog and aux segments decode in the order of the target's ELF header; s390x under qemu-user, spawn per exec.
 - **CRC forging** (`--op-crc-forge`, `core/crc_forge.py`): operator that solves `crc(input) == CONST` from cmplog, or edits bytes and keeps the seed's CRC; 112 published CRCs of 3-64 bits (`core/crc_models.py`) plus a learned polynomial; text stays printable. Off by default. Operators 416 -> 417.
 - **Held stage setup** (`--stage-execs K`, `StageHold`): the operator list and dictionary draws are built once per stage instead of once per mutation. K=1 (default) is unchanged. TLA+ machine `stage_hold`.

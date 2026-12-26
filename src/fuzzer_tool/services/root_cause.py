@@ -19,6 +19,8 @@ from fuzzer_tool.core.root_cause import (
     build_edit_script,
     ddmin_edits,
     edit_indices,
+    find_other_causes,
+    format_other_causes,
     format_root_cause_report,
 )
 
@@ -168,7 +170,7 @@ def root_cause(
     (searched for the nearest non-crashing seed) must be usable.
 
     Returns a dict with keys ``baseline_name``, ``baseline``, ``crash``,
-    ``script``, ``minimal_indices``, ``minimal_bytes``, ``signature``,
+    ``script``, ``minimal_indices``, ``minimal_bytes``, ``other_causes``, ``signature``,
     ``report``, ``mutated_spans`` (``core.local_align`` crash edit spans)
     (plus ``field_schema`` when *isolate_png_ihdr* is set: the
     IHDR fields that cause the crash, as ``{name: value}``, or ``None``;
@@ -296,6 +298,14 @@ def root_cause(
         print(f"[+] Isolated {len(minimal_indices)}/{len(changes)} edit(s) as root cause")
         print(report)
 
+        # Enough is not needed: revert the edits and look again.
+        causes, complete = find_other_causes(
+            baseline, script, minimal_indices, _interesting, max_stages=max_stages
+        )
+        section = format_other_causes(script, causes, complete)
+        print(section)
+        report += "\n" + section
+
         # Where the crash differs from the baseline, indel-robust (SW-Gotoh).
         located = local_align(baseline, crash_data)
         section = f"[*] Mutated region: {span_text(located)}"
@@ -323,6 +333,7 @@ def root_cause(
             "script": script,
             "minimal_indices": minimal_indices,
             "minimal_bytes": minimal_bytes,
+            "other_causes": causes,
             "signature": original_sig,
             "report": report,
             "mutated_spans": located.edits,
