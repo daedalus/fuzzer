@@ -36,7 +36,7 @@ Status: **U** unmeasured · **S** synthetic/harness only · **N** null/inconclus
 | Sparse-first trim (`--trim-sparse`) | Trim least dense untried seed per stats interval | U | fuzzgoat (clang) 20 seeds vs default + A/A; metrics real edges, corpus bytes, exec/s |
 | Prune density tie (`--prune-density`) | Evict least dense of equally redundant tracked seeds first | U | needs > 1,000 tracked seeds (FFmpeg, or a long fuzzgoat run); vs default, A/A control |
 | Prune cost tie (`--prune-cost`) | Evict the costliest of equally redundant tracked seeds first | U | needs > 1,000 tracked seeds (FFmpeg, or a long fuzzgoat run); vs default, A/A control |
-| Seed stage (`--stage-execs K`) | One pick serves up to K execs, sized by perf score | S | fuzzgoat exe K=8 vs 1, 8 paired reps: wall -5% (8/8, p=0.008; A/A 4/8), edges unchanged (p=0.73). FFmpeg K=8, 10k execs: cpu -20 to -26%, edges -3 to -13% per exec; default kept at 1 (ledger #269, #270). At equal CPU time, 2 corpora: edges 5/11, -4.8%, p=0.21; default flip to 8 rejected (#271, #272). Open: K in {4, 16} |
+| Seed stage (`--stage-execs K`) | One pick serves up to K execs, sized by perf score | S | fuzzgoat exe K=8 vs 1, 8 paired reps: wall -5% (8/8, p=0.008; A/A 4/8), edges unchanged (p=0.73). FFmpeg K=8, 10k execs: cpu -20 to -26%, edges -3 to -13% per exec; default kept at 1 (ledger #269, #270). At equal CPU time, empty corpus, 16 seeds: edges 5/11, -4.8%, p=0.21; default flip to 8 rejected (#271, #272). Open: the A/V-corpus half, seeds 711-718 (#274); K in {4, 16} |
 | Branch seed arm (`--seed-branch-scheduler`) | Seeds near least-tried frontier branches, line-graph hops over the Katz ICFG | N | `--set fuzzgoat_katz`, 20 seeds x 10k, vs `elo` (Katz on in both). Edges W14 L6, McNemar p=0.115 (Holm 0.23), med +124; eps W7 L13 p=0.26, med -2.8; unique W7 L8. A/A (`seed-branch-ctl`) W11 L9 p=0.82, med +38: clean. 9 of 60 campaigns ended early (< 50 s, rc 0; elo 5, branch 3, ctl 1), not reproducible solo or 3-parallel; without them W9 L3 p=0.15, A/A W7 L7. Leans positive, unresolved: `--reps 3` or 40+ seeds |
 | Cut damage (`--cut-damage`) | `branch` arm ranks frontier branches by tail hits / (1 + blocks the head alone guards) | U | `--set fuzzgoat_katz`, `--seed-branch-scheduler --cut-damage` vs `--seed-branch-scheduler`, A/A first |
 | Waypoint race (`--waypoints`) | Seeds stratified by deepest ICFG dominator of the target; active stratum's energy doubles while min distance sets records | U | `--set fuzzgoat_dir258`, `--waypoints` vs plain directed, time-to-target, A/A first |
@@ -221,6 +221,11 @@ edges, each arm vs the mean of two default runs; Wilcoxon signed-rank over the 1
 pairs, Holm over the 6 arms, alpha 0.05. A default is challenged only if the
 alternative wins and its median is > 0 on both corpora, with a clean A/A.
 Otherwise it stays.
+
+Amended 2026-12-26: seeds 901-908 ran on an empty corpus (the A/V files were not
+in `corpus/seeds/`). They are left out of the verdict; seeds 911-918 replace them,
+with the driver checking that every file loaded. The empty-corpus half and the
+void half had been read by then; arms, metric and rule are unchanged.
 
 | Wave | Arm vs default | Reruns |
 |---|---|---|
