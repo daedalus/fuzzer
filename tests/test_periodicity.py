@@ -114,6 +114,22 @@ class TestEstimateRecordSize:
         for n in (128, 512, 4096):
             assert estimate_record_size(random.Random(n).randbytes(n)) is None
 
+    def test_regression_record_size_hann_noise_floor(self):
+        # The sigma bound assumed ac[k] ~ N(0, 1/w), but the Hann taper nearly
+        # doubles that variance: 208/1000 random 1 KB buffers had a "stride".
+        # Now 3/1000; before the fix this loop counts 39.
+        hits = sum(
+            estimate_record_size(random.Random(seed).randbytes(1024)) is not None
+            for seed in range(200)
+        )
+        assert hits <= 4
+
+    def test_weak_stride_kept_by_its_multiples(self):
+        # Adversarial: short buffers whose peak is under the lone-peak bound.
+        # The raised bound alone finds 16 of these 40, the comb rule 24.
+        hits = sum(estimate_record_size(_records(64, 8, seed=s)) == 8 for s in range(40))
+        assert hits >= 22
+
     def test_large_buffer_equals_window_prefix(self):
         # The windowed path analyzes exactly data[:4096] with the same limit
         # and sigma bound, so a large buffer must match its prefix exactly.

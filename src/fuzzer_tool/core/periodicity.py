@@ -58,12 +58,21 @@ DEFAULT_MAX_LAG = 256
 # cap are analyzed in full — byte-identical to the uncapped path.
 DEFAULT_MAX_WINDOW = 16 * DEFAULT_MAX_LAG
 # Significance constant: the normalized autocorrelation of white noise at a
-# given lag is approximately N(0, 1/n), so a candidate peak must exceed
-# SIGMA_CUTOFF / sqrt(n) — a multiple-comparisons-aware ~4-sigma bound over
+# given lag is approximately N(0, HANN_VARIANCE/n), so a lone peak must exceed
+# SIGMA_CUTOFF * sqrt(HANN_VARIANCE/n) — a multiple-comparisons-aware ~4-sigma bound over
 # the ~len(data)//3 lags scanned. Keeps random bytes from producing spurious
 # record strides (a plain fixed threshold like 0.10 lets 1-in-10 lags through
 # on a 256-byte buffer).
 SIGMA_CUTOFF = 4.0
+# The Hann taper weights samples unevenly, which raises that variance from 1/n
+# to HANN_VARIANCE/n: mean(w^4) / mean(w^2)^2 = (35/128) / (3/8)^2. Without it
+# 183/1000 random 1 KB buffers had a stride; with it 3/1000.
+HANN_VARIANCE = 35 / 18
+# A peak between the 1/n and the HANN_VARIANCE/n bound still counts when the
+# mean over its multiples 2k, 3k, ... is this many sigma above 0: a stride
+# repeats there, noise does not. Keeps weak strides (16 records, 80% of bytes
+# varying: 236/540 found, 137 without this, 227 before the taper was counted).
+COMB_SIGMA = 3.0
 # The fundamental must reach this fraction of the strongest scanned lag. A
 # shared record template's own short-lag correlation repeats in every record
 # and clears the white-noise floors above (0.17 at lag 5 vs 0.71 at L=16).
@@ -108,9 +117,11 @@ def estimate_record_size(
             be observable.
         min_rel_peak: A candidate peak must reach at least this fraction of
             the lag-0 autocorrelation (total variance). The effective
-            threshold is ``max(min_rel_peak, SIGMA_CUTOFF / sqrt(n))`` — the
+            threshold is ``max(min_rel_peak,
+            SIGMA_CUTOFF * sqrt(HANN_VARIANCE / n))`` — the
             sigma bound rejects the spurious peaks white noise produces at
-            ~1/sqrt(n) magnitude.
+            ~1/sqrt(n) magnitude. A peak within sqrt(HANN_VARIANCE) below
+            that bound passes when its multiples peak too.
         peak_to_median: A candidate peak must beat the median of the scanned
             lags by at least this factor (noise-floor rejection).
 
@@ -136,7 +147,7 @@ def estimate_record_size(
     # is capped at DEFAULT_MAX_LAG (>= 16 periods observable in the window),
     # so the full buffer would only add FFT cost, not searchable lags. The
     # sigma bound uses the window length too — it calibrates the noise floor
-    # of this specific autocorrelation estimate (ac[k] ~ N(0, 1/w)).
+    # of this specific autocorrelation estimate (ac[k] ~ N(0, HANN_VARIANCE/w)).
     w = min(n, DEFAULT_MAX_WINDOW)
     x = np.frombuffer(data[:w], dtype=np.uint8).astype(np.float64)
     x = (x - x.mean()) * np.hanning(w)
@@ -152,7 +163,9 @@ def estimate_record_size(
     if scanned.size == 0:
         return None
     # Noise-floor gate: a fixed fraction of the lag-0 autocorrelation plus a
-    # multiple-comparisons-aware sigma bound (white-noise ac[k] ~ N(0, 1/w)).
+    # multiple-comparisons-aware sigma bound (ac[k] ~ N(0, HANN_VARIANCE/w)).
+    sigma = math.sqrt(HANN_VARIANCE / w)
+    lone = max(min_rel_peak, SIGMA_CUTOFF * sigma)
     threshold = max(min_rel_peak, SIGMA_CUTOFF / math.sqrt(w))
     floor = peak_to_median * float(np.median(scanned))
     dominant = None
@@ -163,9 +176,17 @@ def estimate_record_size(
         # Template gate, computed only once a candidate exists (noise has none).
         if dominant is None:
             dominant = FUNDAMENTAL_DOMINANCE * float(scanned.max())
-        if ac[k] >= dominant:
+        if ac[k] < dominant:
+            continue
+        if ac[k] >= lone or _comb_holds(ac[2 * k : limit + 1 : k], sigma):
             return k
     return None
+
+
+def _comb_holds(multiples: np.ndarray, sigma: float) -> bool:
+    """Do the autocorrelations at 2k, 3k, ... average above noise?"""
+    m = multiples.size
+    return m > 0 and float(multiples.mean()) * math.sqrt(m) >= COMB_SIGMA * sigma
 
 
 @dataclass(frozen=True)
