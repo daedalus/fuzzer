@@ -36,7 +36,7 @@ Status: **U** unmeasured · **S** synthetic/harness only · **N** null/inconclus
 | Sparse-first trim (`--trim-sparse`) | Trim least dense untried seed per stats interval | U | fuzzgoat (clang) 20 seeds vs default + A/A; metrics real edges, corpus bytes, exec/s |
 | Prune density tie (`--prune-density`) | Evict least dense of equally redundant tracked seeds first | U | needs > 1,000 tracked seeds (FFmpeg, or a long fuzzgoat run); vs default, A/A control |
 | Prune cost tie (`--prune-cost`) | Evict the costliest of equally redundant tracked seeds first | U | needs > 1,000 tracked seeds (FFmpeg, or a long fuzzgoat run); vs default, A/A control |
-| Seed stage (`--stage-execs K`) | One pick serves up to K execs, sized by perf score | S | fuzzgoat exe K=8 vs 1, 8 paired reps: wall -5% (8/8, p=0.008; A/A 4/8), edges unchanged (p=0.73). FFmpeg K=8, 10k execs: cpu -20 to -26%, edges -3 to -13% per exec; default kept at 1 (ledger #269, #270). At equal CPU time, empty corpus, 16 seeds: edges 5/11, -4.8%, p=0.21; default flip to 8 rejected (#271, #272). Open: the A/V-corpus half, seeds 711-718 (#274); K in {4, 16} |
+| Seed stage (`--stage-execs K`) | One pick serves up to K execs, sized by perf score | S | fuzzgoat exe K=8 vs 1, 8 paired reps: wall -5% (8/8, p=0.008; A/A 4/8), edges unchanged (p=0.73). FFmpeg K=8, 10k execs: cpu -20 to -26%, edges -3 to -13% per exec; default kept at 1 (ledger #269, #270). At equal CPU time, empty corpus, 16 seeds: edges 5/11, -4.8%, p=0.21; default flip to 8 rejected (#271, #272). A/V corpus: 4/4, +1.0%, p=1.0 (#282). Open: K in {4, 16} |
 | Branch seed arm (`--seed-branch-scheduler`) | Seeds near least-tried frontier branches, line-graph hops over the Katz ICFG | N | `--set fuzzgoat_katz`, 20 seeds x 10k, vs `elo` (Katz on in both). Edges W14 L6, McNemar p=0.115 (Holm 0.23), med +124; eps W7 L13 p=0.26, med -2.8; unique W7 L8. A/A (`seed-branch-ctl`) W11 L9 p=0.82, med +38: clean. 9 of 60 campaigns ended early (< 50 s, rc 0; elo 5, branch 3, ctl 1), not reproducible solo or 3-parallel; without them W9 L3 p=0.15, A/A W7 L7. Leans positive, unresolved: `--reps 3` or 40+ seeds |
 | Cut damage (`--cut-damage`) | `branch` arm ranks frontier branches by tail hits / (1 + blocks the head alone guards) | U | `--set fuzzgoat_katz`, `--seed-branch-scheduler --cut-damage` vs `--seed-branch-scheduler`, A/A first |
 | Waypoint race (`--waypoints`) | Seeds stratified by deepest ICFG dominator of the target; active stratum's energy doubles while min distance sets records | U | `--set fuzzgoat_dir258`, `--waypoints` vs plain directed, time-to-target, A/A first |
@@ -227,13 +227,35 @@ in `corpus/seeds/`). They are left out of the verdict; seeds 911-918 replace the
 with the driver checking that every file loaded. The empty-corpus half and the
 void half had been read by then; arms, metric and rule are unchanged.
 
+Wave 1 result: no default challenged (every Holm p = 1.0; ledger #276-#281).
+
+Wave 2, frozen 2026-12-26 before any result: tree `41b62ac0`, 120 s per run (wall
+for the forkserver executable, own CPU for `--ga`), 8 seeds on an empty corpus and
+8 on 9 generated A/V files that differ from wave 1's (forkserver 1001-1008 and
+1011-1018, GA 1021-1028 and 1031-1038). Each alternative vs the mean of two
+default runs, same test and rule as wave 1, Holm over the 2 arms.
+
+Wave 3, frozen 2026-12-26 before any result: old behaviour restored in copies of
+tree `41b62ac0`, vs the mean of two default runs, same test and rule, Holm over
+the 4 arms.
+
+- Trim (#140, #146), all arms `--trim-new-coverage` (off by default, so this tests
+  the flag's settings): uncapped walk, and a single `len//2` cut, vs share 0.25.
+  FFmpeg, 120 s own CPU, edges; seeds 1201-1208 empty, 1211-1218 A/V files of wave 2.
+- Seed-weight trigger (#77): fixed +20 vs max(20, 5%). Same setup; seeds 1221-1228,
+  1231-1238.
+- GDB replay (#65): inline vs background. fuzzgoat ASAN `.so`, since FFmpeg never
+  crashes here; 10k execs, 2 CPUs per run, metric wall time (lower wins); seeds
+  1241-1248 on `in/`, 1251-1258 on `input-files/`.
+- Edge cap (#97) cannot be rerun: the cap was removed in `73069d6`.
+
 | Wave | Arm vs default | Reruns |
 |---|---|---|
 | 1 | `-M 8` vs `-M 1` | #28, #29 |
 | 1 | `literal_mismatch` dropped | #31, #32 |
 | 1 | `cmp_solve` dropped | #149 |
 | 1 | `ratio_flip_e2..e5` dropped | #173 |
-| 1 | `--cmplog-records shm --cmplog-dedup-scope campaign` vs text, drain | #145, #150, #152 |
+| 1 | `--cmplog-records shm --cmplog-dedup-scope campaign` vs text, drain | #145; #150 and #152 still owe their text-channel arm |
 | 1 | `--map-size 8192` vs auto | #101, #102 |
 | 2 | `--no-forkserver` vs forkserver, executable, equal wall time | #24 |
 | 2 | `--ga --ga-crossover-rate 0` vs `--ga` | #126 |
@@ -275,11 +297,7 @@ as designed. Close with a `docs/AB_LEDGER.md` row that says `supersedes #N`, and
 | #25 `--entropic-seed` vs default | fuzzgoat | U | rerun; was NULL (2026-10-03) |
 | #26 `--consolidated-prior blup` vs fixed | fuzzgoat noasan · 6 × 3k | U | rerun; was NULL (2026-10-07) |
 | #27 pattern tables vs table commit reverted | fuzzgoat nosan clang · 8 seeds × 10k, order alternated | U | rerun; was NULL (2026-10-14) |
-| #28 `-M 1` vs `-M 8` | fuzzgoat asan · 20 × 20k | U | rerun; was WIN (default now 1) (2026-10-15) |
-| #29 `-M 1` vs `-M 8` | png · 20 × 20k | U | rerun; was NULL (edges); WIN (eps) (2026-10-15) |
 | #30 `gradient_descent` NUMERIC vs base | ffmpeg 9.0.2 asan · 8 × 3k | U | rerun; was LEAN+ (~45 seeds owed) (2026-10-16) |
-| #31 `literal_mismatch` on vs off | fuzzgoat noasan · 4 × 20k | U | rerun; was NULL (n=4) (2026-10-17) |
-| #32 `literal_mismatch` on vs off | FFmpeg 9.0.2 noasan · 4 × 20k | U | rerun; was NULL (2026-10-17) |
 | #33 `--frontier-bin` seed arm vs default | png_read · — | U | rerun; was NULL (2026-10-17) |
 | #34 `--frontier-bin` seed arm, no Elo, vs default | FFmpeg | U | rerun; was LEAN- (2026-10-17) |
 | #35 `--frontier-bin` under `--elo all` vs `--elo all` | FFmpeg | U | rerun; was NULL (2026-10-17) |
@@ -348,8 +366,6 @@ as designed. Close with a `docs/AB_LEDGER.md` row that says `supersedes #N`, and
 | #98 dense lanes x slots matrix, always on (no Counter phase) vs c60e1ea | same harness, 300 records | U | rerun; was EXPLORATORY (2026-11-04) |
 | #99 split record (Counters below FUSED_MIN_WORK, dense above, Python fold) vs c60e1ea | synthetic, record + one read per 2000 execs, thresholds 250/500/1000 | U | rerun; was EXPLORATORY (2026-11-04) |
 | #100 keep every edge, Counters -> dense migration (73069d6) vs Misra-Gries master 5715ce0 | synthetic, 1300 records warm + 2000 timed + one read, min of 5 | U | rerun; was EXPLORATORY (2026-11-04) |
-| #101 `--map-size 8192` vs auto (524,288, branch-density cap) | png_read_asan.so direct_lite, 4 reps x 10k execs, 3 arms rotated, `-s` = rep; reps 5-6 stopped (sizing change landed mid-run) | U | rerun; was NULL (2026-11-05) |
-| #102 ctx inflation 2.0 (8,192 entries, as `--map-size 8192`) vs sqrt(2^8)=16 (32,768) | fuzzgoat_read_asan.so direct_lite, 8 reps x 20k execs, 3 arms rotated, `-s` = rep, `--clock virtual`, wall s/run | U | rerun; was NULL (2026-11-05) |
 | #103 `--round-robin` (forced first pass) vs `baseline` | fuzzgoat_read_noasan.so clang · 20 seeds × 10k, rep 1 | U | rerun; was NULL (2026-11-06) |
 | #104 `--round-robin` (forced first pass) vs `baseline` | fuzzgoat_read_asan.so clang ASAN (preloaded) · 20 seeds × 10k, rep 1 | U | rerun; was NULL (2026-11-06) |
 | #105 `--round-robin` (forced first pass) vs `baseline` | ffmpeg_read_9.0.2_asan.so clang ASAN (preloaded) · 20 seeds × 10k, rep 1, arms run concurrently (3 procs, 4 cores) | U | rerun; was LOSS (2026-11-06) |
@@ -392,11 +408,9 @@ as designed. Close with a `docs/AB_LEDGER.md` row that says `supersedes #N`, and
 | #142 `cmp-rec-shm` (`--cmplog-records shm`) vs `baseline` (`53b0b95`) | ffmpeg_read_9.0.2_noasan.so clang 18 (129,561 compare call sites), direct_lite · `--set ffmpeg`, 20 seeds × 10k, 3 arms concurrent on 4 cores; same frozen threshold | U | rerun; was LEAN- (2026-11-15) |
 | #143 `cmp-rec-shm` (`--cmplog-records shm`; site index sized per target, shared record array, 1024 per site) vs `baseline` (`c2f9bf5`); rerun of #142 | ffmpeg_read_9.0.2_noasan.so clang 18 (132,959 trace-cmp call sites → 524,288 slots), direct_lite · `--set ffmpeg`, 20 seeds × 10k, 3 arms concurrent on 4 cores; threshold frozen in `docs/AB_PENDING.md` | U | rerun; was VOID (broken oracle: A/A significant) (2026-11-15) |
 | #144 `cmp-rec-shm` (`--cmplog-records shm`) vs `baseline` (`94f7740`); supersedes #143 | ffmpeg_read_9.0.2_noasan.so clang 18 (132,959 trace-cmp call sites → 524,288 slots), direct_lite · `--set ffmpeg`, 20 seeds × 2 reps × 10k, 4 arm processes concurrent, rep 1 start order reversed, paired per (seed, rep), n=40; threshold frozen in `docs/AB_PENDING.md` (`94f7740`) | U | rerun; was NULL (2026-11-15) |
-| #145 `cmp-rec-shm-campaign` (`--cmplog-records shm --cmplog-dedup-scope campaign`) vs `baseline` (`94f7740`) | same run as #144 | U | rerun; was NULL (CPU secondary: −5%, p=0.038) (2026-11-15) |
 | #146 trim exec share 0.25 (branch) vs `da6c49d` (uncapped walk) and `80f99e2` (pre-walk single cut) | ffmpeg_read_9.0.2_noasan.so clang 18, direct_lite · seeds 1, 2 × 90 s wall, 3 builds concurrent on 4 cores; metric fuzz execs in 90 s (Rule 58 in-run check); no threshold frozen | U | rerun; was EXPLORATORY (regression ~12-100x in `da6c49d` is far outside any run spread; branch vs `80f99e2` inside noise at n=2) (2026-11-16) |
 | #147 `weizz-tags` (`--weizz-tags`) vs `baseline` (`87da582`) | ffmpeg_read_9.0.2_noasan.so clang 18 (trace-pc-guard,trace-cmp), direct_lite · `--set ffmpeg`, 20 seeds × 10k, 3 arms concurrent on 4 cores; threshold frozen in `docs/AB_PENDING.md` (real_edges, Wilcoxon two-sided α 0.05). Mechanism live (seed 0 rerun): 1901/1971 seeds tagged, weizz ops 1134 of 40552 applications | U | rerun; was NULL (edges); CPU cost significant (2026-11-16) |
 | #148 `stack-depth-max` (`--stack-depth-max`) vs `baseline` (`d03b068`) | ffmpeg_read_9.0.2_noasan.so clang 18 (trace-pc-guard,trace-cmp), direct_lite · `--set ffmpeg`, 20 seeds × 10k, 3 invocations on 4 cores; threshold frozen in `docs/AB_PENDING.md` (real_edges, Wilcoxon two-sided α 0.05); trim off in all arms (became opt-in after freezing). Mechanism live (seed 0, 3k): 7 depth admissions, max 44,544 B | U | rerun; was NULL (2026-11-16) |
-| #149 `cmp_solve` on (`baseline`, `d03b068`) vs `cmp-solve-off` (same tree, op dropped from registry) | ffmpeg_read_9.0.2_noasan.so clang 18, direct_lite · `--set ffmpeg`, 20 seeds × 10k, 3 invocations on 4 cores; threshold frozen in `docs/AB_PENDING.md` (real_edges, Wilcoxon two-sided α 0.05); trim off in all arms. Mechanism live (seed 0, 3k): 70 of 16,525 ops applied, 23 successes | U | rerun; was NULL (2026-11-16) |
 | #150 `cmp-rec-shm-campaign` (`--cmplog-records shm --cmplog-dedup-scope campaign`) and `cmp-campaign` (`--cmplog-dedup-scope campaign`, text channel) vs `baseline` (`416dcfb`); confirms #145 with CPU primary | ffmpeg_read_9.0.2_noasan.so clang 18, direct_lite, new-coverage trim off (`d03b068`) · `--set ffmpeg`, 20 seeds × 2 reps × 10k, 4 arm processes concurrent, rep 1 start order reversed, paired per (seed, rep), n=40; primary `cpu_user`, Wilcoxon two-sided, Holm over 2 arms, α 0.05, frozen in `docs/AB_PENDING.md` | U | rerun; was WIN (shm+campaign, cpu −12%, no edge loss); NULL (campaign on text) (2026-11-16) |
 | #151 new distinct `path_hash` per 1k execs as predictor of edge gain vs placebo (other seed's paths) | fuzzgoat_read_noasan.so clang 18 · 20 seeds × 30k, in-process probe; threshold frozen (AUC ≥ 0.60 on plateau windows, ≥ 20 positives) | U | rerun; was VOID (2026-11-16) |
 | #152 `cmp-rec-shm-campaign` and `cmp-campaign` with campaign rescope on pool turnover (`8d63e56`) vs `baseline` (`8324c5d`); same design as #150 | ffmpeg_read_9.0.2_noasan.so clang 18, direct_lite, trim off · `--set ffmpeg`, 20 seeds × 2 reps × 10k, 4 arm processes concurrent, rep 1 start order reversed, paired per (seed, rep), n=40; primary `cpu_user`, Wilcoxon two-sided, Holm over 2 arms, α 0.05, frozen in `docs/AB_PENDING.md` | U | rerun; was NULL (both arms): #150's −12% came from never re-sending evicted pairs; once the shim forgets on turnover the saving goes (2026-11-16) |
@@ -420,7 +434,6 @@ as designed. Close with a `docs/AB_LEDGER.md` row that says `supersedes #N`, and
 | #170 all three vs off, replay | same as #167 | U | rerun; was NULL (CPU); sys lower (2026-11-17) |
 | #171 `MADV_HUGEPAGE` on target private heap (shim build) vs master build, confirmation of #169 | ffmpeg_read_9.0.2_noasan.so clang 18, `edge-dump --inprocess-direct`, same 1,706 inputs · 20 pairs ABBA, `taskset -c 2`; primary CPU, exact sign-flip, two-sided, α 0.05, frozen in the handover before the run | U | rerun; was NULL (does not replicate #169; not shipped) (2026-11-17) |
 | #172 same arms as #171, in-run check (Hard Rule 58) | fuzzgoat_read_noasan.so clang 18, direct_lite · 10 pairs × 20k, ABBA, `taskset -c 2`, wall | U | rerun; was NULL (2026-11-17) |
-| #173 `ratio_flip_e2..e5` (four zzuf `-r` decade arms) vs the same tree without them | fuzzgoat_read_noasan.so clang 18 `--clang-scov`, `--boltzmann`, `-D dictionaries/json.dict` · 20 seeds × 1 rep × 10k, arms back to back, one CPU, edges | U | rerun; was NULL (2026-11-18) |
 | #174 `--distance-metric likelihood` (1/outdeg prior, no counts) vs `harmonic` (`dist-likelihood` vs `dist-harmonic`) | fuzzgoat_read_dist_asan.so clang 18, `--set fuzzgoat_dir279` · planned 20 seeds × 15k, 3 arms in parallel; metric `tte_bad-free` | U | rerun; was VOID (2026-11-19) |
 | #175 `--distance-metric likelihood` (observed branch counts, refresh 5k execs) vs `harmonic` (`dist-likelihood` vs `dist-harmonic`); supersedes #174 | fuzzgoat_read_dist_asan.so clang 18 (counter shim), `--set fuzzgoat_dir279` (`--target-functions fuzzgoat.c:279 --schedule aflgo --clock virtual --t-x 0.1`) · 20 seeds × 15k, 3 arms in parallel on 4 cores, code frozen in a worktree (4d85786); primary `tte_bad-free` (censored at 15,001), McNemar exact, α 0.05, set before the run | U | rerun; was NULL (2026-11-19) |
 | #176 `tmin --gallop-prefix` (PrefixPass first) vs ChunkPass alone | synthetic counting oracle, no target · 42 cases (1/4/16 KiB × 7 bug positions × ±required header); metric target execs to minimum | U | rerun; was EXPLORATORY (not adopted as default) (2026-11-19) |
