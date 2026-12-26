@@ -54,6 +54,7 @@ from fuzzer_tool.adapters.track_parser import (
     pairs_from_operand_records,
 )
 from fuzzer_tool.core import tla
+from fuzzer_tool.core.elf import ByteOrder
 
 log = logging.getLogger(__name__)
 
@@ -812,6 +813,29 @@ def _put_env(key: str, value: str) -> None:
         os.environ[key] = value
 
 
+def _flip_bytes(pair: tuple[bytes, bytes]) -> tuple[bytes, bytes]:
+    """Both operands of an integer pair in the opposite byte order."""
+    return pair[0][::-1], pair[1][::-1]
+
+
+def _guest_tokens(conds: list[tuple], operand_pairs: list[tuple]) -> dict[bytes, None]:
+    """Dictionary tokens of one batch, as a big-endian guest holds them in memory.
+
+    The shim logs integers (records with a pc, DIV/GEP) by value, least
+    significant byte first: ``0xCAFE1234`` is ``34 12 fe ca`` in the record,
+    ``ca fe 12 34`` in the input. Libc operands are memory bytes already.
+    """
+    tokens: dict[bytes, None] = {}
+    for op_a, op_b, _width, _result, pc in conds:
+        step = 1 if pc is None else -1
+        tokens[op_a[::step]] = None
+        tokens[op_b[::step]] = None
+
+    for value, _target in operand_pairs:
+        tokens[value[::-1]] = None
+    return tokens
+
+
 class CmplogCollector:
     """Collect and process comparison tracing data from the cmplog shim.
 
@@ -861,7 +885,9 @@ class CmplogCollector:
         dedup_scope: DedupScope = DedupScope.DRAIN,
         record_channel: RecordChannel = RecordChannel.TEXT,
         record_call_sites: int | None = None,
+        order: ByteOrder = ByteOrder.LITTLE,
     ):
+        self._order = order  # the target's: how both segments store words
         self.log_path: str | None = None
         self.preload = preload
         # --cmplog-fifo-sink: _CMPLOG_OUT is a FIFO drained continuously by
@@ -1210,7 +1236,7 @@ class CmplogCollector:
             return None
         if self.records_shm is None:
             try:
-                self.records_shm = CmpRecordShm(int_sites=self._record_sites)
+                self.records_shm = CmpRecordShm(int_sites=self._record_sites, order=self._order)
             except OSError:
                 log.warning("Cmplog: no record table segment; records stay on text")
                 self.record_channel = RecordChannel.TEXT
@@ -1233,7 +1259,7 @@ class CmplogCollector:
         """Id of the counters segment, created on first use; None if unavailable."""
         if self.counts_shm is None:
             try:
-                self.counts_shm = CmpCounterShm()
+                self.counts_shm = CmpCounterShm(self._order)
             except OSError:
                 log.debug("Cmplog: no counters segment; using text sidecars", exc_info=True)
                 return None
@@ -1643,12 +1669,16 @@ class CmplogCollector:
         self._last_conds = None
         self._ingest_conds(cond_tuples, tokens, new_pairs, batch_pairs, probe)
 
-        for pair in pairs_from_operand_records(new_lines):
+        operand_pairs = pairs_from_operand_records(new_lines)
+        for pair in operand_pairs:
             if not probe and pair not in self._pair_set:
                 self._pair_set.add(pair)
                 new_pairs.append(pair)
             batch_pairs[pair] = None
             tokens[pair[0]] = None
+
+        if self._order is ByteOrder.BIG:
+            tokens = _guest_tokens(cond_tuples, operand_pairs)
 
         self.last_pairs = list(batch_pairs)
         if probe:
@@ -2278,9 +2308,18 @@ class CmplogCollector:
 
         The redqueen input-to-state scan reads this instead of slicing
         ``self.pairs`` from a saved index. Returns a copy so the caller can
-        iterate it while deciding how much of it to consume.
+        iterate it while deciding how much of it to consume. The scan looks
+        for literal bytes, so integers of a big-endian target come reversed.
         """
+        if self._order is ByteOrder.BIG:
+            return [_flip_bytes(p) if p in self._pair_pc else p for p in self._pending_redqueen]
         return list(self._pending_redqueen)
+
+    def _pooled(self, pair: tuple[bytes, bytes]) -> tuple[bytes, bytes]:
+        """The pool's by-value form of a *pair* the scan reported in guest order."""
+        if pair in self._pair_set or pair[::-1] in self._pair_set:
+            return pair
+        return _flip_bytes(pair)
 
     def consume_new_pairs(self, count: int) -> None:
         """Retire the first ``count`` pending pairs.
@@ -2320,6 +2359,8 @@ class CmplogCollector:
         that helped once and then stopped appearing must eventually become
         evictable, or the pool ossifies again by a slower route.
         """
+        if self._order is ByteOrder.BIG:
+            pairs = [self._pooled(p) for p in pairs]
         for p in pairs:
             if p in self._pair_set:
                 self._pair_value[p] = self._pair_value.get(p, 0) + 1

@@ -26,6 +26,7 @@ import numpy as np
 from fuzzer_tool.adapters import libc_shm, native_scan
 from fuzzer_tool.core import tla
 from fuzzer_tool.core.count_class import bucket_bits
+from fuzzer_tool.core.elf import ByteOrder
 
 log = logging.getLogger(__name__)
 
@@ -35,10 +36,25 @@ _ENTRY_DTYPE = np.dtype([("edge_id", "<u4"), ("count", "<u4")])
 # Byte offset of the generation tag inside one entry: the top byte of the
 # little-endian ``count`` word, i.e. the last byte of the 8-byte entry.
 _GEN_BYTE = 7
+# Big-endian targets store the count's top byte first: byte 4 of the entry.
+_GEN_BYTE_BE = 4
+
+# ctypes words in the target's byte order.
+_WORD32 = {ByteOrder.LITTLE: ctypes.c_uint32, ByteOrder.BIG: ctypes.c_uint32.__ctype_be__}  # type: ignore[attr-defined]
+_WORD64 = {ByteOrder.LITTLE: ctypes.c_uint64, ByteOrder.BIG: ctypes.c_uint64.__ctype_be__}  # type: ignore[attr-defined]
+
+
+def _guest_words(raw: np.ndarray) -> np.ndarray:
+    """Big-endian entries, read as ``<u8``, as the ``count << 32 | id`` of the LE layout.
+
+    bytes ``i3 i2 i1 i0 c3 c2 c1 c0`` -> swapped word ``id << 32 | count`` -> halves exchanged.
+    """
+    w = raw.byteswap()
+    return (w << np.uint64(32)) | (w >> np.uint64(32))
 
 
 def _live_entries(
-    buf, num_entries: int, generation: int
+    buf, num_entries: int, generation: int, order: ByteOrder = ByteOrder.LITTLE
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``(slot, edge_id, count)`` of every entry the current generation wrote.
 
@@ -59,8 +75,12 @@ def _live_entries(
     live: 3.7ms -> 0.65ms per scan; on a 5%-occupied one: 0.95ms -> 0.29ms.
     """
     raw = np.frombuffer(buf, dtype=np.uint8, count=num_entries * 8)
-    slots = np.flatnonzero(raw[_GEN_BYTE::8] == (generation & 0xFF))
+    big = order is ByteOrder.BIG
+    gen_byte = _GEN_BYTE_BE if big else _GEN_BYTE
+    slots = np.flatnonzero(raw[gen_byte::8] == (generation & 0xFF))
     words = np.frombuffer(buf, dtype="<u8", count=num_entries)[slots]
+    if big:
+        words = _guest_words(words)
     ids = words.astype(np.uint32)  # low word of the little-endian entry
     nonzero = ids != 0
     if not nonzero.all():
@@ -310,10 +330,13 @@ def _alloc_segment(size: int, what: str = "") -> tuple[int, int]:
     return shm_id, addr
 
 
-def _entry_struct(size: int) -> type[ctypes.Structure]:
-    """Create a ctypes Structure representing ``size`` entries."""
+def _entry_struct(
+    size: int, order: ByteOrder = ByteOrder.LITTLE
+) -> type[ctypes.Array[ctypes.Structure]]:
+    """Create a ctypes array type of ``size`` entries in the target's order."""
+    base = ctypes.BigEndianStructure if order is ByteOrder.BIG else ctypes.Structure
 
-    class _AflEntry(ctypes.Structure):
+    class _AflEntry(base):  # type: ignore[valid-type,misc]
         _fields_ = [
             ("edge_id", ctypes.c_uint32),
             ("count", ctypes.c_uint32),
@@ -340,6 +363,7 @@ def _entry_struct(size: int) -> type[ctypes.Structure]:
         "touched_region_bytes",
         "frozenset",
         "_live_scan",
+        "_ENTRY_DTYPE.newbyteorder",
         "self._register_atexit",
         "self._forget_paths",
         "self._known_paths",
@@ -365,12 +389,26 @@ class ShmCoverage:
 
     # Instances built without __init__ (tests) take the numpy paths.
     _native: native_scan.LiveScan | None = None
+    # Target byte order and its words; class defaults for the same reason.
+    order = ByteOrder.LITTLE
+    _u32 = ctypes.c_uint32
+    _u64 = ctypes.c_uint64
+    _entry_dtype = _ENTRY_DTYPE
+    _word_dtype = np.dtype("<u8")
 
     def __init__(
-        self, size: int = SHM_MAP_SIZE, touched_bitmap: bool = False, touched_scan: bool = False
+        self,
+        size: int = SHM_MAP_SIZE,
+        touched_bitmap: bool = False,
+        touched_scan: bool = False,
+        order: ByteOrder = ByteOrder.LITTLE,
     ):
         self._ptr = None  # cleanup() is safe if __init__ raises
         self.shm_id = -1
+        self.order = order
+        self._u32, self._u64 = _WORD32[order], _WORD64[order]
+        self._entry_dtype = _ENTRY_DTYPE.newbyteorder(order.value)
+        self._word_dtype = np.dtype(f"{order.value}u8")
         # size = number of entries (AFL_MAP_SIZE convention)
         self.num_entries = size
         self.table_bytes = size * SIZEOF_ENTRY
@@ -396,7 +434,7 @@ class ShmCoverage:
         # Raw byte view for the edge table only (starts after front header)
         self._map = (ctypes.c_char * self.table_bytes).from_address(self._ptr + SHM_METADATA_SIZE)
         # Typed struct array view (starts after front header)
-        EntryArr = _entry_struct(self.num_entries)
+        EntryArr = _entry_struct(self.num_entries, order)
         self._entries = EntryArr.from_address(self._ptr + SHM_METADATA_SIZE)
 
         # Metadata is in the front header at self._ptr (offsets 0/8/16)
@@ -473,7 +511,8 @@ class ShmCoverage:
             None
         )
         # C gather + fold (native_scan.c); None keeps the numpy paths.
-        self._native = _live_scan()
+        # They read host-order words, so a big-endian target takes numpy.
+        self._native = _live_scan() if order is ByteOrder.LITTLE else None
 
         self.total_edges = 0
         self.cumulative_edges = 0
@@ -503,7 +542,7 @@ class ShmCoverage:
         buf = (ctypes.c_char * (self.touched_words * 8)).from_address(
             self._touched_ptr + SHM_TOUCHED_HEADER
         )
-        return np.frombuffer(buf, dtype=np.uint64, count=self.touched_words)
+        return np.frombuffer(buf, dtype=self._word_dtype, count=self.touched_words)
 
     def touched_clear(self) -> None:
         """Zero the bits. The header (the shim's announcement) is left alone."""
@@ -513,7 +552,8 @@ class ShmCoverage:
 
     def touched_snapshot(self) -> np.ndarray:
         """Copy of the bitmap words; later executions cannot change it."""
-        return self._touched_view().copy()
+        words = self._touched_view()
+        return words.astype(np.uint64) if self.order is ByteOrder.BIG else words.copy()
 
     def _touched_slots(self) -> np.ndarray:
         """Ascending slot indices whose bit is set: the candidates for a scan.
@@ -534,6 +574,8 @@ class ShmCoverage:
 
         n = self.num_entries
         w = words[nz]
+        if self.order is ByteOrder.BIG:
+            w = w.astype(np.uint64)  # viewed as bytes below
         pop = np.bitwise_count(w)
         rounds = int(pop.max())
         if rounds > _LOWBIT_MAX_POP:
@@ -557,7 +599,8 @@ class ShmCoverage:
         """Edge ids stored in the slots whose bit is set in *words*."""
         bits = np.unpackbits(np.ascontiguousarray(words).view(np.uint8), bitorder="little")
         slots = np.flatnonzero(bits[: self.num_entries])
-        ids = np.frombuffer(self._map, dtype=_ENTRY_DTYPE, count=self.num_entries)["edge_id"][slots]
+        table = np.frombuffer(self._map, dtype=self._entry_dtype, count=self.num_entries)
+        ids = table["edge_id"][slots].astype(np.uint32, copy=False)
         return ids[ids != 0]
 
     # ── Properties (compat shim) ────────────────────────────────────────
@@ -661,16 +704,20 @@ class ShmCoverage:
         elif self.touched_scan and self.touched_supported:
             # --touched-scan: the shim's bitmap names the slots this
             # generation wrote, so only those are read.
-            arr = np.frombuffer(self._map, dtype=_ENTRY_DTYPE, count=self.num_entries)
+            arr = np.frombuffer(self._map, dtype=self._entry_dtype, count=self.num_entries)
             eid = arr["edge_id"]
             occupied = self._touched_slots()
             live_ids = eid[occupied]
             live_counts = arr["count"][occupied]
+            if self.order is ByteOrder.BIG:
+                live_ids, live_counts = live_ids.astype(np.uint32), live_counts.astype(np.uint32)
             live = (((live_counts >> 24) & 0xFF) == self.read_generation()) & (live_ids != 0)
             ids = live_ids[live]
             counts = live_counts[live] if need_counts else None
         else:
-            _, ids, counts = _live_entries(self._map, self.num_entries, self.read_generation())
+            _, ids, counts = _live_entries(
+                self._map, self.num_entries, self.read_generation(), self.order
+            )
             if not need_counts:
                 counts = None
 
@@ -702,7 +749,7 @@ class ShmCoverage:
         because the edge-matrix tool needs the slot index that ``_scan``
         deliberately discards.
         """
-        return _live_entries(self._map, self.num_entries, self.read_generation())
+        return _live_entries(self._map, self.num_entries, self.read_generation(), self.order)
 
     def get_edge_ids(self) -> set[int]:
         """Return set of non-zero edge_ids currently in the hash table.
@@ -1012,7 +1059,7 @@ class ShmCoverage:
             # Before the bump: the consumer dates tags against the window's
             # own generations, which the header still reports.
             self._notify_table_loss()
-        ctypes.c_uint32.from_address(self._ptr + SHM_GENERATION_OFFSET).value = new_gen
+        self._u32.from_address(self._ptr + SHM_GENERATION_OFFSET).value = new_gen
         if new_gen == 0:
             ctypes.memset(self._ptr + SHM_METADATA_SIZE, 0, self.table_bytes)
         ctypes.memset(self._tail, 0, SHM_TAIL_SIZE)
@@ -1030,8 +1077,8 @@ class ShmCoverage:
         stored scaled by 100 as integers).  Returns (0, 0) when the
         target was not built with the distance table.
         """
-        dist_sum = ctypes.c_uint64.from_address(self._tail).value
-        dist_count = ctypes.c_uint64.from_address(self._tail + 8).value
+        dist_sum = self._u64.from_address(self._tail).value
+        dist_count = self._u64.from_address(self._tail + 8).value
         return dist_sum, dist_count
 
     # ── Metadata (stack depth + path hash + edge count) ────────────────
@@ -1075,7 +1122,7 @@ class ShmCoverage:
         per-execution decision depend on whether a stats tick landed in
         between.
         """
-        return ctypes.c_uint64.from_address(self._ptr + SHM_DROP_OFFSET).value
+        return self._u64.from_address(self._ptr + SHM_DROP_OFFSET).value
 
     def dropped_edges_delta(self) -> int:
         """Drops since the previous call — i.e. for the execution just run.
@@ -1107,13 +1154,18 @@ class ShmCoverage:
         self._last_dropped = raw
         return delta
 
+    def _entry_words(self) -> np.ndarray:
+        """Every entry as ``count << 32 | edge_id``."""
+        words = np.frombuffer(self._map, dtype="<u8", count=self.num_entries)
+        return _guest_words(words) if self.order is ByteOrder.BIG else words
+
     def entry_tags(self) -> tuple[np.ndarray, np.ndarray]:
         """``(edge_id, generation tag)`` of every claimed entry, live or stale.
 
         The tag is the generation of the last execution that hit the entry,
         so within one wrap window it dates each edge's last hit.
         """
-        words = np.frombuffer(self._map, dtype="<u8", count=self.num_entries)
+        words = self._entry_words()
         ids = words.astype(np.uint32)
         claimed = ids != 0
         tags = (words[claimed] >> np.uint64(56)).astype(np.uint8)
@@ -1121,7 +1173,7 @@ class ShmCoverage:
 
     def _table_displacement(self) -> tuple[np.ndarray, float]:
         """Displacement histogram and load of the claimed entries now in the table."""
-        ids = np.frombuffer(self._map, dtype="<u8", count=self.num_entries).astype(np.uint32)
+        ids = self._entry_words().astype(np.uint32)
         slots = np.flatnonzero(ids)
         disp = displacements(slots, ids[slots], self.num_entries)
 
@@ -1158,7 +1210,7 @@ class ShmCoverage:
         Only the low 8 bits are meaningful: the tag is stored in each
         entry's `count` high byte, and an 8-byte entry has no room for more.
         """
-        return ctypes.c_uint32.from_address(self._ptr + SHM_GENERATION_OFFSET).value & self.GEN_MASK
+        return self._u32.from_address(self._ptr + SHM_GENERATION_OFFSET).value & self.GEN_MASK
 
     def drop_counter_saturated(self) -> bool:
         """True when the counter has pinned and is no longer a magnitude.
@@ -1176,7 +1228,7 @@ class ShmCoverage:
         insertion path. Saturates rather than wrapping: a wrap would read as
         zero drops, which is the self-masking the counter exists to prevent.
         """
-        word = ctypes.c_uint64.from_address(self._ptr + SHM_DROP_OFFSET)
+        word = self._u64.from_address(self._ptr + SHM_DROP_OFFSET)
         if word.value != self.DROP_MAX:
             word.value += 1
 
@@ -1187,7 +1239,7 @@ class ShmCoverage:
         evidence about the new one, and leaving the count standing would
         keep every drop-driven decision permanently latched on.
         """
-        ctypes.c_uint64.from_address(self._ptr + SHM_DROP_OFFSET).value = 0
+        self._u64.from_address(self._ptr + SHM_DROP_OFFSET).value = 0
         self._last_dropped = 0
 
     def reset_diag(self) -> None:
@@ -1206,7 +1258,7 @@ class ShmCoverage:
         frame address at each edge callback. Returns 0 for builds with no
         per-edge callback (inline-8bit-counters, inline-bool-flag).
         """
-        return ctypes.c_uint32.from_address(self._ptr).value
+        return self._u32.from_address(self._ptr).value
 
     def read_path_hash(self) -> int:
         """Read the rolling path hash from the SHM front header (offset 8).
@@ -1214,7 +1266,7 @@ class ShmCoverage:
         The C shim maintains: path_hash = path_hash * 31 ^ edge_id
         Returns the 64-bit hash value.
         """
-        return ctypes.c_uint64.from_address(self._ptr + 8).value
+        return self._u64.from_address(self._ptr + 8).value
 
     def read_edge_count(self) -> int:
         """Read the monotonic edge count from the SHM front header (offset 16).
@@ -1224,7 +1276,7 @@ class ShmCoverage:
         or a known one re-claiming after a wrap wipe. Change signal only, not
         a distinct-edge count.  Returns 0 when no edges were recorded.
         """
-        return ctypes.c_uint64.from_address(self._ptr + 16).value
+        return self._u64.from_address(self._ptr + 16).value
 
     def active_edge_count(self) -> int:
         """Distinct edges live in the current execution's table.
@@ -1752,7 +1804,7 @@ class ShmCoverage:
                 gen = self.read_generation()
                 self._entries[idx].count = ((gen & 0xFF) << 24) | 1
                 # Increment edge_count header to reflect new-slot insertion
-                ec = ctypes.c_uint64.from_address(self._ptr + 16)
+                ec = self._u64.from_address(self._ptr + 16)
                 ec.value = ec.value + 1
                 if edge_id not in self._seen_edge_ids:
                     self._seen_edge_ids.add(edge_id)
@@ -1785,7 +1837,7 @@ class ShmCoverage:
         # Update path_hash unconditionally: hash = hash * 31 ^ edge_id
         # (matches the C shim, which fires on every edge — full-table misses
         # included).
-        ph = ctypes.c_uint64.from_address(self._ptr + 8)
+        ph = self._u64.from_address(self._ptr + 8)
         ph.value = ph.value * 31 ^ edge_id
         if stored:
             self.total_edges += 1
@@ -1860,7 +1912,7 @@ class ShmCoverage:
         self.table_bytes = new_table_bytes
         self.shm_bytes = new_total_bytes
         self._map = (ctypes.c_char * new_table_bytes).from_address(new_ptr + SHM_METADATA_SIZE)
-        EntryArr = _entry_struct(new_num_entries)
+        EntryArr = _entry_struct(new_num_entries, self.order)
         self._entries = EntryArr.from_address(new_ptr + SHM_METADATA_SIZE)
         self._tail = new_ptr + SHM_METADATA_SIZE + new_table_bytes
         # The region is zeroed with the rest of the new segment, header
@@ -2187,21 +2239,22 @@ class BlockBitmapShm:
         uint8  bits[payload]
     """
 
-    def __init__(self, num_bits: int):
+    def __init__(self, num_bits: int, order: ByteOrder = ByteOrder.LITTLE):
         self._ptr = None  # cleanup() is safe if __init__ raises
         self.shm_id = -1
+        self._u32 = _WORD32[order]
         self.size_bytes = max(1, (num_bits + 7) // 8)
         self.shm_bytes = _BLOCK_HEAD_BYTES + self.size_bytes
 
         self.shm_id, self._ptr = _alloc_segment(self.shm_bytes, "block bitmap")
         ctypes.memset(self._ptr, 0, self.shm_bytes)
-        ctypes.c_uint32.from_address(self._ptr).value = 4 + self.size_bytes
+        self._u32.from_address(self._ptr).value = 4 + self.size_bytes
         self.env_id = str(self.shm_id)
         _atexit_weak(self)
 
     def total(self) -> int:
         """Guard sites the shim numbered (all modules, shim's own included)."""
-        return ctypes.c_uint32.from_address(self._ptr + 4).value
+        return self._u32.from_address(self._ptr + 4).value
 
     def covered(self) -> int:
         """Guard sites that fired at least once, across every execution."""
@@ -2244,15 +2297,16 @@ class ValueProfileShm:
         uint32 on              0 = off, 1 = mark distances
     """
 
-    def __init__(self):
+    def __init__(self, order: ByteOrder = ByteOrder.LITTLE):
         self._ptr = None
         self.shm_id = -1
+        self._u32 = _WORD32[order]
         self.shm_bytes = 4 + _VP_HEAD * 4
 
         self.shm_id, self._ptr = _alloc_segment(self.shm_bytes, "value profile")
         ctypes.memset(self._ptr, 0, self.shm_bytes)
-        ctypes.c_uint32.from_address(self._ptr).value = _VP_HEAD
-        self._on = ctypes.c_uint32.from_address(self._ptr + _VP_ON_OFFSET)
+        self._u32.from_address(self._ptr).value = _VP_HEAD
+        self._on = self._u32.from_address(self._ptr + _VP_ON_OFFSET)
         self.env_id = str(self.shm_id)
         _atexit_weak(self)
 
@@ -2353,9 +2407,11 @@ class IjonMaxShm:
         uint8  pad[4]          sizes the segment to 4 + head * 8
     """
 
-    def __init__(self, slots: int):
+    def __init__(self, slots: int, order: ByteOrder = ByteOrder.LITTLE):
         self._ptr = None  # cleanup() is safe if validation raises
         self.shm_id = -1
+        self._u32 = _WORD32[order]
+        self._swap = order is ByteOrder.BIG
         if slots <= 0 or slots & (slots - 1):
             raise ValueError(f"IJON slots must be a power of two, got {slots}")
         self.slots = slots
@@ -2365,8 +2421,8 @@ class IjonMaxShm:
 
         self.shm_id, self._ptr = _alloc_segment(self.shm_bytes, "ijon max-map")
         ctypes.memset(self._ptr, 0, self.shm_bytes)
-        ctypes.c_uint32.from_address(self._ptr).value = slots + 1
-        self._dirty = ctypes.c_uint32.from_address(self._ptr + _IJON_DIRTY_OFFSET)
+        self._u32.from_address(self._ptr).value = slots + 1
+        self._dirty = self._u32.from_address(self._ptr + _IJON_DIRTY_OFFSET)
         self.env_id = str(self.shm_id)
         _atexit_weak(self)
 
@@ -2377,6 +2433,8 @@ class IjonMaxShm:
     def read_into(self, out: np.ndarray) -> None:
         """Copy the slots into *out* (``uint64``, ``slots`` long) and zero them."""
         ctypes.memmove(out.ctypes.data, self._ptr + _IJON_HEAD_BYTES, self._payload)
+        if self._swap:
+            out.byteswap(inplace=True)
         ctypes.memset(self._ptr + _IJON_HEAD_BYTES, 0, self._payload)
         self._dirty.value = 0
 

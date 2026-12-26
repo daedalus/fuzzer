@@ -557,6 +557,37 @@ def _elf64_le(elf: bytes) -> bool:
     return len(elf) >= 64 and elf[:4] == b"\x7fELF" and elf[4] == 2 and elf[5] == 1
 
 
+class ByteOrder(enum.Enum):
+    """Byte order of a target, as its ``struct`` / numpy prefix."""
+
+    LITTLE = "<"
+    BIG = ">"
+
+
+_EI_DATA = 5
+_ORDERS = {1: ByteOrder.LITTLE, 2: ByteOrder.BIG}  # ELFDATA2LSB, ELFDATA2MSB
+
+
+def _elf64_order(elf: bytes) -> ByteOrder | None:
+    """Byte order of a full-header ELF64 image; None for anything else."""
+    if len(elf) < 64 or elf[:4] != b"\x7fELF" or elf[4] != 2:
+        return None
+    return _ORDERS.get(elf[_EI_DATA])
+
+
+def byte_order(target: str) -> ByteOrder:
+    """Order the target stores words in; LITTLE when it is not a readable ELF."""
+    try:
+        with open(target, "rb") as f:
+            ident = f.read(_EI_DATA + 1)
+    except OSError as e:
+        log.debug("byte-order detection failed for %s: %s", target, e)
+        return ByteOrder.LITTLE
+    if len(ident) <= _EI_DATA or ident[:4] != b"\x7fELF":
+        return ByteOrder.LITTLE
+    return _ORDERS.get(ident[_EI_DATA], ByteOrder.LITTLE)
+
+
 def _shdrs_in_bounds(n: int, e_shoff: int, e_shnum: int, e_shentsize: int) -> bool:
     """Whether the whole section-header table lies inside an *n*-byte image.
 
@@ -600,27 +631,27 @@ def _cstr(elf: bytes, at: int, limit: int) -> bytes:
     return elf[at : end if end >= 0 else limit]
 
 
-def _sym_sections(elf: bytes) -> tuple | None:
+def _sym_sections(elf: bytes, e: str = "<") -> tuple | None:
     """Section-header offsets of (.symtab, .strtab, .dynsym, .dynstr).
 
-    Missing sections are None; returns None when the section table is
+    *e* is the image's byte-order prefix. Missing sections are None; returns None when the section table is
     empty or e_shstrndx is out of range.
     """
-    e_shoff = struct.unpack_from("<Q", elf, 40)[0]
-    e_shnum = struct.unpack_from("<H", elf, 60)[0]
-    e_shentsize = struct.unpack_from("<H", elf, 58)[0]
-    e_shstrndx = struct.unpack_from("<H", elf, 62)[0]
+    e_shoff = struct.unpack_from(f"{e}Q", elf, 40)[0]
+    e_shnum = struct.unpack_from(f"{e}H", elf, 60)[0]
+    e_shentsize = struct.unpack_from(f"{e}H", elf, 58)[0]
+    e_shstrndx = struct.unpack_from(f"{e}H", elf, 62)[0]
     if e_shnum == 0 or e_shstrndx >= e_shnum:
         return None
     if not _shdrs_in_bounds(len(elf), e_shoff, e_shnum, e_shentsize):
         return None
     shstr_off = e_shoff + e_shstrndx * e_shentsize
-    shstr_offset = struct.unpack_from("<Q", elf, shstr_off + 24)[0]
+    shstr_offset = struct.unpack_from(f"{e}Q", elf, shstr_off + 24)[0]
     symtab_sec = strtab_sec = dynsym_sec = dynstr_sec = None
     for i in range(e_shnum):
         sh = e_shoff + i * e_shentsize
-        sh_type = struct.unpack_from("<I", elf, sh + 4)[0]
-        sh_name_idx = struct.unpack_from("<I", elf, sh)[0]
+        sh_type = struct.unpack_from(f"{e}I", elf, sh + 4)[0]
+        sh_name_idx = struct.unpack_from(f"{e}I", elf, sh)[0]
         name = elf[shstr_offset + sh_name_idx : shstr_offset + sh_name_idx + 32].split(b"\x00")[0]
         if sh_type == 2:
             symtab_sec = sh
@@ -633,13 +664,15 @@ def _sym_sections(elf: bytes) -> tuple | None:
     return symtab_sec, strtab_sec, dynsym_sec, dynstr_sec
 
 
-def _read_sym_names(elf: bytes, sym_sec: int | None, str_sec: int | None) -> list[str]:
+def _read_sym_names(
+    elf: bytes, sym_sec: int | None, str_sec: int | None, e: str = "<"
+) -> list[str]:
     """Every symbol name in one symbol table; [] when either section is missing."""
     if sym_sec is None or str_sec is None:
         return []
-    sym_offset, sym_size = struct.unpack_from("<QQ", elf, sym_sec + 24)
-    sym_entsize = struct.unpack_from("<Q", elf, sym_sec + 56)[0]
-    strtab_offset, strtab_size = struct.unpack_from("<QQ", elf, str_sec + 24)
+    sym_offset, sym_size = struct.unpack_from(f"{e}QQ", elf, sym_sec + 24)
+    sym_entsize = struct.unpack_from(f"{e}Q", elf, sym_sec + 56)[0]
+    strtab_offset, strtab_size = struct.unpack_from(f"{e}QQ", elf, str_sec + 24)
     # Elf64_Sym is 24 bytes; a smaller "entsize" is malformed and would let
     # per-entry reads run past the payload's last entry.
     if sym_entsize < _SYM_SIZE:
@@ -651,7 +684,7 @@ def _read_sym_names(elf: bytes, sym_sec: int | None, str_sec: int | None) -> lis
     names: list[str] = []
     for i in range(sym_size // sym_entsize):
         sym = sym_offset + i * sym_entsize
-        st_name_idx = struct.unpack_from("<I", elf, sym)[0]
+        st_name_idx = struct.unpack_from(f"{e}I", elf, sym)[0]
         names.append(
             elf[strtab_offset + st_name_idx : strtab_offset + st_name_idx + 64]
             .split(b"\x00")[0]
@@ -769,24 +802,28 @@ def _symbol_names(target: str) -> list[str]:
     """
     with open(target, "rb") as f:
         elf = f.read()
-    if not _elf64_le(elf):
+    order = _elf64_order(elf)
+    if order is None:
         return []
-    secs = _sym_sections(elf)
+    e = order.value
+    secs = _sym_sections(elf, e)
     if secs is None:
         return []
     symtab_sec, strtab_sec, dynsym_sec, dynstr_sec = secs
 
-    static_names = _read_sym_names(elf, symtab_sec, strtab_sec)
-    dynamic_names = _read_sym_names(elf, dynsym_sec, dynstr_sec)
+    static_names = _read_sym_names(elf, symtab_sec, strtab_sec, e)
+    dynamic_names = _read_sym_names(elf, dynsym_sec, dynstr_sec, e)
     # Deduplicate while preserving order
     return list(dict.fromkeys(static_names + dynamic_names))
 
 
-def _bounds_in_symtab(elf: bytes, symtab_sec: int, strtab_sec: int, start_sym: str, stop_sym: str):
+def _bounds_in_symtab(
+    elf: bytes, symtab_sec: int, strtab_sec: int, start_sym: str, stop_sym: str, e: str = "<"
+):
     """(start, stop) st_values of the two named symbols; None unless both are > 0."""
-    sym_offset, sym_size = struct.unpack_from("<QQ", elf, symtab_sec + 24)
-    sym_entsize = struct.unpack_from("<Q", elf, symtab_sec + 56)[0]
-    strtab_offset, strtab_size = struct.unpack_from("<QQ", elf, strtab_sec + 24)
+    sym_offset, sym_size = struct.unpack_from(f"{e}QQ", elf, symtab_sec + 24)
+    sym_entsize = struct.unpack_from(f"{e}Q", elf, symtab_sec + 56)[0]
+    strtab_offset, strtab_size = struct.unpack_from(f"{e}QQ", elf, strtab_sec + 24)
     if sym_entsize < _SYM_SIZE:
         return None
     if not _payload_in_bounds(len(elf), sym_offset, sym_size):
@@ -797,8 +834,8 @@ def _bounds_in_symtab(elf: bytes, symtab_sec: int, strtab_sec: int, start_sym: s
     start_addr = stop_addr = None
     for i in range(sym_count):
         sym = sym_offset + i * sym_entsize
-        st_value = struct.unpack_from("<Q", elf, sym + 8)[0]
-        st_name_idx = struct.unpack_from("<I", elf, sym)[0]
+        st_value = struct.unpack_from(f"{e}Q", elf, sym + 8)[0]
+        st_name_idx = struct.unpack_from(f"{e}I", elf, sym)[0]
         name = (
             elf[strtab_offset + st_name_idx : strtab_offset + st_name_idx + 64]
             .split(b"\x00")[0]
@@ -833,12 +870,13 @@ def _sancov_section_bounds(target: str, section: str) -> tuple[int, int] | None:
     try:
         with open(target, "rb") as f:
             elf = f.read()
-        if not _elf64_le(elf):
+        order = _elf64_order(elf)
+        if order is None:
             return None
-        secs = _sym_sections(elf)
+        secs = _sym_sections(elf, order.value)
         if secs is None or secs[0] is None or secs[1] is None:
             return None
-        return _bounds_in_symtab(elf, secs[0], secs[1], start_sym, stop_sym)
+        return _bounds_in_symtab(elf, secs[0], secs[1], start_sym, stop_sym, order.value)
     except Exception as e:
         log.debug("ELF parse failed: %s", e)
     return None
@@ -858,20 +896,22 @@ def _has_static_symtab(target: str) -> bool:
     except OSError as e:
         log.debug("ELF read failed for %s: %s", target, e)
         return False
-    if len(elf) < 64 or elf[:4] != b"\x7fELF" or elf[4] != 2 or elf[5] != 1:
+    order = _elf64_order(elf)
+    if order is None:
         return False
+    e = order.value
     try:
-        e_shoff = struct.unpack_from("<Q", elf, 40)[0]
-        e_shnum = struct.unpack_from("<H", elf, 60)[0]
-        e_shentsize = struct.unpack_from("<H", elf, 58)[0]
+        e_shoff = struct.unpack_from(f"{e}Q", elf, 40)[0]
+        e_shnum = struct.unpack_from(f"{e}H", elf, 60)[0]
+        e_shentsize = struct.unpack_from(f"{e}H", elf, 58)[0]
         if not _shdrs_in_bounds(len(elf), e_shoff, e_shnum, e_shentsize):
             return False
         for i in range(e_shnum):
             sh = e_shoff + i * e_shentsize
-            if struct.unpack_from("<I", elf, sh + 4)[0] == 2:  # SHT_SYMTAB
-                return struct.unpack_from("<Q", elf, sh + 32)[0] > 0  # sh_size
-    except struct.error as e:
-        log.debug("ELF parse failed for %s: %s", target, e)
+            if struct.unpack_from(f"{e}I", elf, sh + 4)[0] == 2:  # SHT_SYMTAB
+                return struct.unpack_from(f"{e}Q", elf, sh + 32)[0] > 0  # sh_size
+    except struct.error as exc:
+        log.debug("ELF parse failed for %s: %s", target, exc)
     return False
 
 
@@ -2628,7 +2668,8 @@ def detect_elf_type(target: str) -> int | None:
             return None
         if head[4] != 2:  # EI_CLASS: ELFCLASS64 only
             return None
-        return struct.unpack_from("<H", head, 16)[0]
+        e = ">" if head[_EI_DATA] == 2 else "<"
+        return struct.unpack_from(f"{e}H", head, 16)[0]
     except OSError:
         log.debug("elf type detection failed for %s", target)
         return None
@@ -2658,19 +2699,20 @@ def is_elf_executable(target: str) -> bool:
     try:
         with open(target, "rb") as f:
             head = f.read(64)
-            (phoff,) = struct.unpack_from("<Q", head, _E_PHOFF)
-            phentsize, phnum = struct.unpack_from("<HH", head, _E_PHENTSIZE)
+            e = ">" if head[_EI_DATA] == 2 else "<"
+            (phoff,) = struct.unpack_from(f"{e}Q", head, _E_PHOFF)
+            phentsize, phnum = struct.unpack_from(f"{e}HH", head, _E_PHENTSIZE)
             f.seek(phoff)
             phdrs = f.read(phentsize * phnum)
     # ValueError / OverflowError: seek() on an e_phoff past the off_t range.
-    except (OSError, ValueError, OverflowError, struct.error):
+    except (OSError, ValueError, OverflowError, IndexError, struct.error):
         return False
 
     n = len(phdrs)
     for off in range(0, phentsize * phnum, phentsize or 1):
         if off + 4 > n:
             return False
-        if struct.unpack_from("<I", phdrs, off)[0] == _PT_INTERP:
+        if struct.unpack_from(f"{e}I", phdrs, off)[0] == _PT_INTERP:
             return True
     return False
 

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Big-endian targets**: coverage, cmplog and aux segments decode in the order of the target's ELF header; s390x under qemu-user, spawn per exec.
 - **Held stage setup** (`--stage-execs K`, `StageHold`): the operator list and dictionary draws are built once per stage instead of once per mutation. K=1 (default) is unchanged. TLA+ machine `stage_hold`.
 - **C alignment fill** (`native_scan.c` `fs_gotoh`): `local_align` / `align_splice` DP 3.5-29x faster, same output; numpy stays as the fallback.
 - **S-box Redqueen encoder** (`--rq-sbox`, `SboxEncoder`, `sbox_integrity.byte_tables`): solves `S[x] == c` compares through the byte S-boxes (AES, AES^-1, Skipjack F, corrupted copies as found) the target and its libraries hold, by writing `S^-1[c]`. Off by default.

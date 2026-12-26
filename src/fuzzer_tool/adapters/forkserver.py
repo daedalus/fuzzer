@@ -36,7 +36,7 @@ from fuzzer_tool.adapters.pipe_reader import PipeReader
 from fuzzer_tool.adapters.process import _clean_env
 from fuzzer_tool.adapters.respawn_backoff import NO_BACKOFF, Failure
 from fuzzer_tool.core import tla
-from fuzzer_tool.core.elf import AflMode, detect_afl_modes
+from fuzzer_tool.core.elf import AflMode, ByteOrder, byte_order, detect_afl_modes
 
 log = logging.getLogger(__name__)
 
@@ -141,6 +141,18 @@ def mode_env(target: str) -> dict[str, str]:
     return {_MODE_ENV[mode]: "1" for mode in detect_afl_modes(target)}
 
 
+def _loader_for(target: str) -> str | None:
+    """Path to the loader, or None when it cannot run *target*.
+
+    The shim's pid and wait-status words are in guest order; the loader reads
+    host order, so a big-endian target's crash would decode as exit 0.
+    """
+    if byte_order(target) is ByteOrder.BIG:
+        log.info("Forkserver: %s is big-endian, not supported", target)
+        return None
+    return _ensure_compiled()
+
+
 def _ensure_compiled() -> str | None:
     """Return path to compiled fuzz_loader, rebuilding it if stale, else None.
 
@@ -205,7 +217,7 @@ def _ensure_compiled() -> str | None:
         "subprocess.Popen": tla.Op.SPAWN,
         "PipeReader": tla.Op.READER,
         "_close_streams": tla.Op.CLOSE_STREAMS,
-        "_ensure_compiled": tla.Op.MAYBE,
+        "_loader_for": tla.Op.MAYBE,
         "os.killpg": tla.Op.KILLPG,
     },
     ignore=(
@@ -299,7 +311,7 @@ class ForkserverRunner:
         if self._proc and self._proc.poll() is None:
             return True
 
-        loader_bin = _ensure_compiled()
+        loader_bin = _loader_for(self.target)
         if loader_bin is None:
             log.warning("fuzz_loader binary not available")
             return False

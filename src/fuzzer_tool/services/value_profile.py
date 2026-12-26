@@ -16,6 +16,7 @@ import os
 from enum import Enum
 
 from fuzzer_tool.adapters.shm import ValueProfileShm
+from fuzzer_tool.core.elf import ByteOrder
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +39,14 @@ class ValueProfileChannel:
         self._mode = mode
 
     @classmethod
-    def open(cls, mode: ValueProfile) -> ValueProfileChannel | None:
+    def open(
+        cls, mode: ValueProfile, order: ByteOrder = ByteOrder.LITTLE
+    ) -> ValueProfileChannel | None:
         """Allocate and export the segment; None for OFF or on failure."""
         if mode is ValueProfile.OFF:
             return None
         try:
-            shm = ValueProfileShm()
+            shm = ValueProfileShm(order)
         except OSError as e:
             log.warning("value profile disabled: %s", e)
             return None

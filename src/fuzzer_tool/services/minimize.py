@@ -36,6 +36,7 @@ from fuzzer_tool.core.count_items import _TAG_BITS, CountItems
 from fuzzer_tool.core.count_items import count_items as _count_items
 from fuzzer_tool.core.edge_components import components_report
 from fuzzer_tool.core.edge_hist import hist_report
+from fuzzer_tool.core.elf import byte_order
 from fuzzer_tool.core.rand_pool import RandPool, get_default_rand_pool
 from fuzzer_tool.core.run_mode import Switch
 from fuzzer_tool.core.sdr import distinct_reps, reps_report
@@ -629,7 +630,7 @@ def _minimize_with_coverage(
     # "edges" were byte offsets into a hash table plus the header. Asking
     # ShmCoverage for edge ids fixes the sizing and the decoding together,
     # and keeps the layout in the one module that owns it.
-    shm = ShmCoverage()
+    shm = ShmCoverage(order=byte_order(target))
     env_base = os.environ.copy()
     env_base["__AFL_SHM_ID"] = shm.env_id
     env_base["AFL_MAP_SIZE"] = str(shm.num_entries)

@@ -27,12 +27,14 @@ from enum import IntEnum
 
 import numpy as np
 
+from fuzzer_tool.core.elf import ByteOrder
+
 SANCOV_ENV = "__AFL_SANCOV_OUT"
 SANCOV_MAGIC = 0x564F4353  # "SCOV" LE
 NO_FIRST = 0xFFFFFFFF  # pc-table not paired with a guard region
 PC_FLAG_ENTRY = 1  # pc-table flag: block is a function entry
 
-_HEAD = struct.Struct("<IIIIQQ")  # magic kind first pad bias count
+_HEAD = {o: struct.Struct(f"{o.value}IIIIQQ") for o in ByteOrder}  # magic kind first pad bias count
 _WORD = 8
 _DUMP_NAME = "sancov.bin"
 
@@ -73,16 +75,19 @@ def parse_sancov(buf: bytes) -> list[SancovRecord]:
     """Records in *buf*; stops at the first torn or foreign record.
 
     Unknown kinds are skipped by their count, so a newer shim's record
-    does not end the parse.
+    does not end the parse. The magic gives the target's byte order.
     """
     out: list[SancovRecord] = []
     kinds = {k.value for k in SancovKind}
     n = len(buf)
     pos = 0
+    big = buf[:4] == SANCOV_MAGIC.to_bytes(4, "big")
+    order = ByteOrder.BIG if big else ByteOrder.LITTLE
+    head = _HEAD[order]
 
-    while pos + _HEAD.size <= n:
-        magic, kind, first, _pad, bias, count = _HEAD.unpack_from(buf, pos)
-        body = pos + _HEAD.size
+    while pos + head.size <= n:
+        magic, kind, first, _pad, bias, count = head.unpack_from(buf, pos)
+        body = pos + head.size
         end = body + count * _WORD
         if magic != SANCOV_MAGIC or end > n:
             break
@@ -91,7 +96,8 @@ def parse_sancov(buf: bytes) -> list[SancovRecord]:
         if kind not in kinds:
             continue
 
-        words = np.frombuffer(buf, dtype="<u8", count=count, offset=body)
+        words = np.frombuffer(buf, dtype=f"{order.value}u8", count=count, offset=body)
+        words = words.astype(np.uint64, copy=False)
         out.append(SancovRecord(SancovKind(kind), first, bias, words))
 
     return out

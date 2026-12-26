@@ -36,7 +36,7 @@ from fuzzer_tool.adapters.filesystem import (
 from fuzzer_tool.adapters.process import disable_aslr
 from fuzzer_tool.adapters.shm import TOUCHED_SCAN_MIN_ENTRIES, ShmCoverage
 from fuzzer_tool.core.adaptive_batch import AdaptiveBatch
-from fuzzer_tool.core.elf import estimate_map_size
+from fuzzer_tool.core.elf import byte_order, estimate_map_size
 from fuzzer_tool.services.minimize import (
     _TIMEOUT_RC,
     _TRIM_EVERY,
@@ -401,7 +401,11 @@ def _replay_all(seeds, target, timeout, file_mode, target_args, exec_mode, func,
     # Per-seed live-edge read: walk the whole table, or only the touched slots.
     # The walk is O(table) and the table is now sized for the target (up to
     # 524288 entries), so past the measured crossover read the touched bitmap.
-    shm = ShmCoverage(entries, touched_scan=entries >= TOUCHED_SCAN_MIN_ENTRIES)
+    shm = ShmCoverage(
+        entries,
+        touched_scan=entries >= TOUCHED_SCAN_MIN_ENTRIES,
+        order=byte_order(target),
+    )
     env = os.environ.copy()
     env["__AFL_SHM_ID"] = shm.env_id
     env["AFL_MAP_SIZE"] = str(shm.num_entries)

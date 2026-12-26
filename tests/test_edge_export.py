@@ -182,6 +182,7 @@ def test_table_sized_by_target_and_touched_scan_past_crossover(tmp_path, monkeyp
     the dominant cost (edge-dump 1647 -> 864 seeds/s at 524288 entries), so past
     TOUCHED_SCAN_MIN_ENTRIES the replay reads the touched bitmap instead."""
     from fuzzer_tool.adapters.shm import TOUCHED_SCAN_MIN_ENTRIES
+    from fuzzer_tool.core.elf import ByteOrder
 
     for entries, want in ((8192, False), (TOUCHED_SCAN_MIN_ENTRIES, True), (524288, True)):
         _Shm.ctor_calls.clear()
@@ -190,7 +191,7 @@ def test_table_sized_by_target_and_touched_scan_past_crossover(tmp_path, monkeyp
 
         edge_export.export_edges("t", str(corpus), [str(out)])
 
-        assert _Shm.ctor_calls == [(entries, {"touched_scan": want})]
+        assert _Shm.ctor_calls == [(entries, {"touched_scan": want, "order": ByteOrder.LITTLE})]
 
 
 def test_ensure_format_ids_renames_to_canonical(tmp_path, monkeypatch, capsys):
