@@ -227,6 +227,12 @@ in `corpus/seeds/`). They are left out of the verdict; seeds 911-918 replace the
 with the driver checking that every file loaded. The empty-corpus half and the
 void half had been read by then; arms, metric and rule are unchanged.
 
+Wave 2, frozen 2026-12-26 before any result: tree `41b62ac0`, 120 s per run (wall
+for the forkserver executable, own CPU for `--ga`), 8 seeds on an empty corpus and
+8 on 9 generated A/V files that differ from wave 1's (forkserver 1001-1008 and
+1011-1018, GA 1021-1028 and 1031-1038). Each alternative vs the mean of two
+default runs, same test and rule as wave 1, Holm over the 2 arms.
+
 | Wave | Arm vs default | Reruns |
 |---|---|---|
 | 1 | `-M 8` vs `-M 1` | #28, #29 |
