@@ -251,6 +251,15 @@ the 4 arms.
   1241-1248 on `in/`, 1251-1258 on `input-files/`.
 - Edge cap (#97) cannot be rerun: the cap was removed in `73069d6` (retired, #285).
 
+Campaign dedup (#150, #152), frozen 2026-12-26 before any result: tree `41b62ac0`,
+FFmpeg `.so`, default vs `--cmplog-dedup-scope campaign` on the text channel and
+with `--cmplog-records shm`. 10k execs per run, primary user CPU (lower wins),
+edges secondary; seeds 1301-1308 empty, 1311-1318 wave 2's A/V files. Each arm vs
+the mean of two default runs, Wilcoxon over 16 pairs, Holm over 2, alpha 0.05. The
+default is challenged only if CPU is lower with a median < 0 on both corpora, edges
+are not significantly lower, and the A/A is clean. #150's variant without the pool
+rescope is no longer in the code; both rows are tested as the code is today.
+
 | Wave | Arm vs default | Reruns |
 |---|---|---|
 | 1 | `-M 8` vs `-M 1` | #28, #29 |
