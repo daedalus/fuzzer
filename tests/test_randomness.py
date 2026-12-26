@@ -93,7 +93,9 @@ class TestNullCalibration:
         ],
     )
     def test_pvalues_uniform_on_urandom(self, fn):
-        ps = np.array([fn(os.urandom(WINDOW)) for _ in range(120)])
+        # Fixed stream: 10 cases gated at 0.001 on live entropy fail ~1% of runs.
+        rng = np.random.default_rng(0)
+        ps = np.array([fn(rng.bytes(WINDOW)) for _ in range(120)])
         rep = uniformity_report(ps)
         assert rep["ks"] > 0.001, f"p-values not uniform: {rep}"
         assert 0.3 < ps.mean() < 0.7

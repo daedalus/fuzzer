@@ -7,6 +7,7 @@ pipe, dup2, close, dup2, close, two fcntl, read, close every exec. A
 
 from __future__ import annotations
 
+import gc
 import os
 import shutil
 import subprocess
@@ -139,6 +140,7 @@ def test_regression_failed_open_leaves_no_half_state(monkeypatch):
         return real_dup(fd)
 
     monkeypatch.setattr(stderr_capture.os, "dup", flaky_dup)
+    gc.collect()  # else earlier tests' leaked fds can close between the snapshots
     before_fd2, before_fds = _fd2_identity(), _open_fds()
 
     with pytest.raises(OSError):
