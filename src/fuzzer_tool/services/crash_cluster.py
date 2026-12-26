@@ -35,7 +35,7 @@ from fuzzer_tool.core.crash_graph import (
     kernel_matrix,
     wl_features,
 )
-from fuzzer_tool.core.elf import estimate_map_size
+from fuzzer_tool.core.elf import byte_order, estimate_map_size
 from fuzzer_tool.core.rand_pool import RandPool
 from fuzzer_tool.core.reducer import Oracle, Reducer, Verdict, shrink_passes
 from fuzzer_tool.core.run_mode import InputChannel
@@ -77,7 +77,7 @@ class TraceProbe:
 
         self._tmp = Path(tempfile.mkdtemp(prefix="crash_cluster_"))
         self._fires = self._tmp / "fires.log"
-        self._shm = ShmCoverage(estimate_map_size(target))
+        self._shm = ShmCoverage(estimate_map_size(target), order=byte_order(target))
 
         env = os.environ.copy()
         env["__AFL_SHM_ID"] = self._shm.env_id

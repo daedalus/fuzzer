@@ -32,6 +32,7 @@ import numpy as np
 
 from fuzzer_tool.adapters import libc_shm
 from fuzzer_tool.core import tla
+from fuzzer_tool.core.elf import ByteOrder
 
 CMPLOG_REC_ENV = "_CMPLOG_RECORDS_SHM"
 
@@ -142,7 +143,15 @@ _VIEWS = ("_hdr", "_sites", "_recs", "_bytes")
         "(ctypes.c_char * size).from_address": tla.Op.SHM_VIEW,
         "np.frombuffer": tla.Op.SHM_VIEW,
     },
-    ignore=("self._int_conds", "self._byte_conds", "RecDrops"),
+    ignore=(
+        "self._int_conds",
+        "self._byte_conds",
+        "RecDrops",
+        "_HEADER.",
+        "_SITE.",
+        "_REC.",
+        "_BYTES.",
+    ),
 )
 class CmpRecordShm:
     """One record segment: create, drain into cond tuples, release."""
@@ -153,6 +162,7 @@ class CmpRecordShm:
         int_hits: int = INT_HITS,
         rec_slots: int = REC_SLOTS,
         byte_slots: int = BYTE_SLOTS,
+        order: ByteOrder = ByteOrder.LITTLE,
     ):
         if int_sites < 2 or int_sites & (int_sites - 1):
             raise ValueError("int_sites must be a power of two >= 2")
@@ -172,10 +182,10 @@ class CmpRecordShm:
         self._id = shm_id
         self._finalizer = weakref.finalize(self, _release, addr, shm_id)
         buf = (ctypes.c_char * size).from_address(addr)
-        self._hdr = np.frombuffer(buf, _HEADER, 1, 0)
-        self._sites = np.frombuffer(buf, _SITE, int_sites, off_sites)
-        self._recs = np.frombuffer(buf, _REC, rec_slots, off_recs)
-        self._bytes = np.frombuffer(buf, _BYTES, byte_slots, off_bytes)
+        self._hdr = np.frombuffer(buf, _HEADER.newbyteorder(order.value), 1, 0)
+        self._sites = np.frombuffer(buf, _SITE.newbyteorder(order.value), int_sites, off_sites)
+        self._recs = np.frombuffer(buf, _REC.newbyteorder(order.value), rec_slots, off_recs)
+        self._bytes = np.frombuffer(buf, _BYTES.newbyteorder(order.value), byte_slots, off_bytes)
         self.int_sites, self._nrecs, self._nbytes = int_sites, rec_slots, byte_slots
         self.size = size
 

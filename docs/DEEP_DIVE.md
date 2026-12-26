@@ -1758,6 +1758,21 @@ Fuzzer._export_input_env -> MemfdInput, $FUZZ_INPUT_PATH (+ $FUZZ_INPUT_ALIAS)
 
 Tests: `tests/test_memfd_input.py`, `tests/test_input_alias.py`.
 
+### Big-endian targets
+64-bit big-endian executables (tested: s390x under `qemu-user`) fuzz with coverage and cmplog from an x86-64 host. The order comes from the ELF header (`core/elf.py::byte_order`); no flag.
+
+```
+guest shim --native words--> SHM --order=BIG--> numpy readers --native arrays--> schedulers
+```
+
+- **Setup:** register the arch in `binfmt_misc` (`qemu-user-static`); for a dynamic target set `QEMU_LD_PREFIX=/usr/<triple>`. Build with `clang --target=<triple>`: compile with the coverage flags, link without them (clang asks for a compiler-rt the cross toolchain lacks).
+- **Decoded:** edge table, header (the generation is also *written* in guest order), distance tail, touched bitmap, block bitmap, value profile, IJON, cmplog counters and records, sancov dump. Python only; the shim is unchanged.
+- **Cmplog:** integers are logged by value, so dictionary tokens and the redqueen scan get them reversed; the pair pool keeps value order for the encoders. DIV/GEP pairs reach the scan in value order.
+- **Off or refused:** the C forkserver (its wait-status words are guest order: a crash would read as exit 0), persistent mode, `--c11`; `--ltl`, shared libraries and mixed-order multi-target runs raise. Directed mode, auto-dictionary and disassembly passes still decline non-little-endian ELFs.
+- **Cost:** the native C scan is host-order only, so numpy reads the map; negligible next to a qemu spawn (~25 ms/exec).
+
+Tests: `tests/test_big_endian_target.py` (synthetic segments in both orders; s390x end to end when the toolchain is present).
+
 ### SHM resize in inprocess mode
 When collision risk exceeds the threshold, the coverage SHM (edge table) is resized. In inprocess mode, `InProcessRunner.update_shm_after_resize` re-runs the target's `__afl_map_shm()` (re-reads `__AFL_SHM_ID`/`AFL_MAP_SIZE`, so `__afl_area` and `__afl_map_size` follow the new segment; falls back to patching `__afl_area`) and invalidates the cached SHM attachment, so coverage writes don't go to freed memory. The persistent loader is restarted instead. The shim validates the new segment first, then publishes size, header pointers and table together and detaches the old segment. A refused re-attach detaches and turns coverage off; refusal is sticky only for that segment id.
 

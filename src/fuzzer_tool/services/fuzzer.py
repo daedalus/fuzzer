@@ -89,7 +89,10 @@ from fuzzer_tool.core.dirichlet import AlphaMode, DirichletPicker
 from fuzzer_tool.core.edge_density import bloat_factor
 from fuzzer_tool.core.edge_tracker import CALIBRATION_PRUNE_SLACK, EdgeStore, EvictTie
 from fuzzer_tool.core.elf import (
+    _ET_DYN,
     SHM_LAYOUT_CURRENT,
+    ByteOrder,
+    byte_order,
     detect_elf_type,
     detect_shm_layout,
     is_elf_executable,
@@ -657,6 +660,27 @@ FLAKY_IDS_MAX = 65536
 _AFL_SYMS = ("__afl_area", "__afl_map_shm", "__sanitizer_cov")
 
 
+def _target_order(targets: list[str]) -> ByteOrder:
+    """Byte order shared by *targets*: cmplog and the aux segments have one each."""
+    orders = {byte_order(t) for t in targets}
+    if len(orders) > 1:
+        raise RuntimeError("targets mix little- and big-endian; fuzz them in separate runs")
+    return orders.pop()
+
+
+def _big_endian_limits(target: str, c11: bool, persistent: bool, ltl) -> tuple[bool, bool]:
+    """``(c11, persistent)`` for a big-endian target; raises on what cannot run at all."""
+    if detect_elf_type(target) == _ET_DYN and not is_elf_executable(target):
+        raise RuntimeError(f"{target} is a big-endian library; build it as an executable")
+    if ltl is not None:
+        raise RuntimeError("--ltl reads host-order events; not supported on a big-endian target")
+
+    print("[*] Big-endian target: spawn per exec (needs qemu-user registered in binfmt_misc)")
+    if c11 or persistent:
+        print("[!] Big-endian target: --c11 and persistent mode disabled")
+    return False, False
+
+
 def afl_instrumentation_status(target_path: str) -> str:
     """Classify *target_path*'s edge instrumentation as present/absent/unknown.
 
@@ -1153,6 +1177,8 @@ def _is_tcp_seed(f, mutated) -> bool:
 class Fuzzer:
     # Decision clock; __init__ replaces it. Default for __new__-built test fuzzers.
     _clock: Clock = WALL_CLOCK
+    # The target's byte order; __init__ reads it from the ELF header.
+    _byte_order = ByteOrder.LITTLE
     # Round pipeline and switches; __init__ sets them per RunMode / Switch.
     _run_mode = RunMode.FULL
     _markov_switch = Switch.ON
@@ -2435,6 +2461,9 @@ class Fuzzer:
                 f"[*] {target} is a shared object: persistent mode disabled (it cannot be exec'd)"
             )
             persistent = False
+        self._byte_order = _target_order([target, *(multi_targets or ())])
+        if self._byte_order is ByteOrder.BIG:
+            c11, persistent = _big_endian_limits(target, c11, persistent, ltl)
         self.target = target
         self.debug = debug
         # Persistent-loader ptrace self-trace for fault-address/register
@@ -3021,7 +3050,13 @@ class Fuzzer:
                 ),
                 # A target with the shim compiled in already intercepts
                 # libc; a preloaded copy would count every call twice.
-                preload=Preload.NONE if has_cmplog else Preload.SHIM,
+                # A big-endian target cannot load the host-built shim either.
+                preload=(
+                    Preload.NONE
+                    if has_cmplog or self._byte_order is ByteOrder.BIG
+                    else Preload.SHIM
+                ),
+                order=self._byte_order,
             )
             if self._cmplog.start():
                 from fuzzer_tool.core.elf import detect_cmplog_functions
@@ -3177,6 +3212,7 @@ class Fuzzer:
                         size=self.map_size,
                         touched_bitmap=self._calibrate_stability > 0,
                         touched_scan=self._touched_scan,
+                        order=self._byte_order,
                     )
                     print(f"[*] Coverage: AFL SHM bitmap, id={self.shm_cov.env_id}")
                 except OSError:
@@ -3190,6 +3226,7 @@ class Fuzzer:
                         size=self.map_size,
                         touched_bitmap=self._calibrate_stability > 0,
                         touched_scan=self._touched_scan,
+                        order=self._byte_order,
                     )
                 except OSError:
                     log.warning("Failed to create SHM for %s, using shared SHM", t)
@@ -6321,7 +6358,7 @@ class Fuzzer:
         guards = parse_sancov_guard_count(target)
         bits = BLOCK_BITMAP_DEFAULT_BITS if guards is None else max(2 * guards, 8)
         try:
-            bb = BlockBitmapShm(num_bits=bits)
+            bb = BlockBitmapShm(num_bits=bits, order=self._byte_order)
         except OSError as e:
             log.warning("Block bitmap disabled: %s", e)
             return None
@@ -6335,7 +6372,7 @@ class Fuzzer:
 
         if detect_ijon_capable(target) is False:
             print("[!] --ijon: target shim has no IJON runtime (ijon_max); rebuild it")
-        return IjonChannel.open(schedule_maxmap)
+        return IjonChannel.open(schedule_maxmap, self._byte_order)
 
     def _open_c11(self, target: str) -> C11Channel | None:
         """Open the C11 channel; it needs the single-target block bitmap."""
@@ -6352,7 +6389,7 @@ class Fuzzer:
 
         if detect_vp_capable(target) is False:
             print("[!] --value-profile: target shim has no value profile; rebuild with --cmplog")
-        return ValueProfileChannel.open(mode)
+        return ValueProfileChannel.open(mode, self._byte_order)
 
     def _vp_on_stall(self) -> None:
         """Stall engaged: --value-profile stall switches distance ids on."""

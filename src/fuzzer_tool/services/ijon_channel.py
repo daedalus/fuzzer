@@ -15,6 +15,7 @@ from enum import Enum
 import numpy as np
 
 from fuzzer_tool.adapters.shm import IjonMaxShm
+from fuzzer_tool.core.elf import ByteOrder
 from fuzzer_tool.core.ijon import IJON_MAP_SLOTS, IjonMax
 
 log = logging.getLogger(__name__)
@@ -49,10 +50,14 @@ class IjonChannel:
         self._buf = np.zeros(shm.slots, dtype=np.uint64)
 
     @classmethod
-    def open(cls, schedule_maxmap: int = DEFAULT_SCHEDULE_MAXMAP) -> "IjonChannel | None":
+    def open(
+        cls,
+        schedule_maxmap: int = DEFAULT_SCHEDULE_MAXMAP,
+        order: ByteOrder = ByteOrder.LITTLE,
+    ) -> "IjonChannel | None":
         """Allocate the segment and export it to targets spawned after this."""
         try:
-            shm = IjonMaxShm(slots=IJON_MAP_SLOTS)
+            shm = IjonMaxShm(slots=IJON_MAP_SLOTS, order=order)
         except OSError as e:
             log.warning("IJON disabled: %s", e)
             return None

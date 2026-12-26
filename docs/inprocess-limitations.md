@@ -122,7 +122,8 @@ fuzzer's default subprocess mode (coverage is on by default; `-c` is a no-op).
 
 ## Platform Requirements
 
-- **Linux x86_64** required. The ELF parser assumes 64-bit little-endian.
+- **Linux x86_64** host. In-process modes need a host-order target; big-endian
+  executables run spawn-per-exec (DEEP_DIVE §Big-endian targets).
 - **clang** required for sanitizer-instrumented targets. GCC does not
   support `-fsanitize-coverage=inline-8bit-counters`.
 - **Python 3.11+** required (`requires-python` in `pyproject.toml`).

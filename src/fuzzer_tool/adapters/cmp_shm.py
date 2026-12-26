@@ -24,6 +24,7 @@ import numpy as np
 
 from fuzzer_tool.adapters import libc_shm, native_scan
 from fuzzer_tool.core import tla
+from fuzzer_tool.core.elf import ByteOrder
 
 CMP_SHM_ENV = "_CMPLOG_COUNTS_SHM"
 
@@ -43,7 +44,7 @@ SITE_SLOTS = 4096
 CMP_SHM_MAGIC = int.from_bytes(b"CMPSHM01", "little")
 
 _HEADER = np.dtype([("magic", "<u8"), ("site_dropped", "<u8")])
-_COUNTS = np.dtype((np.uint64, len(CMP_NAMES)))
+_COUNTS = np.dtype(("<u8", len(CMP_NAMES)))
 _SITE = np.dtype([("pc", "<u8"), ("fired", "<u8"), ("hit", "<u8"), ("id", "<u4"), ("pad", "<u4")])
 _LAYOUT = np.dtype(
     [
@@ -84,7 +85,7 @@ class CmpCounterShm:
     # Instances built without __init__ (tests) take the numpy drains.
     _native: native_scan.CmpDrain | None = None
 
-    def __init__(self):
+    def __init__(self, order: ByteOrder = ByteOrder.LITTLE):
         shm_id = libc_shm.shmget(_LAYOUT.itemsize)
         if shm_id is None:
             raise OSError("shmget failed for cmplog counters")
@@ -97,14 +98,14 @@ class CmpCounterShm:
         self._id = shm_id
         self._finalizer = weakref.finalize(self, _release, addr, shm_id)
         buf = (ctypes.c_char * _LAYOUT.itemsize).from_address(addr)
-        seg = np.frombuffer(buf, dtype=_LAYOUT, count=1)
+        seg = np.frombuffer(buf, dtype=_LAYOUT.newbyteorder(order.value), count=1)
         self.header = seg["header"]
         self.fired = seg["fired"][0]
         self.hit = seg["hit"][0]
         self.sites = seg["sites"][0]
 
-        # C read-and-zero (native_scan.c); None keeps the numpy drains.
-        lib = native_scan.load()
+        # C read-and-zero (native_scan.c), host order only; None keeps the numpy drains.
+        lib = native_scan.load() if order is ByteOrder.LITTLE else None
         if lib is not None:
             self._native = native_scan.CmpDrain(lib, len(CMP_NAMES), SITE_SLOTS)
             self._fired_addr = addr + _LAYOUT.fields["fired"][1]

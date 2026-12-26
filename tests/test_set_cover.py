@@ -190,7 +190,7 @@ class _FakeShm:
     current: bytes = b""
     table: dict = {}
 
-    def __init__(self):
+    def __init__(self, order=None):
         self.env_id = "0"
         self.num_entries = 16
 
