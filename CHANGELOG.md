@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Big-endian targets**: coverage, cmplog and aux segments decode in the order of the target's ELF header; s390x under qemu-user, spawn per exec.
+- **CRC forging** (`--op-crc-forge`, `core/crc_forge.py`): operator that solves `crc(input) == CONST` from cmplog, or edits bytes and keeps the seed's CRC; 112 published CRCs of 3-64 bits (`core/crc_models.py`) plus a learned polynomial; text stays printable. Off by default. Operators 416 -> 417.
 - **Held stage setup** (`--stage-execs K`, `StageHold`): the operator list and dictionary draws are built once per stage instead of once per mutation. K=1 (default) is unchanged. TLA+ machine `stage_hold`.
 - **C alignment fill** (`native_scan.c` `fs_gotoh`): `local_align` / `align_splice` DP 3.5-29x faster, same output; numpy stays as the fallback.
 - **S-box Redqueen encoder** (`--rq-sbox`, `SboxEncoder`, `sbox_integrity.byte_tables`): solves `S[x] == c` compares through the byte S-boxes (AES, AES^-1, Skipjack F, corrupted copies as found) the target and its libraries hold, by writing `S^-1[c]`. Off by default.
@@ -33,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Record strides seen in noise** (`estimate_record_size`): the sigma bound ignored the Hann taper, so 183 of 1000 random 1 KB buffers had a stride; now 3. Weaker peaks pass when their multiples peak too, so true strides are still found.
 - **Concolic / path-negate solutions never ran** (`FuzzRound._queue_solution`): stored as a `(0, mutant, solution)` redqueen match on the parent, they replayed only on a parent equal to the mutant (0 of 147 on fuzzgoat_tcg). Now queued and run verbatim by `mutate()` (136 of 136).
 - **Redqueen matches used mutant offsets** (`FuzzRound._scan_operand`): matches are stored on the parent and replayed on its copies, but were located in the mutant; on `fuzzgoat_read_tcg.so` 0 of 6815 sat at their parent offset. Now scanned in the parent, with the parent's taints.
 - **Ptrace runs dropped as `exec timeout`** (`services/runner.py`): a garbage collection in the forked child, before `exec`, could outlast the 1 s start cap on a big heap and ran the parent's finalizers. GC is off in that child.
