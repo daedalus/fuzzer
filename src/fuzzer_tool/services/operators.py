@@ -5870,6 +5870,13 @@ class OperatorEngine:
         out = zigzag_encode(bytes(buf), byte_idx, self.ctx._rng, self._max_len())
         return self._or_declined("zigzag_encode", out, buf)
 
+    def _op_crc_forge(self, buf, byte_idx, data):
+        from fuzzer_tool.core.crc_forge import crc_forge  # noqa: PLC0415
+
+        pairs = self.ctx.cmplog_pairs or ()
+        out = crc_forge(bytes(buf), bytes(data), byte_idx, pairs, self.ctx._rng)
+        return self._or_declined("crc_forge", out, buf)
+
     def _op_line_code(self, buf, byte_idx, _data):
         from fuzzer_tool.core.mutations.line_code import line_code  # noqa: PLC0415
 
