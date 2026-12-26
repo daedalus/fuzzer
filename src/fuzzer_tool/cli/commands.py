@@ -1691,6 +1691,7 @@ def cmd_fuzz(args):
         rhx_digest_at=getattr(args, "rhx_digest_at", None),
         sha1_collide_bits=getattr(args, "sha1_collide_bits", None),
         op_line_code=getattr(args, "op_line_code", False),
+        op_crc_forge=getattr(args, "op_crc_forge", False),
         rq_xor_key=getattr(args, "rq_xor_key", False),
         checksum_sites=getattr(args, "checksum_sites", False),
         merkle_sites=getattr(args, "merkle_sites", False),
@@ -4355,6 +4356,7 @@ _HAIL_MARY_FLAGS = (
     "op_span_relocate",
     "op_append",
     "op_line_code",
+    "op_crc_forge",
     "rq_xor_key",
     "rq_add_key",
     "rq_lfsr_key",
@@ -9360,6 +9362,15 @@ def _build_parser() -> _Parsers:
         help=(
             "Enable line_code mutation operator (Manchester, BMC, NRZI, Gray, "
             "HDLC/USB bit stuffing, 4B5B, PPP/SLIP/COBS, FM/MFM, RLL(2,7), 8b/10b). "
+            "Off by default."
+        ),
+    )
+    fuzz_parser.add_argument(
+        "--op-crc-forge",
+        action="store_true",
+        help=(
+            "Enable crc_forge mutation operator: solve crc32(input) == CONST seen by "
+            "cmplog, else edit bytes and keep the seed's CRC-32. Text stays printable. "
             "Off by default."
         ),
     )

@@ -2003,6 +2003,7 @@ class Fuzzer:
         rhx_digest_at=None,
         sha1_collide_bits=None,
         op_line_code=False,
+        op_crc_forge=False,
         rq_xor_key=False,
         checksum_sites=False,
         merkle_sites=False,
@@ -2769,6 +2770,7 @@ class Fuzzer:
         self.rhx_target_word = rhx_target_word
         self.rhx_digest_at = rhx_digest_at
         self.sha1_collide_bits = sha1_collide_bits
+        self.op_crc_forge = op_crc_forge
         self.op_line_code = op_line_code
         from fuzzer_tool.core.rq_encodings import LineEncoders, set_line_encoders  # noqa: PLC0415
 

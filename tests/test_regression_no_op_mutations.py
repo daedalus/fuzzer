@@ -805,6 +805,7 @@ class TestStateGatedOperatorsAreNotNoOps:
         f.op_span_relocate = True
         f.op_append = True
         f.op_line_code = True
+        f.op_crc_forge = True
         # poly1305_fix: offered only when a one-time key is supplied.
         f.poly1305_key = bytes(range(32))
         f.poly1305_tag_at = -16
