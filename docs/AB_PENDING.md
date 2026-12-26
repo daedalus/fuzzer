@@ -235,6 +235,20 @@ for the forkserver executable, own CPU for `--ga`), 8 seeds on an empty corpus a
 1011-1018, GA 1021-1028 and 1031-1038). Each alternative vs the mean of two
 default runs, same test and rule as wave 1, Holm over the 2 arms.
 
+Wave 3, frozen 2026-12-26 before any result: old behaviour restored in copies of
+tree `41b62ac0`, vs the mean of two default runs, same test and rule, Holm over
+the 4 arms.
+
+- Trim (#140, #146), all arms `--trim-new-coverage` (off by default, so this tests
+  the flag's settings): uncapped walk, and a single `len//2` cut, vs share 0.25.
+  FFmpeg, 120 s own CPU, edges; seeds 1201-1208 empty, 1211-1218 A/V files of wave 2.
+- Seed-weight trigger (#77): fixed +20 vs max(20, 5%). Same setup; seeds 1221-1228,
+  1231-1238.
+- GDB replay (#65): inline vs background. fuzzgoat ASAN `.so`, since FFmpeg never
+  crashes here; 10k execs, 2 CPUs per run, metric wall time (lower wins); seeds
+  1241-1248 on `in/`, 1251-1258 on `input-files/`.
+- Edge cap (#97) cannot be rerun: the cap was removed in `73069d6`.
+
 | Wave | Arm vs default | Reruns |
 |---|---|---|
 | 1 | `-M 8` vs `-M 1` | #28, #29 |
