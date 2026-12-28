@@ -3724,3 +3724,11 @@ seed ─────► Viterbi spans (first 4096 bytes), FIFO cache 512 seeds
 ## License
 
 MIT
+
+## Shim `prev_loc` load and predictive store forwarding
+
+The guard loads `__afl_prev_loc` with its own `mov` (`__afl_load_prev`).
+Source: https://hexrat.cc/pages/blog/2026_12_23. Edge ids are unchanged.
+The gain on Zen 3+ is unmeasured; compare against the previous commit with an
+A/A control, counting forwarded loads with `--perf-events r0035` (check the
+encoding against `perf list`).

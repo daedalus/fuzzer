@@ -694,6 +694,13 @@ static inline int __afl_ijon_muted(void) {
 __AFL_NO_COV __attribute__((noinline)) static void __afl_fast_refresh(void);
 #if __AFL_NGRAM_K == 2
 __AFL_HOT_VIS uint32_t __afl_prev_loc = 0;
+/* A separate load: folded into `xor reg, [mem]`, Zen 3+ reportedly cannot
+ * forward it predictively. The empty asm stops the compiler refolding it. */
+__AFL_NO_COV static inline uint32_t __afl_load_prev(void) {
+    uint32_t prev = __afl_prev_loc;
+    __asm__("" : "+r"(prev));
+    return prev;
+}
 #else
 /* k−1 predecessor slots, FIFO via __afl_prev_idx (next-overwrite target =
  * oldest entry). The index is uint32_t on purpose: an 8-bit counter wraps
@@ -1975,7 +1982,7 @@ static inline uint32_t __afl_edge_hash_as(uint32_t cur_loc, enum __afl_path path
     uint32_t st = 0;
     if (path == __AFL_PATH_ANY && __builtin_expect(__ijon_edges, 0))
         st = __ijon_state & __afl_loc_mask;
-    return __afl_caller_ctx_as(path, NULL) ^ __afl_prev_loc ^ cur_loc ^ st;
+    return __afl_caller_ctx_as(path, NULL) ^ __afl_load_prev() ^ cur_loc ^ st;
 #endif
 }
 
@@ -2741,7 +2748,7 @@ __AFL_GCC_NO_COV void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
     if (__afl_stack_on) __afl_note_stack();
 
     /* __afl_map_loc_as(FAST) with the home-slot hit inline. */
-    uint32_t edge_id = ctx ^ __afl_prev_loc ^ cur_loc;
+    uint32_t edge_id = ctx ^ __afl_load_prev() ^ cur_loc;
     if (!edge_id) edge_id = 1;
     uint32_t gen = *__afl_gen_word & __AFL_GEN_MASK;
     uint32_t pos = __afl_home_slot(edge_id);

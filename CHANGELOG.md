@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Shim `prev_loc` load kept separate** (`__afl_load_prev`): no longer folded into `xor`, so Zen 3+ predictive store forwarding can apply. Same edge ids; speedup unmeasured on AMD. Test: `tests/test_regression_shim_prev_loc_psf.py`.
 - **`root-cause` necessity check** (`find_other_causes`): reverts the isolated edits and reports independent causes that still crash. Up to `--max-stages` extra runs. Tests: `tests/test_root_cause_necessity.py`.
 - **Big-endian targets**: coverage, cmplog and aux segments decode in the order of the target's ELF header; s390x under qemu-user, spawn per exec.
 - **CRC forging** (`--op-crc-forge`, `core/crc_forge.py`): operator that solves `crc(input) == CONST` from cmplog, or edits bytes and keeps the seed's CRC; 112 published CRCs of 3-64 bits (`core/crc_models.py`) plus a learned polynomial; text stays printable. Off by default. Operators 416 -> 417.
