@@ -3727,8 +3727,33 @@ MIT
 
 ## Shim `prev_loc` load and predictive store forwarding
 
-The guard loads `__afl_prev_loc` with its own `mov` (`__afl_load_prev`).
-Source: https://hexrat.cc/pages/blog/2026_12_23. Edge ids are unchanged.
-The gain on Zen 3+ is unmeasured; compare against the previous commit with an
-A/A control, counting forwarded loads with `--perf-events r0035` (check the
-encoding against `perf list`).
+The guard loads `__afl_prev_loc` with its own `mov` (`__afl_load_prev`),
+stopping clang -O2 from folding the load into `xor`. Edge ids unchanged.
+Source: https://hexrat.cc/pages/blog/2026_12_23.
+
+Measured on AMD Ryzen 3 PRO 5350GE (Zen 3), FFmpeg 9.0.2 noasan clang,
+`ffmpeg_read_9.0.2_noasan.so`, direct_lite, `-c`, 10k execs per cell,
+`--push-on-crash https://ntfy.sh/daedalus_fuzzer`, `-D dictionaries/wav.dict`,
+one CPU per run, `--lock`:
+
+- Empty corpus: 8 seeds × 3 reps × 3 arms (72 cells), seeds 1201-1208.
+  cpu_user `new` vs `old`: med −17.4% p=0.38 (not significant); edges +0.4% p=0.74.
+  perf `r0035` (seed 1201 × 3 reps): old 5.24G, old2 5.11G, new 6.13G per 10k execs —
+  no consistent reduction, dominated by ffmpeg's own STLF traffic (~1.7B/1500 execs).
+- WAV seed pack (3 wavs): 8 seeds × 3 reps × 3 arms (72 cells), seeds 1301-1308.
+  cpu_user `new` vs `old`: med +0.2% p=1.00; edges +1.7% p=0.95.
+- Pooled both corpora (16 seeds): cpu_user med −7.4% p=0.67; edges +1.7% p=0.74.
+- A/A control (`old2` vs `old`, independent rebuild of same old shim):
+  cpu med +0.2% p=0.78 — clean, control does not reject.
+
+Verdict: NULL. The separate `mov` is confirmed in codegen (164 vs 165 insns,
+`xor` → `mov`), but wall/cpu on Zen 3 is unchanged — inside the A/A spread
+(old2 alone shifts ±15% from pure build layout). No speedup on this host;
+revert if you want less code. Micro-benchmark (1M guard calls) showed TSC
+unchanged (old 14.04 vs new 14.1 med ticks) and r0035 halving in isolation
+(old ≈40.4M vs new ≈20.2M per 20M guard calls) — mechanism real, not visible
+at campaign scale because the next `prev_loc` does not depend on the loaded
+value and ffmpeg's own STLF traffic dwarfs the guard load.
+
+`docs/handover/handover_prev_loc_psf_2026-12-27.md` updated: AMD measured,
+`06c525323` is docs-only (Rule 62 — runs no tests). Ledger row #286.
