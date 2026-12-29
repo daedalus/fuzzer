@@ -99,37 +99,10 @@ def _count_cpu_list(raw: str) -> int:
     return max(total, 1)
 
 
-def data_cache_levels(root: Path | None = None) -> list[CacheLevel]:
-    """Data-visible cache levels for cpu0, ascending by level.
-
-    Instruction caches are skipped: the coverage segment never occupies
-    them, so reporting L1i alongside L1d would invite comparing a data
-    footprint against a cache it cannot use. Unified levels are included,
-    since data does live there.
-
-    Returns an empty list when sysfs is unavailable (non-Linux, a container
-    that does not mount it, an unusual topology). Callers must treat that as
-    "unknown", never as "no cache".
-
-    ``root`` overrides the sysfs cache directory. Only tests pass it, and
-    they need to: whether instruction caches are skipped cannot be checked
-    against the real host, because the keep-the-largest-per-level rule picks
-    L1d anyway whenever L1d > L1i, which is the usual case. A host with a
-    larger L1i would report the wrong cache and a host-based test would
-    still pass.
-    """
-    base = root if root is not None else _SYSFS_CPU0
-    if not base.is_dir():
-        return []
-
+def _scan_cache_indexes(index_dirs) -> dict[int, CacheLevel]:
+    """Parse cache index directories, keeping the largest entry per level."""
     by_level: dict[int, CacheLevel] = {}
-    try:
-        indexes = sorted(base.glob("index*"))
-    except OSError as e:  # noqa: BLE001
-        log.debug("cache topology unreadable: %s", e)
-        return []
-
-    for idx in indexes:
+    for idx in index_dirs:
         try:
             kind = (idx / "type").read_text().strip()
             if kind == "Instruction":
@@ -154,8 +127,63 @@ def data_cache_levels(root: Path | None = None) -> list[CacheLevel]:
             by_level[level] = CacheLevel(
                 level=level, size_bytes=size, line_size=line, shared_by=shared
             )
+    return by_level
 
-    return [by_level[k] for k in sorted(by_level)]
+
+def data_cache_levels(root: Path | None = None) -> list[CacheLevel]:
+    """Data-visible cache levels for cpu0, ascending by level.
+
+    Instruction caches are skipped: the coverage segment never occupies
+    them, so reporting L1i alongside L1d would invite comparing a data
+    footprint against a cache it cannot use. Unified levels are included,
+    since data does live there.
+
+    Returns an empty list when sysfs is unavailable (non-Linux, a container
+    that does not mount it, an unusual topology). Callers must treat that as
+    "unknown", never as "no cache".
+
+    ``root`` overrides the sysfs cache directory (cpu0's). Only tests pass
+    it, and they need to: whether instruction caches are skipped cannot be
+    checked against the real host, because the keep-the-largest-per-level
+    rule picks L1d anyway whenever L1d > L1i, which is the usual case. A
+    host with a larger L1i would report the wrong cache and a host-based
+    test would still pass.
+    """
+    base = root if root is not None else _SYSFS_CPU0
+    if not base.is_dir():
+        return []
+
+    try:
+        indexes = sorted(base.glob("index*"))
+    except OSError as e:  # noqa: BLE001
+        log.debug("cache topology unreadable: %s", e)
+        return []
+
+    by_level = _scan_cache_indexes(indexes)
+    return [by_level[level] for level in sorted(by_level)]
+
+
+def data_cache_levels_all(root: Path | None = None) -> list[CacheLevel]:
+    """Cache levels across every CPU, largest per level.
+
+    ``data_cache_levels`` reads cpu0 only; a host with heterogeneous or
+    offline CPUs can report a smaller L2/L3 there. Sizing must not assume
+    cpu0 is the biggest, so this scans ``cpu*/cache/index*`` and keeps the
+    largest level.
+
+    ``root`` overrides /sys/devices/system/cpu (the CPU directory, not a
+    cache directory). Returns [] when sysfs is unavailable, same contract
+    as ``data_cache_levels``.
+    """
+    base = Path(root) if root is not None else Path("/sys/devices/system/cpu")
+    try:
+        index_dirs = sorted(base.glob("cpu*/cache/index*"))
+    except OSError as e:  # noqa: BLE001
+        log.debug("cache topology unreadable: %s", e)
+        return []
+
+    by_level = _scan_cache_indexes(index_dirs)
+    return [by_level[level] for level in sorted(by_level)]
 
 
 def smallest_level_holding(nbytes: int, levels: list[CacheLevel]) -> CacheLevel | None:

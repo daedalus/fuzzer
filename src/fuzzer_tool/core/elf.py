@@ -23,6 +23,8 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from fuzzer_tool.core import map_sizing
+
 log = logging.getLogger(__name__)
 
 
@@ -2364,6 +2366,22 @@ CTX_INFLATION_MEASURED = 2.0
 MAP_SIZE_MAX = 524288
 
 
+def _map_size_max_override() -> int | None:
+    """Explicit AFL_MAP_SIZE_MAX, or None when unset/invalid."""
+    raw = os.environ.get("AFL_MAP_SIZE_MAX")
+    if not raw:
+        return None
+    try:
+        v = int(raw)
+    except ValueError:
+        log.warning("AFL_MAP_SIZE_MAX=%r is not an integer; ignoring", raw)
+        return None
+    if v < MAP_SIZE_DEFAULT:
+        log.warning("AFL_MAP_SIZE_MAX=%d below minimum %d; ignoring", v, MAP_SIZE_DEFAULT)
+        return None
+    return _next_power_of_2(v)
+
+
 def _map_size_max() -> int:
     """Entry cap, overridable via AFL_MAP_SIZE_MAX for targets that need it."""
     raw = os.environ.get("AFL_MAP_SIZE_MAX")
@@ -2378,6 +2396,17 @@ def _map_size_max() -> int:
         log.warning("AFL_MAP_SIZE_MAX=%d below minimum %d; ignoring", v, MAP_SIZE_DEFAULT)
         return MAP_SIZE_DEFAULT
     return _next_power_of_2(v)
+
+
+def effective_map_cap(geometry: map_sizing.MapTiers | None = None) -> int:
+    """Hard cap for map sizing: L3 tier unless explicitly overridden.
+
+    AFL_MAP_SIZE_MAX is an explicit opt-in and is honored even above L3
+    (with a warning). Without it the cap is min(MAP_SIZE_MAX, L3 tier), so
+    sizing never silently defaults into the DRAM tier.
+    """
+    tiers = geometry if geometry is not None else map_sizing.cached_map_tiers()
+    return map_sizing.map_cap(tiers, default_max=MAP_SIZE_MAX, override=_map_size_max_override())
 
 
 def detect_ctx_bits(target: str) -> int | None:
@@ -2879,16 +2908,20 @@ class MapSizeEstimate(NamedTuple):
         return self.source in ("sancov_guards", "sancov_cntrs", "sancov_bools")
 
 
-def estimate_map_size_detail(target: str, profile: object | None = None) -> MapSizeEstimate:
+def estimate_map_size_detail(
+    target: str, profile: object | None = None, geometry: map_sizing.MapTiers | None = None
+) -> MapSizeEstimate:
     """`estimate_map_size()`, with the provenance of the answer attached.
 
     Args:
         target: Path to ELF binary.
         profile: Optional TargetProfile with precomputed static analysis.
+        geometry: Optional cache tiers; defaults to the host's (cached).
 
     Returns:
         MapSizeEstimate. `entries` is what estimate_map_size() returns.
     """
+    cap = effective_map_cap(geometry)
     ctx_bits = effective_ctx_bits(target) or 0
     ngram_k = detect_ngram_k(target)
 
@@ -2924,13 +2957,14 @@ def estimate_map_size_detail(target: str, profile: object | None = None) -> MapS
     #     png_read_asan.so read 5,713 blocks -> 524,288 entries for ~120 edges.
     #     The drop counter still grows the map if a target outruns this.
     if not blocks and detect_ctx_bits(target) is not None:
+        entries = min(cap, MAP_SIZE_DEFAULT)
         return MapSizeEstimate(
-            entries=MAP_SIZE_DEFAULT,
+            entries=entries,
             blocks=0,
             source="shim_manual",
             ctx_bits=ctx_bits,
             ngram_k=ngram_k,
-            capped=False,
+            capped=entries >= cap,
         )
 
     # 2. Cached profile data — avoids a full-text disassembly.
@@ -2950,27 +2984,30 @@ def estimate_map_size_detail(target: str, profile: object | None = None) -> MapS
             blocks, source = int(bd * (ts_opt / 1024)), "branch_density"
 
     if not blocks:
+        entries = min(cap, MAP_SIZE_DEFAULT)
         return MapSizeEstimate(
-            entries=MAP_SIZE_DEFAULT,
+            entries=entries,
             blocks=0,
             source="default",
             ctx_bits=ctx_bits,
             ngram_k=ngram_k,
-            capped=False,
+            capped=entries >= cap,
         )
 
-    entries = _size_from_blocks(blocks, ctx_bits, ngram_k)
+    entries = min(cap, _size_from_blocks(blocks, ctx_bits, ngram_k))
     return MapSizeEstimate(
         entries=entries,
         blocks=blocks,
         source=source,
         ctx_bits=ctx_bits,
         ngram_k=ngram_k,
-        capped=entries >= _map_size_max(),
+        capped=entries >= cap,
     )
 
 
-def estimate_map_size(target: str, profile: object | None = None) -> int:
+def estimate_map_size(
+    target: str, profile: object | None = None, geometry: map_sizing.MapTiers | None = None
+) -> int:
     """Size the coverage hash table, in entries (AFL_MAP_SIZE convention).
 
     Multiply by 8 for SHM bytes.
@@ -3017,7 +3054,7 @@ def estimate_map_size(target: str, profile: object | None = None) -> int:
     Returns:
         Number of entries; MAP_SIZE_DEFAULT on failure.
     """
-    est = estimate_map_size_detail(target, profile)
+    est = estimate_map_size_detail(target, profile, geometry)
 
     if est.ctx_bits:
         log.info(

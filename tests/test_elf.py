@@ -10,11 +10,11 @@ import pytest
 from fuzzer_tool.core.elf import (
     MAP_SIZE_DEFAULT,
     MAP_SIZE_MAX,
-    _map_size_max,
     _size_from_blocks,
     detect_ctx_bits,
     detect_elf_type,
     detect_ngram_k,
+    effective_map_cap,
     estimate_map_size,
     estimate_map_size_detail,
     find_load_segment,
@@ -1368,7 +1368,9 @@ class TestParseSancovGuardCount:
         for t in targets:
             count = parse_sancov_guard_count(t)
             assert count is not None
-            assert estimate_map_size(t) == _size_from_blocks(count, detect_ctx_bits(t) or 0)
+            assert estimate_map_size(t) == min(
+                effective_map_cap(), _size_from_blocks(count, detect_ctx_bits(t) or 0)
+            )
 
     def test_large_symtab_does_not_truncate_guard_symbols(self):
         """Regression: guard symbols beyond the old 20k symtab scan limit must still be found."""
@@ -1432,7 +1434,7 @@ class TestEstimateMapSizeProvenance:
     def test_cap_is_flagged(self):
         est = estimate_map_size_detail("/bin/true", self._HugeProfile())
         assert est.capped
-        assert est.entries == _map_size_max()
+        assert est.entries == effective_map_cap()
 
     def test_detail_entries_match_the_plain_call(self):
         targets = TestParseSancovGuardCount._guard_targets()

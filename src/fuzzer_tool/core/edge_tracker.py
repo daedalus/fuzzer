@@ -121,7 +121,10 @@ try:
 except ImportError:
     _HAS_NUMPY = False
 
-from fuzzer_tool.core import edge_stats  # noqa: E402
+from fuzzer_tool.core import (  # noqa: E402
+    edge_stats,
+    map_sizing,
+)
 from fuzzer_tool.core.count_class import classify_counts  # noqa: E402
 from fuzzer_tool.core.edge_clusters import count_distinct  # noqa: E402
 from fuzzer_tool.core.edge_density import (  # noqa: E402
@@ -132,7 +135,7 @@ from fuzzer_tool.core.edge_density import (  # noqa: E402
 from fuzzer_tool.core.edge_set import EdgeSet  # noqa: E402
 from fuzzer_tool.core.elf import (  # noqa: E402
     MAP_SIZE_DEFAULT,
-    _map_size_max,
+    effective_map_cap,
 )
 from fuzzer_tool.core.zipf import HeapsFit, ZipfFit, fit_heaps, fit_zipf  # noqa: E402
 
@@ -3473,13 +3476,20 @@ class EdgeTracker:
         """
         return 0.0
 
-    def recommended_map_size(self, dropped_edges: int = 0) -> int:
+    def recommended_map_size(
+        self,
+        dropped_edges: int = 0,
+        geometry: map_sizing.MapTiers | None = None,
+    ) -> int:
         """Recommend a larger map_size if the hash table is too full.
 
         Args:
             dropped_edges: Edges the shim had to discard because the probe
                 found no free slot (ShmCoverage.read_dropped_edges()). Any
                 non-zero value is proof of saturation.
+            geometry: Host cache tiers; defaults to the process-wide reading
+                from sysfs. The recommendation never exceeds the L3 tier
+                (entries <= L3_bytes / 8) unless geometry says otherwise.
 
         Returns:
             Recommended map_size (entries), or 0 if current size is adequate.
@@ -3497,6 +3507,9 @@ class EdgeTracker:
         dropped_edges comes from the shim, counted where the loss actually
         happens, and needs no threshold: one dropped edge is one edge of
         coverage the run will never see.
+
+        The hard cap is the L3 tier (or an explicit AFL_MAP_SIZE_MAX), so
+        the recommendation never silently defaults into the DRAM tier.
         """
         n = len(self._global_edge_hits)
         if not self.map_size:
@@ -3515,10 +3528,9 @@ class EdgeTracker:
         target_edges = n + dropped_edges if saturated else n
         needed = int(target_edges * 2)  # ~2x headroom -> load factor < 0.5
 
-        recommended = 1
-        while recommended < needed:
-            recommended *= 2
-        recommended = max(MAP_SIZE_DEFAULT, min(_map_size_max(), recommended))
+        tiers = geometry if geometry is not None else map_sizing.cached_map_tiers()
+        cap = effective_map_cap(tiers)
+        recommended, _tier = map_sizing.select_size(needed, tiers, cap, floor=MAP_SIZE_DEFAULT)
         if recommended <= self.map_size:
             return 0
         return recommended
