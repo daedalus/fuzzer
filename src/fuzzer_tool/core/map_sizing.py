@@ -21,6 +21,7 @@ MAP_SIZE_MAX everywhere.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import NamedTuple
@@ -30,6 +31,10 @@ from fuzzer_tool.core.cpu_cache import data_cache_levels_all
 log = logging.getLogger(__name__)
 
 SYSFS_CPU = Path("/sys/devices/system/cpu")
+
+
+def _cap_disabled() -> bool:
+    return os.environ.get("FUZZ_NO_L2L3_MAX_CAP") == "1"
 
 
 def _floor_pow2(n: int) -> int:
@@ -125,7 +130,7 @@ def map_cap(
     to default_max with a warning, not silently.
     """
     if override is not None:
-        if tiers.known and override > tiers.l3_cap:
+        if tiers.known and override > tiers.l3_cap and not _cap_disabled():
             log.warning(
                 "AFL_MAP_SIZE_MAX=%d exceeds the L3 tier (%d entries); "
                 "honoring the explicit override -- the map will not fit L3",
@@ -133,6 +138,8 @@ def map_cap(
                 tiers.l3_cap,
             )
         return override
+    if _cap_disabled():
+        return default_max
     if not tiers.known:
         log.warning(
             "cache geometry unreadable; map cap falls back to %d without "
@@ -161,7 +168,7 @@ def select_size(
         return size, "default"
 
     l2_cap = tiers.l2_cap
-    l3_cap = tiers.l3_cap
+    l3_cap = cap if _cap_disabled() else tiers.l3_cap
     size = _next_pow2(max(floor, n))
 
     # Effective ceiling: the L3 tier or the caller's cap, whichever is
