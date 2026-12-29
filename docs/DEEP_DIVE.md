@@ -3737,12 +3737,15 @@ Measured on AMD Ryzen 3 PRO 5350GE (Zen 3), FFmpeg 9.0.2 noasan clang,
 one CPU per run, `--lock`:
 
 - Empty corpus: 8 seeds × 3 reps × 3 arms (72 cells), seeds 1201-1208.
-  cpu_user `new` vs `old`: med −17.4% p=0.38 (not significant); edges +0.4% p=0.74.
+  After re-running the 8 noisiest cells (off-cpu wait >30s): cpu_user `new` vs
+  `old`: med −20.3% p=0.055 (wilcoxon; sign p=0.0703) — borderline, not significant.
+  edges +0.4% p=0.74.
   perf `r0035` (seed 1201 × 3 reps): old 5.24G, old2 5.11G, new 6.13G per 10k execs —
   no consistent reduction, dominated by ffmpeg's own STLF traffic (~1.7B/1500 execs).
 - WAV seed pack (3 wavs): 8 seeds × 3 reps × 3 arms (72 cells), seeds 1301-1308.
-  cpu_user `new` vs `old`: med +0.2% p=1.00; edges +1.7% p=0.95.
-- Pooled both corpora (16 seeds): cpu_user med −7.4% p=0.67; edges +1.7% p=0.74.
+  cpu_user `new` vs `old`: med +0.2% p=1.00 (opposite direction to empty corpus);
+  edges +1.7% p=0.95.
+- Pooled both corpora (16 seeds): cpu_user med −8.3% p=0.298; edges +1.7% p=0.74.
 - A/A control (`old2` vs `old`, independent rebuild of same old shim):
   cpu med +0.2% p=0.78 — clean, control does not reject.
 
