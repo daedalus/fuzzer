@@ -89,14 +89,15 @@
  * Debug-only (default off):
  *   __AFL_TRACE_FIRES=1    log every edge_id to $__AFL_FIRES_OUT
  *
- * Metadata layout (32 bytes at front of SHM; see SHM_TABLE_OFFSET below
+ * Metadata layout (64 bytes at front of SHM; see SHM_TABLE_OFFSET below
  * for the authoritative map and the reasoning):
- *   offset 0:  uint32 stack_depth    (max stack depth in bytes)
- *   offset 4:  uint32 generation     (stale-entry tag, written by the fuzzer)
- *   offset 8:  uint64 path_hash      (rolling: hash = hash * 31 ^ edge_id)
- *   offset 16: uint64 edge_count     (monotonic new-slot insertion count)
- *   offset 24: uint64 dropped_edges  (saturating; edges the probe lost)
- *   offset 32+:  edge table ({edge_id, count} × map_size entries)
+ *   offset 0:   uint32 stack_depth   (max stack depth in bytes)
+ *   offset 4:   uint32 generation    (stale-entry tag, written by the fuzzer)
+ *   offset 8:   uint64 path_hash     (rolling: hash = hash * 31 ^ edge_id)
+ *   offset 16:  uint64 edge_count    (monotonic new-slot insertion count)
+ *   offset 24:  uint64 dropped_edges (saturating; edges the probe lost)
+ *   offset 32-63: reserved (padding to 64-byte cache-line alignment)
+ *   offset 64+:   edge table ({edge_id, count} × map_size entries)
  *   after table:  distance tail (u64 dist_sum + u64 dist_count) in
  *                 __AFL_DISTANCE_MODE builds
  *
@@ -581,7 +582,8 @@ const uint32_t __AFL_CAT(__afl_ngram_k_, __AFL_NGRAM_K) = __AFL_NGRAM_K;
  *   offset  8  uint64  path_hash       written by this shim
  *   offset 16  uint64  edge_count      written by this shim
  *   offset 24  uint64  dropped_edges   written by this shim, saturating
- *   offset 32  struct __afl_entry[__afl_map_size]
+ *   offset 32  reserved  padding to 64-byte cache-line alignment
+ *   offset 64  struct __afl_entry[__afl_map_size]
  *   ...        16-byte AFLGo distance tail (adapters/shm.py SHM_TAIL_SIZE)
  *   ...        optional touched-slot bitmap: 8-byte magic, then one bit per
  *              table slot (adapters/shm.py SHM_TOUCHED_*). Appended, so no
@@ -626,7 +628,7 @@ const uint32_t __AFL_CAT(__afl_ngram_k_, __AFL_NGRAM_K) = __AFL_NGRAM_K;
 #define SHM_PATH_HASH_OFFSET    8
 #define SHM_EDGE_COUNT_OFFSET  16
 #define SHM_DROP_OFFSET        24
-#define SHM_TABLE_OFFSET       32
+#define SHM_TABLE_OFFSET       64
 
 /* Layout generation, advertised in the symbol NAME for the same reason
  * __afl_ctx_bits_N is: the fuzzer must be able to read it from a binary it
@@ -638,20 +640,24 @@ const uint32_t __AFL_CAT(__afl_ngram_k_, __AFL_NGRAM_K) = __AFL_NGRAM_K;
  *   2  an intermediate that added a dedicated uint32 drop count at 24 and
  *      moved the table to 32, keeping ctx and generation packed at offset 4
  *   3  this one: every field its own address, uint64 drop count, ctx width
- *      no longer in the segment at all
+ *      no longer in the segment at all, table at 32
+ *   4  same as 3 but table moved to 64 for 64-byte cache-line alignment:
+ *      the front region (stack_depth, generation, path_hash, edge_count,
+ *      dropped_edges) occupies offsets 0-31, offsets 32-63 are reserved
+ *      padding, and the edge table starts at offset 64
  *
  * Absence of the marker means layout 1, which is what every shim built
  * before the marker existed produced. Layout 2 was delivered for review but
  * superseded before it shipped; it is listed so that a binary built from it
  * is refused rather than misread, since its table offset matches this one
  * but its offset-4 semantics do not. */
-#define __AFL_SHM_LAYOUT 3
+#define __AFL_SHM_LAYOUT 4
 __attribute__((visibility("default"), used))
 const uint32_t __AFL_CAT(__afl_shm_layout_, __AFL_SHM_LAYOUT) = __AFL_SHM_LAYOUT;
 
 /* Default number of hash table entries.  AFL_MAP_SIZE directly sets
  * __afl_map_size (number of entries, not bytes).  Default 8192 entries:
- * edge table = 8192 × 8 = 65536 bytes, front region = 32 bytes. */
+ * edge table = 8192 × 8 = 65536 bytes, front region = 64 bytes. */
 static uint32_t __afl_map_size  = 8192;
 
 /* Exported (nm detection, ctypes in_dll) but not preemptible: default

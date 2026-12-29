@@ -2649,7 +2649,7 @@ def detect_scoped_crash_handler(target: str) -> bool | None:
 
 #: Segment layout the Python side is built for. Must equal
 #: __AFL_SHM_LAYOUT in adapters/afl_shim.c.
-SHM_LAYOUT_CURRENT = 3
+SHM_LAYOUT_CURRENT = 4
 
 
 def detect_elf_type(target: str) -> int | None:

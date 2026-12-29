@@ -129,7 +129,7 @@ SIZEOF_ENTRY = 8  # bytes per {edge_id: u32, count: u32}
 # edges. tests/test_shm_layout.py pins the constants against the C source,
 # and the shim advertises the layout generation as a marker symbol so
 # elf.detect_shm_layout() can refuse a stale prebuilt target before it runs.
-SHM_METADATA_SIZE = 32  # bytes before the edge table
+SHM_METADATA_SIZE = 64  # bytes before the edge table
 SHM_STACK_DEPTH_OFFSET = 0
 SHM_GENERATION_OFFSET = 4
 SHM_PATH_HASH_OFFSET = 8

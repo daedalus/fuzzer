@@ -76,7 +76,9 @@ class TestLayoutConstantsAgree:
         assert _shim_define("SHM_TABLE_OFFSET") == SHM_METADATA_SIZE
 
     def test_fields_do_not_overlap_and_fill_the_region(self):
-        """Widths: u32, u32, u64, u64, u64 = 32 bytes, no padding."""
+        """Widths: u32, u32, u64, u64, u64 = 32 bytes; the table is padded to
+        SHM_METADATA_SIZE (64) for 64-byte cache-line alignment, so the front
+        region need not be exactly filled."""
         fields = [
             (SHM_STACK_DEPTH_OFFSET, 4),
             (SHM_GENERATION_OFFSET, 4),
@@ -88,7 +90,7 @@ class TestLayoutConstantsAgree:
         for off, width in sorted(fields):
             assert off == cursor, f"gap or overlap at offset {off}"
             cursor = off + width
-        assert cursor == SHM_METADATA_SIZE, "front region has padding in it"
+        assert cursor <= SHM_METADATA_SIZE, "front region overflows the metadata size"
 
     def test_every_multibyte_field_is_naturally_aligned(self):
         assert SHM_PATH_HASH_OFFSET % 8 == 0
@@ -102,15 +104,16 @@ class TestLayoutConstantsAgree:
     def test_drop_word_sits_between_header_and_table(self):
         """The counter is inside the front region, below the edge table."""
         assert SHM_EDGE_COUNT_OFFSET < SHM_DROP_OFFSET
-        assert SHM_DROP_OFFSET + 8 == SHM_METADATA_SIZE
+        assert SHM_DROP_OFFSET + 8 <= SHM_METADATA_SIZE
 
     def test_table_stays_eight_byte_aligned(self):
         """Not a throughput argument — measured, a table at offset 28 costs
         +0.4% median against a 14-24% run-to-run spread, i.e. nothing. It
         keeps (addr - base) / 8 an exact entry index in both languages, and
         keeps the merged 8-byte stores the compiler emits in the wipe loop
-        aligned. Here it falls out for free: five naturally-aligned fields
-        happen to total 32.
+        aligned. Five naturally-aligned fields total 32 bytes; the table is
+        padded to 64 bytes for cache-line alignment, which is what this
+        test pins: SHM_METADATA_SIZE is a multiple of SIZEOF_ENTRY.
         """
         assert SHM_METADATA_SIZE % SIZEOF_ENTRY == 0
 

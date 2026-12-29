@@ -266,7 +266,7 @@ class TestPythonMirrorCountsDrops:
 
 class TestFrontRegionSizing:
     def test_table_offset_moved_past_the_drop_word(self):
-        assert SHM_DROP_OFFSET + 8 == SHM_METADATA_SIZE
+        assert SHM_DROP_OFFSET + 8 <= SHM_METADATA_SIZE
 
     def test_inprocess_table_reset_cannot_reach_the_counter(self):
         """inprocess.reset_bitmap() memsets from SHM_METADATA_SIZE. With the

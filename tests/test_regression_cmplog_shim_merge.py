@@ -74,7 +74,7 @@ NOBUILTIN = [
 
 MAP_ENTRIES = 8192
 # Must match adapters/shm.py SHM_METADATA_SIZE / afl_shim.c SHM_TABLE_OFFSET
-# (32 bytes, layout 3). This was hardcoded at 24 -- the layout-1 header
+# (64 bytes, layout 4). This was hardcoded at 24 -- the layout-1 header
 # size -- which undersized this segment by 8 bytes against what the shim
 # actually writes at (layout 2 onward): a silent out-of-bounds write past
 # the segment, not merely a stale comment.
@@ -318,7 +318,9 @@ def test_interceptors_and_coverage_share_one_segment(tmp_path, shm):
     subprocess.run([str(exe)], capture_output=True, env=shm.env(_CMPLOG_OUT=str(log)), timeout=60)
 
     raw = shm.read()
-    _stack, _generation, _path_hash, edge_count, drops = struct.unpack("<IIQQQ", raw[:SHM_HEADER])
+    _stack, _generation, _path_hash, edge_count, drops = struct.unpack(
+        "<IIQQQ", raw[: struct.calcsize("<IIQQQ")]
+    )
     assert drops == 0, f"{drops} edges dropped on a trivial target — map is saturated"
 
     operands = set()

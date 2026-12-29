@@ -1236,7 +1236,7 @@ class InProcessRunner:
                 getattr(self._lib, "__afl_map_shm")()
             except (OSError, AttributeError):
                 # Fallback: patch __afl_area directly.  __afl_area points
-                # at the edge TABLE, which begins SHM_METADATA_SIZE (32)
+                # at the edge TABLE, which begins SHM_METADATA_SIZE (64)
                 # bytes past the raw shmat base — the header lives in
                 # front of it.  Regression (2026-11-24 review): the raw
                 # base pointer was stored here, so every edge write in

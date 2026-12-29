@@ -15,7 +15,7 @@ the fuzzer's own process rather than a child:
   it: the displaced disposition leaked for the process lifetime.
 * ``update_shm_after_resize``'s fallback (target lacks ``__afl_map_shm``)
   stored the raw shmat base into ``__afl_area``, whose every consumer
-  treats as base + SHM_METADATA_SIZE (32): edge writes would land in the
+  treats as base + SHM_METADATA_SIZE (64): edge writes would land in the
   segment header instead of the edge table.
 """
 
@@ -167,7 +167,7 @@ class TestSigalrmDispositionRestored:
 
 
 class TestResizeFallbackPointsAtTable:
-    """The __afl_area fallback must add the 32-byte header offset."""
+    """The __afl_area fallback must add the 64-byte header offset."""
 
     def test_fallback_writes_base_plus_metadata_size(self, tmp_path):
         so = _build(tmp_path, _SRC_NO_MAP_SHM, "nomapshm")

@@ -705,7 +705,7 @@ class TestShmCoverage:
         stack_depth 4 + generation 4 + path_hash 8 + edge_count 8 +
         dropped_edges 8. One field per address, no packing, no padding.
         """
-        assert SHM_METADATA_SIZE == 32
+        assert SHM_METADATA_SIZE == 64
         assert SHM_DROP_OFFSET == 24
 
     # ── SHM layout invariants ───────────────────────────────────────────

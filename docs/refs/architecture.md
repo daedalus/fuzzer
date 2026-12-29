@@ -76,10 +76,10 @@ struct __afl_entry { uint32_t edge_id; uint32_t count; };
 - Linear probing, bounded to `__AFL_PROBE_MAX` (64) slots for insert and
   lookup; wrap is a subtraction.
 - `AFL_MAP_SIZE` is the entry count, not bytes.
-- Segment: 32-byte front region (`SHM_TABLE_OFFSET` = `shm.py`
+- Segment: 64-byte front region (`SHM_TABLE_OFFSET` = `shm.py`
   `SHM_METADATA_SIZE`), then 8192 entries × 8 B by default, then 16-byte
   distance tail and optional touched-slot bitmap. Layout version
-  `__AFL_SHM_LAYOUT` = 3, advertised as `__afl_shm_layout_3`.
+  `__AFL_SHM_LAYOUT` = 4, advertised as `__afl_shm_layout_4`.
 - `count` word: high 8 bits generation tag, low 24 bits saturating hit count
   (`__afl_map_reset` advances the tag; stale entries are reclaimed in place)
 - Python API: `ShmCoverage.get_edge_ids()`, `.get_edge_counts()`

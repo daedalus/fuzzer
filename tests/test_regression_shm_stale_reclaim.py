@@ -49,7 +49,7 @@ import textwrap
 
 import pytest
 
-from fuzzer_tool.adapters.shm import ShmCoverage
+from fuzzer_tool.adapters.shm import SHM_METADATA_SIZE, ShmCoverage
 from tests.support.shim_ids import edge_chain
 
 SHIM = os.path.join(
@@ -146,10 +146,16 @@ def _run(harness: str, cov: ShmCoverage, n_exec: int, n_edge: int = 43, oneshot:
 
 
 def _occupied(cov: ShmCoverage) -> int:
-    """Count non-empty slots regardless of generation."""
+    """Count non-empty slots regardless of generation.
+
+    Reads the edge table at its real offset, not a hardcoded one: the table
+    moved from 24 to 32 to 64 across layouts, and a stale literal would
+    silently count the metadata region instead.
+    """
     n = 0
+    base = cov._ptr + SHM_METADATA_SIZE
     for i in range(cov.num_entries):
-        e = ctypes.c_uint32.from_address(cov._ptr + 24 + i * 8)
+        e = ctypes.c_uint32.from_address(base + i * 8)
         if e.value != 0:
             n += 1
     return n

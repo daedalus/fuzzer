@@ -129,7 +129,9 @@ class TestSegmentIsSizedInBytesForTheEntriesAdvertised:
             "if entry count and byte size were interchangeable there would be "
             "no bug to regress against"
         )
-        assert needed == 524_320
+        # 64-byte header (layout 4) + 65536 entries * 8 bytes; pins the
+        # segment size the shim actually reserves, not a recompute of it.
+        assert needed == 524_352
 
     @needs_cc
     def test_child_survives_and_records_edges(self, branching_target):

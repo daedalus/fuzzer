@@ -245,7 +245,7 @@ def _marker_binary(tmp_path: Path, body: str) -> Path:
 
 @requires_clang
 def test_multi_target_warns_on_stale_shim(tmp_path, capsys):
-    stale = _marker_binary(tmp_path, "__attribute__((used)) const unsigned __afl_shm_layout_3 = 3;")
+    stale = _marker_binary(tmp_path, "__attribute__((used)) const unsigned __afl_shm_layout_4 = 4;")
     f = _bare_fuzzer(targets=(str(stale),))
     f._target_shm_covs = {str(stale): _Shm({1})}
     f._check_target_shims([str(stale)])

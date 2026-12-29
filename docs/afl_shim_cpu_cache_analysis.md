@@ -54,7 +54,7 @@ area[pos].count += 1 → 4-byte store       (same line)
 __afl_prev_loc       → store              (same hot global)
 ```
 
-The table is the post's subject matter in its purest form: an open-addressing hash table of 8-byte `{edge_id, count}` entries (`:378`), in SHM at offset 32, indexed pseudo-randomly by the edge hash — a data-dependent random probe into a region whose **size relative to the cache hierarchy entirely determines the per-edge cost**. Everything else on the path is a handful of hot globals and stack slots that live permanently in L1.
+The table is the post's subject matter in its purest form: an open-addressing hash table of 8-byte `{edge_id, count}` entries (`:378`), in SHM at offset 64, indexed pseudo-randomly by the edge hash — a data-dependent random probe into a region whose **size relative to the cache hierarchy entirely determines the per-edge cost**. Everything else on the path is a handful of hot globals and stack slots that live permanently in L1.
 
 Cross-walk of the shim's own measurements (their hosts) against the post's staircase:
 
@@ -114,13 +114,13 @@ Every reset clears the entire bitmap: `map_size / 8` bytes — 1 KiB at the defa
 
 **Recommendation:** the scan already reads every touched word — clear each word as it is consumed in the same pass, and drop the separate reset clear (the clear lives on the Python side, `__afl_map_reset`'s copy has no caller — `shm.py:1036`), so this is a one-sided Python change, no `__AFL_SHM_LAYOUT` bump. Bound on the win: ~2 µs/exec at 2^19 entries — negligible for fat targets, real at high eps on lean ones. Measure with the paired benchmark; land per Hard Rule 59. (The 1-in-256 table wipe, ~4 MiB at 2^19, could use non-temporal stores for the same reason, but at ~1.4 µs/exec amortized it is not worth the code.)
 
-### 5.3 The table is not 64-byte aligned — cheap insurance for multithreaded targets
+### 5.3 The table is 64-byte aligned — cheap insurance for multithreaded targets (implemented)
 
-`SHM_TABLE_OFFSET = 32` (`:629`) with a 32-byte header means the first **64-byte line of the segment holds both the per-edge header stores** (`path_hash`, `edge_count` — written on every edge / every claim) **and entries 0–3**, which are CAS'd under contention (`__afl_slot_claim`, `:2055`). Single-threaded, this is measured noise (a table at offset 28 cost +0.4% against a 14–24% spread, `:616`). Multithreaded, header stores and entry CASes on that one line bounce it between cores for the whole run — textbook false sharing, of the exact kind the post stops short of covering but its line-granularity concept points straight at.
+`SHM_TABLE_OFFSET = 64` (`:630`) with a 64-byte header means the first **64-byte line of the segment holds only the per-edge header stores** (`path_hash`, `edge_count` — written on every edge / every claim), while entries 0–3 start on the next cache line at offset 64, which are CAS'd under contention (`__afl_slot_claim`, `:2055`). Single-threaded, this is measured noise (a table at offset 28 cost +0.4% against a 14–24% spread, `:616`). Multithreaded, header stores and entry CASes no longer share a cache line, eliminating the false sharing the post stops short of covering but its line-granularity concept points straight at.
 
-Moving the table to offset 64 also makes the table base line-aligned — a prerequisite the bucket-home experiment explicitly lacked ("which the real one, offset 32, is not"), so future line-granularity experiments would at last run on a fair baseline.
+The table base is now line-aligned at offset 64 — the prerequisite the bucket-home experiment explicitly lacked, so future line-granularity experiments run on a fair baseline.
 
-**Recommendation:** pad `SHM_TABLE_OFFSET` to 64. Cost: `__AFL_SHM_LAYOUT` bump (repo Hard Rule 53), `SHM_METADATA_SIZE` sync in `shm.py`, `test_shim_layout.py` update, rebuild targets. Expected single-thread effect: none (say so in the ledger row); the justification is the MT case and experimental hygiene.
+**Implemented:** `SHM_TABLE_OFFSET = 64`, layout 4 (`afl_shim.c`, `shm.py`, `elf.py`), targets rebuilt. Cost: the `__AFL_SHM_LAYOUT` bump (Hard Rule 53) and the layout marker that makes `elf.detect_shm_layout()` refuse stale prebuilts. Expected single-thread effect: none; the justification is the MT case and experimental hygiene.
 
 ### 5.4 Adopt the post's staircase as a host-calibration tool
 

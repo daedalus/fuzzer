@@ -242,7 +242,7 @@ def _read_shm_edges(shm_id: str, size: int = 65536) -> bytearray:
 
     NO LONGER ON THE CMIN PATH. _minimize_with_coverage used to read the
     coverage segment through this, treating it as AFL's byte-per-edge bitmap;
-    this shim writes {edge_id, count} entries behind a 32-byte header, so the
+    this shim writes {edge_id, count} entries behind a 64-byte header, so the
     byte indices it yielded were not edge ids. That path now asks
     ShmCoverage for edge ids instead.
 
