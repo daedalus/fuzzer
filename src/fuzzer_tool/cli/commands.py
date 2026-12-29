@@ -1106,6 +1106,8 @@ def cmd_fuzz(args):
     for sand_target in sand_targets or ():
         _validate_target(sand_target)
 
+    if getattr(args, "no_l2l3_max_cap", False):
+        os.environ["FUZZ_NO_L2L3_MAX_CAP"] = "1"
     fuzzer = Fuzzer(
         target=args.target,
         multi_targets=args.targets if len(args.targets) > 1 else None,
@@ -4896,6 +4898,12 @@ def _build_parser() -> _Parsers:
     )
     fuzz_parser.add_argument(
         "--max-bps", type=int, default=50000, help="Max breakpoints for deep coverage"
+    )
+    fuzz_parser.add_argument(
+        "--no-l2l3-max-cap",
+        action="store_true",
+        help="Disable the L2/L3 cache-tier cap on coverage map size; "
+        "size may grow to AFL_MAP_SIZE_MAX (DRAM tier allowed)",
     )
     fuzz_parser.add_argument(
         "--no-shm",
