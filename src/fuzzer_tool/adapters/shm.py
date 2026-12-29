@@ -569,6 +569,9 @@ class ShmCoverage:
         """
         words = self._touched_view()
         nz = np.flatnonzero(words)
+        # Fold the per-exec clear into the scan: zero each word as it is
+        # consumed, so there is no separate reset sweep on the hot path.
+        words[:] = 0
         if nz.size == 0:
             return nz
 
@@ -1063,10 +1066,8 @@ class ShmCoverage:
         if new_gen == 0:
             ctypes.memset(self._ptr + SHM_METADATA_SIZE, 0, self.table_bytes)
         ctypes.memset(self._tail, 0, SHM_TAIL_SIZE)
-        if self.touched_scan:
-            # Bits mean "went live this generation"; the bump just made every
-            # entry stale, so they go with it. Same point, same writer.
-            self.touched_clear()
+        # Bitmap is cleared as it is scanned (see _touched_slots), so no
+        # separate reset sweep is needed here.
 
     # ── AFLGo distance tail (per-execution average distance) ────────────
 

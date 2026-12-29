@@ -201,6 +201,10 @@ class TestReset:
         try:
             _plant(cov, 9, 77)
             cov.reset_edge_map()
+            # Bits are no longer cleared on reset; they are cleared as they
+            # are consumed by the scan (see _touched_slots).
+            assert cov.touched_snapshot().any()
+            cov._touched_slots()
             assert not cov.touched_snapshot().any()
             assert cov.touched_supported  # the announcement survives
         finally:
