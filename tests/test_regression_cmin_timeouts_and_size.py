@@ -18,7 +18,7 @@ class _Shm:
 
     current: bytes = b""
 
-    def __init__(self):
+    def __init__(self, order=None):
         self.env_id = "0"
         self.num_entries = 16
 

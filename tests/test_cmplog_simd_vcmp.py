@@ -11,6 +11,7 @@ callback ahead of each vector icmp; ``afl_shim.c`` logs it:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -95,6 +96,14 @@ _INPUT = bytes(0x61 + i % 16 for i in range(HUGE_LANES))
 
 
 def _llvm_config() -> str | None:
+    """llvm-config matching clang: a pass built against the wrong major version
+    loads but does not instrument, so no vector compares reach cmplog."""
+    proc = subprocess.run(["clang", "--version"], capture_output=True, text=True)
+    match = re.search(r"clang version (\d+)\.", proc.stdout)
+    if match:
+        name = f"llvm-config-{match.group(1)}"
+        if shutil.which(name):
+            return name
     for name in ("llvm-config", "llvm-config-18"):
         if shutil.which(name):
             return name
