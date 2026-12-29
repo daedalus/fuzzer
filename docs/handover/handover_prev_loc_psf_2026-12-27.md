@@ -12,8 +12,9 @@ Source: https://hexrat.cc/pages/blog/2026_12_23 (Zen 3+).
   (seeds 1301-1308 × 3 reps × 3 arms), 10k execs per cell, one CPU per run,
   `--lock`, `--push-on-crash https://ntfy.sh/daedalus_fuzzer`,
   `-D dictionaries/wav.dict`, A/A control `old2` vs `old`.
-  `new` vs `old` cpu_user: med −20.3% p=0.055 (empty, borderline not sig), +0.2% p=1.00 (WAV),
-  pooled −8.3% p=0.298; edges +1.7% p=0.74 pooled. r0035 (perf, empty corpus)
+  `new` vs `old` cpu_user: med −20.3% p=0.0547 (empty, borderline not sig), +0.2% p=0.5469 (WAV),
+  pooled −8.3% p=0.3484; edges med +1.1% p=0.8999 pooled (empty +0.4% p=0.74; WAV +1.1% p=0.9453).
+  r0035 (perf, empty corpus)
   no consistent reduction (~1.7B/1500 execs ffmpeg STLF traffic dominates).
   Codegen confirmed: 164 insns `xor` (old) vs 165 insns `mov` (new).
 - Verdict: NULL — inside the A/A spread (`old2` vs `old` med +0.2% p=0.78).

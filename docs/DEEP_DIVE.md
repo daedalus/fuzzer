@@ -3736,18 +3736,18 @@ Measured on AMD Ryzen 3 PRO 5350GE (Zen 3), FFmpeg 9.0.2 noasan clang,
 `--push-on-crash https://ntfy.sh/daedalus_fuzzer`, `-D dictionaries/wav.dict`,
 one CPU per run, `--lock`:
 
-- Empty corpus: 8 seeds × 3 reps × 3 arms (72 cells), seeds 1201-1208.
-  After re-running the 8 noisiest cells (off-cpu wait >30s): cpu_user `new` vs
-  `old`: med −20.3% p=0.055 (wilcoxon; sign p=0.0703) — borderline, not significant.
-  edges +0.4% p=0.74.
+- Empty corpus: 8 seeds × 3 reps × 3 arms (72 cells), seeds 1201-1208. The 8
+  noisiest cells (off-cpu wait >30s) were re-run; max off-cpu noise dropped
+  90s→16s. cpu_user `new` vs `old`: med −20.3% p=0.0547 (wilcoxon; sign p=0.0703) —
+  borderline, not significant at p<0.05. edges +0.4% p=0.74.
   perf `r0035` (seed 1201 × 3 reps): old 5.24G, old2 5.11G, new 6.13G per 10k execs —
   no consistent reduction, dominated by ffmpeg's own STLF traffic (~1.7B/1500 execs).
 - WAV seed pack (3 wavs): 8 seeds × 3 reps × 3 arms (72 cells), seeds 1301-1308.
-  cpu_user `new` vs `old`: med +0.2% p=1.00 (opposite direction to empty corpus);
-  edges +1.7% p=0.95.
-- Pooled both corpora (16 seeds): cpu_user med −8.3% p=0.298; edges +1.7% p=0.74.
+  The 5 noisiest cells were re-run. cpu_user `new` vs `old`: med +0.2% p=0.5469;
+  edges +1.1% p=0.9453.
+- Pooled both corpora (16 seeds): cpu_user med −8.3% p=0.3484; edges +1.1% p=0.8999.
 - A/A control (`old2` vs `old`, independent rebuild of same old shim):
-  cpu med +0.2% p=0.78 — clean, control does not reject.
+  cpu med +0.2% p=0.7820 — clean, control does not reject.
 
 Verdict: NULL. The separate `mov` is confirmed in codegen (164 vs 165 insns,
 `xor` → `mov`), but wall/cpu on Zen 3 is unchanged — inside the A/A spread
