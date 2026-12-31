@@ -239,6 +239,6 @@ def turbo_fix(data: bytes, rng: RandPool, k: int, f1: int, f2: int) -> bytes | N
 
     # A non-codeword input can coincide with the edit: force a change.
     if np.array_equal(cw, window[off : off + n]):
-        cw[0] ^= 1
+        cw[:1] ^= 1
     window[off : off + n] = cw
     return data[:b0] + np.packbits(window).tobytes() + data[b1:]

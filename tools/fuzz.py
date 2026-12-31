@@ -29,6 +29,8 @@ Exit status is 1 when any failure was found.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import logging
 import os
 import random
 import sys
@@ -46,7 +48,7 @@ from fuzzkit.corpus import CRASH_DIR  # noqa: E402
 from fuzzkit.fixed import fuzz_elf, fuzz_learner, fuzz_ops, fuzz_state  # noqa: E402
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from fuzzkit.corpus import Failure
 
@@ -81,12 +83,17 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _silence_libraries() -> None:
-    """Hide library logs and warnings (unless --verbose)."""
-    import logging
-
+@contextlib.contextmanager
+def _quiet_libraries() -> Iterator[None]:
+    """Hide library logs and warnings, then restore both: they are process-wide."""
+    level = logging.root.manager.disable
     logging.disable(logging.WARNING)
-    warnings.simplefilter("ignore")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            yield
+    finally:
+        logging.disable(level)
 
 
 def _run_suites(args: argparse.Namespace) -> list[Failure]:
@@ -125,10 +132,9 @@ def main(argv: list[str] | None = None) -> int:
     # Seed printing is the reproduction handle; SystemRandom only picks it.
     if args.seed is None:
         args.seed = random.SystemRandom().randrange(1 << SEED_BITS)
-    if not args.verbose:
-        _silence_libraries()
 
-    total = _run_suites(args)
+    with contextlib.nullcontext() if args.verbose else _quiet_libraries():
+        total = _run_suites(args)
     print(f"TOTAL: {len(total)} failure(s)")
     return 1 if total else 0
 
