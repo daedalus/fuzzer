@@ -162,6 +162,59 @@ class TestTargets:
 # ── crash save / replay ──────────────────────────────────────────────────────
 
 
+PEAK_LIMIT = 32 << 20
+
+
+class TestMemoryOracle:
+    @pytest.fixture(autouse=True)
+    def _limit(self, monkeypatch):
+        if targets.reset_peak() is None:
+            pytest.skip("no /proc peak-RSS counter")
+        monkeypatch.setattr(corpus, "MEMORY_GROWTH_BYTES", PEAK_LIMIT)
+
+    def _plant(self, monkeypatch, size: int, exc: Exception | None = None):
+        def run(_data: bytes) -> None:
+            bytearray(b"\x01") * size  # touched, then freed at once
+            if exc is not None:
+                raise exc
+
+        monkeypatch.setitem(targets.TARGETS, "state", targets.Target("state", "pkl", run))
+
+    def test_freed_spike_is_a_finding(self, monkeypatch):
+        self._plant(monkeypatch, 4 * PEAK_LIMIT)
+
+        key, detail = targets.execute("state", b"")
+
+        assert key == "memory@state"
+        assert detail.startswith("memory: +")
+
+    def test_falsify_small_allocation_clean(self, monkeypatch):
+        self._plant(monkeypatch, PEAK_LIMIT // 8)
+
+        assert targets.execute("state", b"") == (None, None)
+
+    def test_adversarial_old_peak_not_charged(self, monkeypatch):
+        self._plant(monkeypatch, 4 * PEAK_LIMIT)
+        targets.execute("state", b"")
+        self._plant(monkeypatch, 1)
+
+        assert targets.execute("state", b"") == (None, None)
+
+    def test_adversarial_skip_does_not_hide_spike(self, monkeypatch):
+        # Section targets skip undecodable input, after the decoder allocated.
+        self._plant(monkeypatch, 4 * PEAK_LIMIT, targets._Skip("undecodable"))
+
+        assert targets.execute("state", b"")[0] == "memory@state"
+
+
+class TestMockSurface:
+    @pytest.mark.parametrize("op", ["havoc", "field_repair"])
+    def test_havoc_ops_run_on_mock(self, op):
+        # Used to skip as a mock gap: never fuzzed.
+        for i in range(50):
+            targets._run_op(op, b"\x89PNG\r\n\x1a\n" + bytes(range(i, i + 40)))
+
+
 class TestReplay:
     def test_roundtrip_failing_and_passing(self, tmp_path, monkeypatch):
         def boom(data: bytes) -> None:
@@ -395,6 +448,7 @@ _BREAKERS = {
         "stderr_crash_marker",
         lambda _rc, s: next((m for m in regress.CRASH_STDERR_MARKERS if m in s), None),
     ),
+    "pickle_memo": lambda mp: mp.setattr(regress.state_store, "bad_memo_index", lambda _fh: None),
     "state_allowlist": lambda mp: mp.setattr(
         regress.state_store, "allowed_global", lambda _m, _n, extra=frozenset(): True
     ),
@@ -495,6 +549,22 @@ class TestDriver:
 
         with pytest.raises(SystemExit):
             drv.main(["mutate", "--kinds", "bogus"])
+
+    @pytest.mark.parametrize("kinds", ["", ",", ",,"])
+    def test_regression_empty_kinds_rejected(self, kinds):
+        with pytest.raises(SystemExit):
+            _load_driver().main(["mutate", "--kinds", kinds])
+
+    def test_regression_replay_unreadable(self, tmp_path, capsys):
+        (tmp_path / "state__dir.pkl").mkdir()
+
+        for name in ("state__missing.pkl", "state__dir.pkl"):
+            assert _load_driver().main(["--replay", str(tmp_path / name)]) == 2
+            assert "cannot read" in capsys.readouterr().out
+
+    def test_regression_repeated_suite_runs_once(self, capsys):
+        assert _load_driver().main(["learner", "learner"]) == 0
+        assert capsys.readouterr().out.count("[learner]") == 1
 
     def test_fixed_suites_clean(self, tmp_path, capsys):
         drv = _load_driver()

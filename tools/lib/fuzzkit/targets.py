@@ -6,7 +6,8 @@ allowlisted state unpickler first; a decode failure is not a finding.
 
     bytes ──► Target.run ──► ok / _Skip (not applicable) / exception (finding)
                                    │
-                         slow (> SLOW_SECONDS) is a finding too
+             slow (> SLOW_SECONDS) or peak RSS (> MEMORY_GROWTH_BYTES)
+                             is a finding too
 """
 
 from __future__ import annotations
@@ -208,6 +209,7 @@ class MockFuzzer:
         self.enable_regex_bomb = False
         self.enable_x86_mutator = False
         self.enable_arm_mutator = False
+        self._adaptive_havoc = False
         self.max_len = MOCK_MAX_LEN
         self.reset(0)
 
@@ -313,24 +315,56 @@ def resolve(name: str) -> Target | None:
     return TARGETS.get(name) or _op_target(name)
 
 
+_PROC_STATUS = Path("/proc/self/status")
+_PROC_CLEAR = Path("/proc/self/clear_refs")
+_RESET_PEAK = "5"  # proc(5): reset VmHWM to the current RSS
+_KIB = 1024
+
+
+def _peak_rss() -> int:
+    """Peak resident bytes since the last reset (VmHWM)."""
+    for line in _PROC_STATUS.read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1]) * _KIB
+    return 0
+
+
+def reset_peak() -> int | None:
+    """Restart the peak-RSS counter; its base, or None where unsupported."""
+    try:
+        _PROC_CLEAR.write_text(_RESET_PEAK)
+        return _peak_rss()
+    except OSError:
+        return None
+
+
+def _memory_finding(name: str, base: int | None) -> tuple[str | None, str | None]:
+    """A spike counts even when freed, skipped or swallowed by the target."""
+    grown = 0 if base is None else _peak_rss() - base
+    if grown <= corpus.MEMORY_GROWTH_BYTES:
+        return None, None
+    return f"memory@{name}", f"memory: +{grown >> 20} MiB peak RSS"
+
+
 def execute(name: str, data: bytes) -> tuple[str | None, str | None]:
     """Run one case: ``(crash_key, detail)``, both None when clean."""
     target = resolve(name)
     if target is None:
         raise KeyError(f"unknown target {name!r}")
 
+    base = reset_peak()
     started = time.monotonic()
     try:
         target.run(data)
     except _Skip:
-        return None, None
+        return _memory_finding(name, base)
     except Exception as exc:
         return crash_key(exc), corpus.err(exc)
 
     elapsed = time.monotonic() - started
     if elapsed > corpus.SLOW_SECONDS:
         return f"slow@{name}", f"slow: {elapsed:.2f}s"
-    return None, None
+    return _memory_finding(name, base)
 
 
 def run_target(name: str, data: bytes) -> str | None:

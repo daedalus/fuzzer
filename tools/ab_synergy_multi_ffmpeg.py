@@ -56,7 +56,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from bench_paired import _wilcoxon_signed_rank, holm  # noqa: E402
 
-from fuzzer_tool.core.state_store import UnsafeStateError, allowed_global  # noqa: E402
+from fuzzer_tool.core.state_store import (  # noqa: E402
+    GuardedUnpickler,
+    UnsafeStateError,
+    allowed_global,
+)
 
 FUZZ_ROOT = Path.home() / "fuzzing"
 DEFAULT_OUT = FUZZ_ROOT / "ab_synergy" / "rows.pkl"
@@ -349,7 +353,7 @@ def _save(manifest: dict, results: dict, out: Path) -> None:
 _ROWS_GLOBALS = frozenset({("array", "array"), ("array", "_array_reconstructor")})
 
 
-class _RowsUnpickler(pickle.Unpickler):
+class _RowsUnpickler(GuardedUnpickler):
     """Maps legacy __main__.Arm (files written before plain keys) to Arm.
 
     Everything else must be on the state allowlist: a rows file is a file,

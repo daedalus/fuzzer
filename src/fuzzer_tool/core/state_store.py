@@ -32,8 +32,11 @@ import logging
 import pickle
 import tempfile
 from collections.abc import Callable
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any, BinaryIO
+
+from fuzzer_tool.core.pickle_guard import bad_memo_index
 
 log = logging.getLogger(__name__)
 
@@ -137,10 +140,27 @@ Globals = frozenset[tuple[str, str]]
 
 
 class UnsafeStateError(Exception):
-    """Raised when a state file references a disallowed global."""
+    """Raised when a state file references a disallowed global or memo index."""
 
 
-class _SafeUnpickler(pickle.Unpickler):
+class GuardedUnpickler(pickle.Unpickler):
+    """Unpickler that refuses a memo index sized to exhaust memory.
+
+    Base of every unpickler that reads a file; see :mod:`.pickle_guard`.
+    """
+
+    def __init__(self, file: BinaryIO) -> None:
+        super().__init__(file)
+        self._file = file
+
+    def load(self) -> Any:  # noqa: D102
+        bad = bad_memo_index(self._file)
+        if bad is not None:
+            raise UnsafeStateError(f"refusing memo index {bad} from pickle: it sizes a table")
+        return super().load()
+
+
+class _SafeUnpickler(GuardedUnpickler):
     """Unpickler that refuses anything outside :data:`_ALLOWED_GLOBALS` | *extra*.
 
     Without this, loading a state file from an untrusted corpus directory
@@ -178,8 +198,18 @@ def _content_only(ctor: type) -> Any:
     return build
 
 
-def _safe_loads(raw: bytes) -> Any:
-    return _SafeUnpickler(io.BytesIO(raw)).load()
+class Origin(Enum):
+    """Where a pickle came from: only our own fresh dump skips the memo walk."""
+
+    FILE = auto()
+    OWN_DUMP = auto()
+
+
+def _safe_loads(raw: bytes, origin: Origin = Origin.FILE) -> Any:
+    reader = _SafeUnpickler(io.BytesIO(raw))
+    if origin is Origin.OWN_DUMP:
+        return pickle.Unpickler.load(reader)
+    return reader.load()
 
 
 def allowed_global(module: str, name: str, extra: Globals = frozenset()) -> bool:
@@ -194,7 +224,8 @@ def safe_load(fh: BinaryIO, extra: Globals = frozenset()) -> Any:
     caches can come from elsewhere, and plain ``pickle.load`` runs their code.
 
     Raises:
-        UnsafeStateError: the pickle names a global outside the allowlist.
+        UnsafeStateError: the pickle names a global outside the allowlist, or
+            a memo index no pickler writes.
     """
     return _SafeUnpickler(fh, extra).load()
 
@@ -234,7 +265,7 @@ def _verify_readable(blob: bytes) -> None:
     Costs a second pass over the payload: 64 ms against the 2.26 s a real
     5.9 MiB save already spends, so ~2.8%. Nearly all of that save is gzip.
     """
-    _safe_loads(blob)
+    _safe_loads(blob, Origin.OWN_DUMP)
 
 
 class StateStore:
