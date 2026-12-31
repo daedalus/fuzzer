@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import logging
 import math
 import pickle
 import struct
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -565,6 +567,14 @@ class TestDriver:
     def test_regression_repeated_suite_runs_once(self, capsys):
         assert _load_driver().main(["learner", "learner"]) == 0
         assert capsys.readouterr().out.count("[learner]") == 1
+
+    def test_regression_logging_state_restored(self):
+        # A leaked logging.disable() silenced caplog in every later test.
+        before = (logging.root.manager.disable, list(warnings.filters))
+
+        _load_driver().main(["learner"])
+
+        assert (logging.root.manager.disable, list(warnings.filters)) == before
 
     def test_fixed_suites_clean(self, tmp_path, capsys):
         drv = _load_driver()
