@@ -99,7 +99,7 @@ def _count_cpu_list(raw: str) -> int:
     return max(total, 1)
 
 
-def _scan_cache_indexes(index_dirs) -> dict[int, CacheLevel]:
+def _scan_cache_indexes(index_dirs: list[Path]) -> dict[int, CacheLevel]:
     """Parse cache index directories, keeping the largest entry per level."""
     by_level: dict[int, CacheLevel] = {}
     for idx in index_dirs:
