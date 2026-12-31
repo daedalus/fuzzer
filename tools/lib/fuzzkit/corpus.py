@@ -10,6 +10,10 @@ from pathlib import Path
 # A call slower than this is a finding (pathological input -> hang risk).
 SLOW_SECONDS = 5.0
 
+# Peak RSS one call may add. Inputs are <= 1 MiB, so past this the input
+# picked an allocation size (Hard Rule 54).
+MEMORY_GROWTH_BYTES = 256 << 20
+
 # Rule 17/18: crashes live under ~, never in the source tree.
 CRASH_DIR = Path.home() / "fuzzing" / "selffuzz-crashes"
 

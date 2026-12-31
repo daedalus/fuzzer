@@ -112,6 +112,8 @@ pinned unit-test case, is caught.
 |              |   (test_regression_stderr_crash_spoof.py)                     |
 | state_allowlist | crafted --resume pickle ran attacker code                  |
 |              |   (test_regression_pickle_load_rce.py)                        |
+| pickle_memo  | LONG_BINPUT index sized a multi-GiB memo table                |
+|              |   (test_regression_pickle_memo_index.py)                      |
 | nest_depth   | deep boxes recursed past the limit; cap must stay lossless    |
 |              |   (test_regression_deep_nesting.py)                           |
 | avi_roundtrip | AVI pads / tail lost; short vprp header raised                |
@@ -451,6 +453,10 @@ FORMAT_MAX_LEN = 65536
 FORMAT_CHAIN_MAX = 6
 LIMIT_BYTES = (b"\x00", b"\xff", b"\x7f", b"\x80")
 REGIME_HIST_MAX = 30
+# 16-64 MiB of memo table: a regression shows without hurting the host.
+MEMO_INDEX_MIN = 1 << 20
+MEMO_INDEX_MAX = 1 << 22
+MEMO_PROTO_MIN = 3  # older ones reduce bytes through _codecs, off the allowlist
 # xxh64_collide: ref >= 64 bytes, 32-byte prefixes.
 COLLIDE_REF_MIN = 64
 COLLIDE_REF_MAX = 200
@@ -2085,6 +2091,22 @@ def _reg_regime_state(rng: RandPool, workdir: Path) -> str | None:
     return None
 
 
+def _reg_pickle_memo(rng: RandPool, _workdir: Path) -> str | None:
+    """A memo index past its own offset is refused; lookalike payloads load."""
+    index = rng.randint(MEMO_INDEX_MIN, MEMO_INDEX_MAX)
+    put = rng.choice((b"r" + struct.pack("<I", index), b"p%d\n" % index))
+    obj = [put * rng.randint(1, 4), rng.randbytes(rng.randint(0, 600)), put.decode("latin-1")]
+    raw = pickle.dumps(obj, rng.randint(MEMO_PROTO_MIN, pickle.HIGHEST_PROTOCOL))
+    if state_store._safe_loads(raw) != obj:
+        return "payload bytes changed across a load"
+
+    try:
+        state_store._safe_loads(raw[:-1] + put + b".")  # before STOP
+    except state_store.UnsafeStateError:
+        return None
+    return f"memo index {index} accepted from a {len(raw)}-byte pickle"
+
+
 def _stored(root: Path) -> list[bytes]:
     return sorted(f.read_bytes() for f in root.rglob("*") if f.is_file())
 
@@ -2795,6 +2817,7 @@ REGRESSION_MUTATORS: dict[str, Callable[[RandPool, Path], str | None]] = {
     "hang_dedup": _reg_hang_dedup,
     "stderr_spoof": _reg_stderr_spoof,
     "state_allowlist": _reg_state_allowlist,
+    "pickle_memo": _reg_pickle_memo,
     "nest_depth": _reg_nest_depth,
     "avi_roundtrip": _reg_avi_roundtrip,
     "tiff_endian": _reg_tiff_endian,

@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 # Sibling ``lib/fuzzkit`` importable as a script and when loaded by path.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
-from fuzzkit.campaign import KIND_WEIGHTS, fuzz_mutate, replay  # noqa: E402
+from fuzzkit.campaign import KIND_WEIGHTS, fuzz_mutate, parse_kinds, replay  # noqa: E402
 from fuzzkit.corpus import CRASH_DIR  # noqa: E402
 from fuzzkit.fixed import fuzz_elf, fuzz_learner, fuzz_ops, fuzz_state  # noqa: E402
 
@@ -116,9 +116,11 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [s for s in args.suites if s not in SUITES]
     if unknown:
         parser.error(f"unknown suite(s): {', '.join(unknown)}")
-    bad_kinds = [k for k in args.kinds.split(",") if k and k not in KIND_WEIGHTS]
-    if bad_kinds:
-        parser.error(f"unknown --kinds: {', '.join(bad_kinds)}")
+    args.suites = list(dict.fromkeys(args.suites))  # one temp dir per suite
+    try:
+        parse_kinds(args.kinds)
+    except ValueError as exc:
+        parser.error(f"--kinds: {exc}")
 
     # Seed printing is the reproduction handle; SystemRandom only picks it.
     if args.seed is None:

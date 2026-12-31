@@ -124,6 +124,8 @@ def parse_kinds(spec: str) -> list[str]:
     bad = [k for k in kinds if k not in KIND_WEIGHTS]
     if bad:
         raise ValueError(f"unknown kinds: {', '.join(bad)}")
+    if not kinds:
+        raise ValueError("no kinds given")
     return kinds
 
 
@@ -185,12 +187,18 @@ def fuzz_mutate(workdir: Path, opts: argparse.Namespace) -> list[corpus.Failure]
 
 
 def replay(path: Path) -> int:
-    """Re-run one crash file: 0 clean, 1 still failing, 2 unknown target."""
+    """Re-run one crash file: 0 clean, 1 still failing, 2 unknown target or unreadable."""
     target = targets.resolve(path.name.split("__")[0])
     if target is None:
         print(f"unknown target for {path.name}")
         return 2
 
-    detail = targets.run_target(target.name, path.read_bytes())
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        print(f"cannot read {path}: {exc}")
+        return 2
+
+    detail = targets.run_target(target.name, data)
     print(f"{path.name}: {detail or 'clean'}")
     return 1 if detail else 0

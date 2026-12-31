@@ -38,7 +38,12 @@ from typing import BinaryIO
 
 import numpy as np
 
-from fuzzer_tool.core.state_store import UnsafeStateError, allowed_global, safe_load
+from fuzzer_tool.core.state_store import (
+    GuardedUnpickler,
+    UnsafeStateError,
+    allowed_global,
+    safe_load,
+)
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +83,7 @@ class _Stub:
         pass
 
 
-class _KeysOnly(pickle.Unpickler):
+class _KeysOnly(GuardedUnpickler):
     """Unpickles the dict with every numpy object replaced by ``_Stub``.
 
     Anything else must be on the state allowlist: an export is a file, and

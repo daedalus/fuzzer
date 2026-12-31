@@ -37,7 +37,12 @@ from pathlib import Path
 from fuzzer_tool.core import cfg as _cfg_mod
 from fuzzer_tool.core import elf as _elf_mod
 from fuzzer_tool.core.cfg import FunctionCFG
-from fuzzer_tool.core.state_store import _ALLOWED_GLOBALS, UnsafeStateError, read_capped
+from fuzzer_tool.core.state_store import (
+    _ALLOWED_GLOBALS,
+    GuardedUnpickler,
+    UnsafeStateError,
+    read_capped,
+)
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +71,7 @@ _MAX_CFG_BYTES = 1 << 30
 _cache_dir_memo: str | None = None
 
 
-class _CfgUnpickler(pickle.Unpickler):
+class _CfgUnpickler(GuardedUnpickler):
     """Unpickler restricted to :data:`_CFG_GLOBALS`."""
 
     def find_class(self, module: str, name: str):  # noqa: D102
