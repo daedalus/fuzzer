@@ -232,4 +232,13 @@ suppress = [
     "tests/test_regression_fork_child_gc.py:test_control_fork_does_collect",
     "tests/test_regression_fork_child_gc.py:test_regression_ptrace_child_no_gc",
     "tests/test_regression_fork_child_gc.py:test_parent_keeps_gc",
+    # krakken_diff grew from two implementations to four (AVX2+AES-NI and
+    # khash's framing), all in the same unmerged branch. Three tests were
+    # renamed to stop stating a count that is now wrong, and the
+    # falsification parametrize widened from 6 cases to 12 (two broken
+    # builds to four); no case was removed and no assertion was dropped.
+    "tests/test_regression_krakken_diff_target.py:TestSource.test_all_three_implementations_are_called",
+    "tests/test_regression_krakken_diff_target.py:TestSource.test_each_family_aborts_on_mismatch",
+    "tests/test_regression_krakken_diff_target.py:TestBuildWiring.test_avx2_object_gets_mavx2",
+    "tests/test_regression_krakken_diff_target.py:TestOracleFalsification.test_broken_implementation_is_caught",
 ]
