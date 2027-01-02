@@ -16,6 +16,12 @@ def _bytes(bits: str) -> bytes:
     return int(bits, 2).to_bytes(len(bits) // 8, "big") if bits else b""
 
 
+@pytest.mark.parametrize("data", [b"", b"\x00", b"\x00\x01", b"\x80\x00\xff"])
+def test_reader_keeps_every_bit(data):
+    """Leading zeros and empty input survive the whole-buffer conversion."""
+    assert BitReader(data).rest(Tail.NONE) == "".join(f"{b:08b}" for b in data)
+
+
 class TestExpGolomb:
     @pytest.mark.parametrize(("value", "bits"), UE_TABLE)
     def test_ue_encode(self, value, bits):
