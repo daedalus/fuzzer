@@ -46,6 +46,7 @@ from fuzzer_tool.core.mutations.flv_fields import sniff_flv_fields as _sniff_flv
 from fuzzer_tool.core.mutations.fndsa import sniff_fndsa as _sniff_fndsa
 from fuzzer_tool.core.mutations.g711 import find_payload as _g711_payload
 from fuzzer_tool.core.mutations.h264_ps import sniff_h264_ps as _sniff_h264_ps
+from fuzzer_tool.core.mutations.h264_slice import sniff_h264_slice as _sniff_h264_slice
 from fuzzer_tool.core.mutations.hevc_ps import sniff_hevc_ps as _sniff_hevc_ps
 from fuzzer_tool.core.mutations.hevc_tiles import sniff_hevc_tiles as _sniff_hevc_tiles
 from fuzzer_tool.core.mutations.id3 import id3v2_len
@@ -362,6 +363,7 @@ _CATEGORIES: dict[str, set[str]] = {
         "ape_frame_mutate",
         "wavpack_blk_mutate",
         "h264_ps_mutate",
+        "h264_slice_mutate",
         "hevc_ps_mutate",
         "hevc_tile_mutate",
         "flac_frame_mutate",
@@ -933,6 +935,8 @@ _FORMAT_SNIFFERS: dict[str, Callable[[bytes], bool]] = {
     "wavpack_blk_mutate": _sniff_wavpack,
     # Annex B at offset 0 holding an H.264 SPS/PPS unit.
     "h264_ps_mutate": _sniff_h264_ps,
+    # Same, plus a slice unit whose header the sets describe.
+    "h264_slice_mutate": _sniff_h264_slice,
     # Annex B at offset 0 holding an H.265 VPS/SPS/PPS unit.
     "hevc_ps_mutate": _sniff_hevc_ps,
     # Annex B at offset 0 holding an H.265 PPS with tiles enabled

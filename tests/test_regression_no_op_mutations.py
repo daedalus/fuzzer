@@ -487,8 +487,14 @@ def _battery() -> list[bytes]:
         # rpl_chunk_mutate: 20-line ARMovie header (no video) + two catalog rows.
         b"ARMovie\nt\nc\na\n0\n0\n0\n0\n1\n1\n1\n1\n8\n0\n1\n0\n0\n47\n0\n0\n"
         + b"100 , 10 ; 20\n130 , 11 ; 21\n",
+        # wavpack_blk_mutate: one v4.10 block header, no sub-blocks. Without it
+        # only the bootstrap trickle reached the op, which any new op shifts.
+        b"wvpk" + (24).to_bytes(4, "little") + (0x410).to_bytes(2, "little") + bytes(22),
         # h264_ps_mutate: Annex B baseline SPS + PPS.
         b"\x00\x00\x00\x01\x67\x42\xc0\x1e\xed\x08\xf2\x00\x00\x00\x01\x68\xce\x0f\xc8",
+        # h264_slice_mutate: Annex B baseline SPS + PPS + IDR slice header.
+        b"\x00\x00\x00\x01\x67\x42\xc0\x1e\xed\x08\xf2\x00\x00\x00\x01\x68\xce\x0f\xc8"
+        + b"\x00\x00\x00\x01\x65\x88\x84\x00\x2f\xff",
         # hevc_ps_mutate: Annex B VPS + SPS + PPS (libx265 ultrafast, 64x48).
         b"\x00\x00\x00\x01\x40\x01"
         + bytes.fromhex("0c01ffff01600000030090000003000003001e959409")
